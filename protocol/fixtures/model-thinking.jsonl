@@ -1,0 +1,10 @@
+{"t":"hello","seq":0,"ts":"2026-11-21T10:00:00.000Z","protocol":6,"core":"0.6.0","session":"s-model-thinking","caps":["tools","ask","workspace","model"]}
+{"t":"state","seq":1,"ts":"2026-11-21T10:00:00.010Z","value":"running"}
+{"t":"block_start","seq":2,"ts":"2026-11-21T10:00:00.020Z","id":"b1","kind":"user","client_id":"p1","text":"换个模型，思考开到 high"}
+{"t":"block_end","seq":3,"ts":"2026-11-21T10:00:00.030Z","id":"b1","ok":true}
+{"t":"block_start","seq":4,"ts":"2026-11-21T10:00:00.400Z","id":"b2","kind":"assistant"}
+{"t":"delta","seq":5,"ts":"2026-11-21T10:00:00.420Z","id":"b2","text":"已切到 thinking 配置。"}
+{"t":"block_end","seq":6,"ts":"2026-11-21T10:00:00.500Z","id":"b2","ok":true}
+{"t":"state","seq":7,"ts":"2026-11-21T10:00:00.520Z","value":"idle"}
+{"t":"model","seq":8,"ts":"2026-11-21T10:00:00.600Z","id":"m1","ok":true,"provider":"test-prov","model":"test-model","context":200000,"maxOutput":8192,"thinkingStyle":"reasoning_effort","thinkingEffort":"high"}
+{"t":"bye","seq":9,"ts":"2026-11-21T10:00:00.700Z","reason":"eof","code":0}

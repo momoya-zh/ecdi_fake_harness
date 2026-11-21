@@ -21,6 +21,7 @@ import pathlib
 import shutil
 import subprocess
 import sys
+import tempfile
 
 if sys.platform == "win32" and hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
@@ -456,6 +457,10 @@ def run_probe(flag, key, fixture, extra, designed, configs):
 
 CORE_REAL = ROOT / "core" / "bin" / "ecdi-core.exe"
 LIVE_SETTINGS_CONFIG = OUT / "_reg-live-settings-config.json"
+# ★★ 2026-11-21：真 core 的 stderr 落点（`gui/src/ChildSource.cpp:66-69` 把子进程
+#   stderr 重定向到这里）。它是唯一能观测「GUI 拼的 `--thinking-*` 真的进了 core」
+#   的通道 —— GUI 不解析确认里的思考字段，所以这条链没有第二条读法。
+CORE_STDERR_LOG = pathlib.Path(tempfile.gettempdir()) / "harness-core-stderr.log"
 
 # 设置探针在 live 跑法下**必须**绿的相。前四个在回放跑法里是 designed-red
 # （见 EXTRA_PROBES 的注释），switch-bad / env-check 两边都跑，一并钉住。
@@ -520,6 +525,8 @@ def check_live_settings_probe():
 
     # 配置文件必须**不存在** ⇒ 应用从首启分支进来（设置面板可见）。
     LIVE_SETTINGS_CONFIG.unlink(missing_ok=True)
+    # 陈旧日志会让下一条断言假绿（上一次跑留下的 `thinking=...` 还在文件里）。
+    CORE_STDERR_LOG.unlink(missing_ok=True)
     out = OUT / "_reg-live-settings.json"
     d, error = run_gui_summary(
         "--settings-probe (live)",
@@ -559,6 +566,27 @@ def check_live_settings_probe():
     check("core identity", d.get("protocolDeclared") == 6,
           f"protocolDeclared={d.get('protocolDeclared')} "
           f"label={d.get('activeSessionLabel')!r}")
+
+    # ★★ 2026-11-21：思考参数的**装配段**判据（②③）。
+    #   `--settings-probe` 现在会把 thinkingStyle=reasoning_effort / thinkingEffort=high
+    #   填进表单再保存 ⇒ `OnSettingsSave` 应把它们拼成 `--thinking-style=...`；
+    #   真 core 采纳之后，`switch-ok` 那一相会打一行
+    #   `model switched: ... thinking=reasoning_effort/high`。
+    #   为什么不能只判「core 能启动」：flag 拼错会启动失败（那是另一条判据），
+    #   但**值丢了** core 照样活得好好的，只是请求体里干干净净 —— 而界面仍在
+    #   显示「思考: 高」。这条断了就是这个形状。
+    #   ★ 负对照在 `TestThinkingParams_ReachRequestBody`（Go 侧，默认态 body 里
+    #     一个思考键都不许出现）；本节只管「GUI 拼出来的参数有没有到 core」。
+    want = "thinking=reasoning_effort/high"
+    try:
+        log_text = CORE_STDERR_LOG.read_text(encoding="utf-8", errors="replace")
+        log_note = f"{len(log_text)}B"
+    except OSError as e:
+        log_text = ""
+        log_note = f"unreadable: {e}"
+    switched = [ln for ln in log_text.splitlines() if "model switched:" in ln]
+    check("core thinking args", any(want in ln for ln in switched),
+          f"switched={len(switched)} want={want!r} log={log_note}")
     return fail
 
 

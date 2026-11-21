@@ -261,7 +261,7 @@ HarnessApp::HarnessApp(CliOptions options)
         m_sess = first;
         m_activeIndex = m_sessions.size() - 1;
     }
-    // first 为 nullptr（live 启动失败）⇒ m_sess 保持空 ⇒ Run 里报错退出（return 4）。
+    // first 为 nullptr（live 启动失败 / 夹具加载失败）⇒ m_sess 保持空 ⇒ Run 里报错退出（return 4）。
 }
 
 // ★ 析构保持 default：`m_sessions` 是 `vector<unique_ptr<Session>>`，
@@ -505,11 +505,15 @@ int HarnessApp::Run() {
     // ★ 0d：会话创建失败时 m_sess 为**空指针**（构造失败不再 push 坏会话），
     //   故先判空再解引用。
     if (!m_sess || !m_sess->source) {
-        MessageBoxW(nullptr,
-                    L"消息源不可用。\n"
-                    L"--core 指定的假 core 启动失败，或 --replay 夹具加载失败。\n"
-                    L"详见日志。",
-                    L"harness_gui", MB_ICONERROR | MB_OK);
+        // ★★ 2026-11-21：探针跑法下**不许弹模态框**——无人值守时它会一直挂着等一次
+        //   点击，直到跑批侧超时；而 `rc≠0 + 没有 --out` 本来就是判据要的答案。
+        if (!m_options.HasAnyProbe()) {
+            MessageBoxW(nullptr,
+                        L"消息源不可用。\n"
+                        L"--core 指定的假 core 启动失败，或 --replay 夹具加载失败。\n"
+                        L"详见日志。",
+                        L"harness_gui", MB_ICONERROR | MB_OK);
+        }
         return 4;
     }
     HarnessApplication application;

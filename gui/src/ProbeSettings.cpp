@@ -205,6 +205,16 @@ void HarnessApp::RunSettingsProbe() {
         m_hud.settingsBase->SetText(url);
         m_hud.settingsKey->SetText(m_probeState.settingsProbeKey);
         m_hud.settingsModel->SetText(model);
+        // ★★ 2026-11-21：思考参数也填上。这是 ② 装配（`--thinking-style=` /
+        //   `--thinking-effort=` 三处拼接中的「保存后拉起 live」那一处）唯一的判据
+        //   入口。只判「flag 拼错会启动失败」不够：值丢了 core 照样启动，
+        //   请求体里干干净净，而 chip 照样显示「思考: 高」。
+        if (m_hud.settingsThinkingStyle) {
+            m_hud.settingsThinkingStyle->SetText("reasoning_effort");
+        }
+        if (m_hud.settingsThinkingEffort) {
+            m_hud.settingsThinkingEffort->SetText("high");
+        }
         const ECDI::Point abs = m_hud.settingsSave->GetAbsolutePosition();
         SynthesizeClickAt(static_cast<int>(abs.x) + m_hud.settingsSave->GetWidth() / 2,
                           static_cast<int>(abs.y) + m_hud.settingsSave->GetHeight() / 2);
@@ -226,6 +236,15 @@ void HarnessApp::RunSettingsProbe() {
                     text.find(model) == std::string::npos) {
                     bad += std::string(bad.empty() ? "" : "; ") +
                            "config is missing baseUrl/model";
+                }
+                // ★ 2026-11-21：思考参数也必须落盘（① 段）。判**两个键名 + 值**，
+                //   不判散文式子串——`"high"` 单独出现可能是别处的词。
+                if (text.find("\"thinkingStyle\"") == std::string::npos ||
+                    text.find("\"reasoning_effort\"") == std::string::npos ||
+                    text.find("\"thinkingEffort\"") == std::string::npos) {
+                    bad += std::string(bad.empty() ? "" : "; ") +
+                           "config is missing thinkingStyle/thinkingEffort "
+                           "(per-model field round-trip)";
                 }
                 if (text.find("apiKey") != std::string::npos ||
                     text.find("api_key") != std::string::npos ||
