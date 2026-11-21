@@ -29,12 +29,14 @@ import (
 // ★ v4（P3.6）：ProviderID/Context/MaxOutput 支持热切换——`model` 消息
 //   （协议 §4）在轮间整体替换这份配置；Context 是 usage 分母（§3.7 按轮覆盖）。
 type llmConfig struct {
-	BaseURL    string // 如 https://open.bigmodel.cn/api/paas/v4（不含 /chat/completions）
-	Model      string
-	Key        string
-	ProviderID string // 提供商 id（model 消息按它寻址；与 GUI 配置文件同一命名）
-	Context    int    // 上下文容量分母；0 = usage 不带 context（GUI 显示 —）
-	MaxOutput  int    // 请求体 max_tokens；0 = 不发（端点默认）
+	BaseURL        string // 如 https://open.bigmodel.cn/api/paas/v4（不含 /chat/completions）
+	Model          string
+	Key            string
+	ProviderID     string // 提供商 id（model 消息按它寻址；与 GUI 配置文件同一命名）
+	Context        int    // 上下文容量分母；0 = usage 不带 context（GUI 显示 —）
+	MaxOutput      int    // 请求体 max_tokens；0 = 不发（端点默认）
+	ThinkingStyle  string // 思考参数协议风格：reasoning_effort / thinking / enable_thinking；空 = 不发
+	ThinkingEffort string // 思考开关或强度：off / on / low / medium / high / 自定义；空 = 不发
 }
 
 type llmClient struct {
@@ -65,10 +67,11 @@ func newLLMClient(cfg llmConfig, log func(string, ...any)) *llmClient {
 //   assistant：Content + ToolCalls（模型上一轮发起的调用，必须原样回传）；
 //   tool：ToolCallID + Content（工具结果回给模型）。
 type chatMessage struct {
-	Role       string        `json:"role"`
-	Content    string        `json:"content"`
-	ToolCalls  []apiToolCall `json:"tool_calls,omitempty"`
-	ToolCallID string        `json:"tool_call_id,omitempty"`
+	Role             string        `json:"role"`
+	Content          string        `json:"content"`
+	ReasoningContent string        `json:"reasoning_content,omitempty"`
+	ToolCalls        []apiToolCall `json:"tool_calls,omitempty"`
+	ToolCallID       string        `json:"tool_call_id,omitempty"`
 }
 
 // apiToolCall = assistant 消息里的工具调用（回传给 API 的形态）。
@@ -134,6 +137,7 @@ func (c *llmClient) Stream(ctx context.Context, msgs []chatMessage, tools []tool
 	if c.cfg.MaxOutput > 0 {
 		body["max_tokens"] = c.cfg.MaxOutput
 	}
+	applyThinkingParams(body, c.cfg.ThinkingStyle, c.cfg.ThinkingEffort)
 	if len(tools) > 0 {
 		// tools 上交前套 OpenAI 兼容协议的包装层（toolEnvelope）。
 		enveloped := make([]toolEnvelope, len(tools))
@@ -277,4 +281,35 @@ type toolDelta0 struct {
 		Name      string `json:"name"`
 		Arguments string `json:"arguments"`
 	} `json:"function"`
+}
+
+// applyThinkingParams：按用户配置的思考协议风格与强度写入请求体。
+// style 或 effort 任一为空（或 effort=="default"）时不写字段，完全交由端点默认。
+func applyThinkingParams(body map[string]any, style, effort string) {
+	style = strings.TrimSpace(strings.ToLower(style))
+	effort = strings.TrimSpace(effort)
+	if style == "" || effort == "" || strings.EqualFold(effort, "default") {
+		return
+	}
+	effLower := strings.ToLower(effort)
+	isOff := effLower == "off" || effLower == "none" || effLower == "disabled" ||
+		effLower == "false" || effLower == "0"
+	switch style {
+	case "reasoning_effort":
+		val := effort
+		if effLower == "off" {
+			val = "none"
+		} else if effLower == "on" {
+			val = "medium"
+		}
+		body["reasoning_effort"] = val
+	case "thinking":
+		if isOff {
+			body["thinking"] = map[string]any{"type": "disabled"}
+		} else {
+			body["thinking"] = map[string]any{"type": "enabled"}
+		}
+	case "enable_thinking":
+		body["enable_thinking"] = !isOff
+	}
 }

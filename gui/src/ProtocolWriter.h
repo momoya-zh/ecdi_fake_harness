@@ -21,7 +21,9 @@ public:
     // ★ 2026-10-27：增 `model`——同一提供商下换模型（core 用它覆盖注册表里的
     //   模型名）。空 ⇒ 不写字段，core 沿用已登记的名字（与旧行为一致）。
     bool Model(const std::string& requestId, const std::string& provider,
-               const std::string& model, int context, int maxOutput);
+               const std::string& model, int context, int maxOutput,
+               const std::string& thinkingStyle = "",
+               const std::string& thinkingEffort = "");
     bool Cancel();                                                 // running
     bool Answer(const std::string& askId, const std::string& choice);  // waiting
     bool Bye();                                                    // 关窗收尾

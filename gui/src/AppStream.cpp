@@ -212,6 +212,11 @@ void HarnessApp::OnReplayTick() {
         RebuildSessionList();
         RequestRepaint();
     }
+    if (m_agentTabBarDirty) {
+        m_agentTabBarDirty = false;
+        RebuildAgentTabBar();
+        RequestRepaint();
+    }
     // ★★ Step 4：整树重建的**唯一执行点**（同族的派发栈 UAF 理由见
     //   `m_uiRebuildPending` 的声明注释）。放在 `if (!m_sess->source) return;`
     //   **之前**：空会话（回放模式新建的）也要能换主题。
@@ -1080,6 +1085,7 @@ void HarnessApp::RouteLastMessage() {
                              msg.GetString("model", "?"), kDarkMuted);
             m_modelListDirty = true;
             UpdateModelChip();   // ★ P4 H：chip 常驻数据跟着切换走
+            UpdateThinkingChip();
         }
         m_hudDirty = true;
         return;

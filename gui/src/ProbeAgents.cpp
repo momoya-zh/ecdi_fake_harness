@@ -343,6 +343,78 @@ void HarnessApp::RunAgentProbe() {
                 ToggleTurn(foldIdx);
             }
 
+            // 验证关闭子代理选项卡（只关选项卡，不销毁子代理对话；点代理卡可重新打开）
+            if (m_agentTabBtns.size() >= 2) {
+                if (m_agentTabBtns[0].closeBtn != nullptr) {
+                    tfail("root tab should not have a close button");
+                }
+                if (m_agentTabBtns[1].closeBtn == nullptr) {
+                    tfail("subagent tab missing close button");
+                }
+            }
+            SelectAgentTab(targetId);
+            CloseAgentTab(targetId);
+            if (m_agentTabBarDirty) {
+                m_agentTabBarDirty = false;
+                RebuildAgentTabBar();
+            }
+            if (!m_sess->activeAgentTab.empty()) {
+                tfail("closing active subagent tab did not return to root");
+            }
+            if (m_sess->closedAgentTabs.count(targetId) != 1) {
+                tfail("closedAgentTabs did not record " + targetId);
+            }
+            if (m_sess->transcript.Agents().count(targetId) != 1) {
+                tfail("closing tab unexpectedly removed subagent from transcript");
+            }
+            if (m_agentTabBtns.size() != agents) {
+                tfail("tabCount did not decrease after closing subagent tab");
+            }
+            FocusAgent(targetId);
+            if (m_sess->activeAgentTab != targetId || m_sess->closedAgentTabs.count(targetId) != 0) {
+                tfail("FocusAgent did not reopen closed subagent tab");
+            }
+            if (m_agentTabBtns.size() != agents + 1) {
+                tfail("tabCount did not restore after reopening subagent tab");
+            }
+            SelectAgentTab("");
+
+            // ★★ 2026-11-21：上面那串全是**直接调 API**——它判的是状态机，判不到
+            //   「× 真的收得到鼠标」。关闭键是 `Button` 的**子** `Button`（外壳那个
+            //   按钮也挂着自己的 OnClick = 选中该 tab），命中会落到最深子控件，
+            //   但这条只有真派发一次才算验过。判据：点完 tab 关掉、活跃位回主对话。
+            {
+                SelectAgentTab(targetId);   // 让关闭动作覆盖 active 分支（回落到主对话）
+                ECDI::Button* x = nullptr;
+                for (const auto& it : m_agentTabBtns) {
+                    if (it.agentId == targetId) x = it.closeBtn;
+                }
+                if (x == nullptr) {
+                    tfail("subagent tab lost its close button before the synthesized click");
+                } else {
+                    const ECDI::Point p = x->GetAbsolutePosition();
+                    SynthesizeClickAt(static_cast<int>(p.x) + x->GetWidth() / 2,
+                                      static_cast<int>(p.y) + x->GetHeight() / 2);
+                    if (m_agentTabBarDirty) {
+                        m_agentTabBarDirty = false;
+                        RebuildAgentTabBar();
+                    }
+                    if (m_sess->closedAgentTabs.count(targetId) != 1) {
+                        tfail("synthesized click on the tab's x did not close it "
+                              "(the nested close button never received the press)");
+                    }
+                    if (!m_sess->activeAgentTab.empty()) {
+                        tfail("closing the active tab by clicking x did not fall back to root");
+                    }
+                    if (m_agentTabBtns.size() != agents) {
+                        tfail("tabCount did not drop after the synthesized close click");
+                    }
+                    // 还原成进入本块之前的样子（tab 开着、主对话活跃），后面的相才有前提。
+                    SelectAgentTab(targetId);
+                    SelectAgentTab("");
+                }
+            }
+
             rec3.indentPx = baseIndentPx;
             rec3.matched = tabDetail.empty();
             rec3.note = tabDetail;

@@ -385,6 +385,17 @@ def check_stream(parsed, findings, is_resume=False, last_seq=None):
                         findings.hit("I11", i,
                                      "model ok:true missing non-negative int "
                                      "%r (got %r)" % (cap_key, v))
+                # 2026-11-21: thinking params are OPTIONAL in the ack -- core omits
+                # them when the adopted value is empty (see PROTOCOL 3.11 "three
+                # states").  So the rule is "absent or a string", never "required":
+                # requiring them would fail every core that has no thinking config,
+                # and accepting a number would let a GUI render garbage.
+                for opt_key in ("thinkingStyle", "thinkingEffort"):
+                    v = m.get(opt_key)
+                    if v is not None and not isinstance(v, str):
+                        findings.hit("I11", i,
+                                     "model ok:true has non-string %r (got %r)"
+                                     % (opt_key, v))
 
     # ---- PROTOCOL 5 (v5, 2026-11-04): I12 agent lifecycle, I13 delegation ----
     # I12: an `agent` id is unique in one stream; start/end each exactly once;

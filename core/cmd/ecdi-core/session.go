@@ -507,6 +507,10 @@ func (s *session) handlePrompt(text, clientID string) {
 	s.emit(map[string]any{"t": "block_end", "id": userID, "ok": true})
 
 	// ② 历史追加用户消息（多轮累积；系统消息不进历史，见 buildRequestMessages）
+	//    新用户轮开始前清理历史 assistant 消息里的 reasoning_content，仅在当前轮次的工具循环内保留。
+	for i := range s.history {
+		s.history[i].ReasoningContent = ""
+	}
 	s.history = append(s.history, chatMessage{Role: "user", Content: text})
 	if s.ctxWriter != nil {
 		_ = s.ctxWriter.AppendMsg(contextlog.Message{Role: "user", Content: text})
@@ -658,8 +662,12 @@ func (s *session) chatLoop(turnCtx context.Context, answerCh chan wire.GuiMsg) b
 			return false
 		}
 		textBlocks := &streamBlocks{sess: s}
+		var asstReasoning strings.Builder
 		calls, usage, err := s.llm.Stream(turnCtx, reqMsgs, s.toolDefs(),
 			func(content, reasoning string) {
+				if reasoning != "" {
+					asstReasoning.WriteString(reasoning)
+				}
 				textBlocks.onDelta(content, reasoning, turnCtx)
 			})
 		textBlocks.closeAll(turnCtx.Err() == nil)
@@ -709,7 +717,7 @@ func (s *session) chatLoop(turnCtx context.Context, answerCh chan wire.GuiMsg) b
 			})
 		}
 		s.history = append(s.history, chatMessage{Role: "assistant",
-			Content: asstContent, ToolCalls: apiCalls})
+			Content: asstContent, ReasoningContent: asstReasoning.String(), ToolCalls: apiCalls})
 		if s.ctxWriter != nil {
 			_ = s.ctxWriter.AppendMsg(contextlog.Message{
 				Role: "assistant", Content: asstContent, ToolCalls: tcLog,
@@ -1918,6 +1926,12 @@ func (s *session) handleModelSwitch(msg wire.GuiMsg, arrived wire.State) {
 	if msg.MaxOutput != nil {
 		s.maxOutput = int(*msg.MaxOutput)
 	}
+	if msg.ThinkingStyle != nil {
+		pc.ThinkingStyle = *msg.ThinkingStyle
+	}
+	if msg.ThinkingEffort != nil {
+		pc.ThinkingEffort = *msg.ThinkingEffort
+	}
 	pc.Context = s.ctxCapacity
 	pc.MaxOutput = s.maxOutput
 	s.providers[msg.Provider] = pc
@@ -1934,9 +1948,15 @@ func (s *session) handleModelSwitch(msg wire.GuiMsg, arrived wire.State) {
 	ack["model"] = pc.Model
 	ack["context"] = s.ctxCapacity
 	ack["maxOutput"] = s.maxOutput
+	if pc.ThinkingStyle != "" {
+		ack["thinkingStyle"] = pc.ThinkingStyle
+	}
+	if pc.ThinkingEffort != "" {
+		ack["thinkingEffort"] = pc.ThinkingEffort
+	}
 	s.emit(ack)
-	s.log("model switched: provider=%q model=%q context=%d maxOutput=%d (history kept)",
-		msg.Provider, pc.Model, s.ctxCapacity, s.maxOutput)
+	s.log("model switched: provider=%q model=%q context=%d maxOutput=%d thinking=%s/%s (history kept)",
+		msg.Provider, pc.Model, s.ctxCapacity, s.maxOutput, pc.ThinkingStyle, pc.ThinkingEffort)
 }
 
 // ── v3：工作区租约（与假 core 同构；注释从简，语义见 wire/session 原始出处）──

@@ -37,6 +37,8 @@ func main() {
 	key := flag.String("key", "", "API 密钥；缺省读环境变量 ECDI_CORE_KEY")
 	contextTokens := flag.Int("context", 0, "上下文窗口容量（token）；0 = 不发 hello.context（GUI 显示 —）")
 	maxOutput := flag.Int("max-output", 0, "请求体 max_tokens；0 = 不发（端点默认）")
+	thinkingStyle := flag.String("thinking-style", "", "思考协议风格：reasoning_effort / thinking / enable_thinking；空 = 不发")
+	thinkingEffort := flag.String("thinking-effort", "", "思考开关或强度：off / on / low / medium / high / 自定义；空 = 不发")
 	providerID := flag.String("provider-id", "", "初始提供商 id（model 切换按它寻址；切走再切回靠它注册）")
 	// ★★ 2026-11-02：默认豁免只读三件（用户实测反馈「权限门过于严格」）。
 	//   为什么可以免确认：ask 门拦的是**会改变世界**的动作；这三件都只读，且
@@ -170,7 +172,10 @@ func main() {
 		//   等于「切得过去、用不了」。`model` 消息现在也能覆盖它（§4），但 env
 		//   是「切过去就能用」的那条路：老 GUI 不发 model 字段时它是唯一来源。
 		providerEnv[id] = llmConfig{BaseURL: base,
-			Model: os.Getenv(prefix + san + "_MODEL"), Key: key}
+			Model:          os.Getenv(prefix + san + "_MODEL"),
+			Key:            key,
+			ThinkingStyle:  os.Getenv(prefix + san + "_THINKING_STYLE"),
+			ThinkingEffort: os.Getenv(prefix + san + "_THINKING_EFFORT")}
 	}
 	logf("provider registry from environment: %d entr%s", len(providerEnv),
 		map[bool]string{true: "y", false: "ies"}[len(providerEnv) == 1])
@@ -182,7 +187,8 @@ func main() {
 
 	s := newSession(
 		llmConfig{BaseURL: *baseURL, Model: *model, Key: secret,
-			ProviderID: *providerID, Context: *contextTokens, MaxOutput: *maxOutput},
+			ProviderID: *providerID, Context: *contextTokens, MaxOutput: *maxOutput,
+			ThinkingStyle: *thinkingStyle, ThinkingEffort: *thinkingEffort},
 		strings.Split(*allowTools, ","), providerEnv, *resumeID, *sessionID, *workspace, *globalMemory, *failSummarize,
 		agentOpts{on: *agents, maxParallel: *maxAgents, maxTurns: *agentMaxTurns, timeout: *agentTimeout},
 		*mcpConfig, *mcpTimeout,

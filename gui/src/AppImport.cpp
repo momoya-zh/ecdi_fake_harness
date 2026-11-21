@@ -315,8 +315,20 @@ void HarnessApp::RunImportProbe() {
 
         const bool compactW = (imp->GetWidth() == 28);
 
-        // 2026-11-18：左下角迁入 modelChip（150+10px），中等宽度相应从 340 → 500（availW=118 ∈ [90,210)）。
-        m_promptBar->SetSize(500, origH);
+        // ★★ 2026-11-21：这里**不再写死宽度**。提示行的可用宽 =
+        //   `W − 238 − (modelChip + thinkingChip)`（238 = importX 侧固定占用 192 +
+        //   hintX 前缀 38 + 间隙 8），而 `UpdateHintLayout` 的三档是 <90 隐藏 /
+        //   <210 短文案 / ≥210 全文 ⇒ **chip 一换文案，写死的数字就漂出带外**。
+        //   实测病灶：同一枚二进制（sha d300affe）单跑 `wide=0` 红、全套 regress 绿——
+        //   判据判的是跑批上下文而不是代码。修法 = 按 chip 实测宽推目标宽，
+        //   两档都放到带内中段，把余量从 2px 抬到 40px 以上。
+        const int chipW = (m_hud.modelChip ? m_hud.modelChip->GetWidth() : 0) +
+                          (m_hud.thinkingChip ? m_hud.thinkingChip->GetWidth() : 0);
+        constexpr int kBarFixed = 238;
+        const int midW = kBarFixed + chipW + 150;    // availW=150，带 [90,210) 的中心
+        const int wideW = kBarFixed + chipW + 400;   // availW=400 > 340 ⇒ 必然顶到上限
+
+        m_promptBar->SetSize(midW, origH);
         const bool midVisible = hint->IsVisible();
         const bool midNoOverlap = (hint->GetX() + hint->GetWidth() + 4 <= imp->GetX());
         const bool midShortText = (hint->GetText() == "Enter 发送");
@@ -324,20 +336,26 @@ void HarnessApp::RunImportProbe() {
         m_promptBar->SetSize(220, origH);
         const bool narrowHidden = !hint->IsVisible();
 
-        m_promptBar->SetSize(std::max(origW, 600), origH);
+        m_promptBar->SetSize(std::max(origW, wideW), origH);
         const bool wideVisible = hint->IsVisible();
         const bool wideFullText = (hint->GetText() == "Enter 发送 · Shift+Enter 换行");
         const bool wideNoOverlap = (hint->GetX() + hint->GetWidth() + 4 <= imp->GetX());
+        // ★ 元断言：全文档下提示行必须**真的**被拉到 340 上限——只有 availW ≥ 340 才成立。
+        //   它把「布局确实按宽度算过」钉在**输出侧**，不复刻待测的算式（复刻会一起漂）。
+        const bool wideAtCap = (hint->GetWidth() == 340);
 
         m_promptBar->SetSize(origW, origH);
 
         const bool ok = compactW && midVisible && midNoOverlap && midShortText &&
-                        narrowHidden && wideVisible && wideFullText && wideNoOverlap;
+                        narrowHidden && wideVisible && wideFullText && wideNoOverlap && wideAtCap;
         add("import-narrow-layout", ok,
-            "impW=" + std::to_string(imp->GetWidth()) +
-            " mid=" + std::to_string(midVisible && midNoOverlap && midShortText) +
+            "impW=" + std::to_string(imp->GetWidth()) + " chip=" + std::to_string(chipW) +
+            " mid(vis=" + std::to_string(midVisible) + ",txt=" + std::to_string(midShortText) +
+            ",ovl=" + std::to_string(midNoOverlap) + ")" +
             " narrowHidden=" + std::to_string(narrowHidden) +
-            " wide=" + std::to_string(wideVisible && wideFullText && wideNoOverlap));
+            " wide(vis=" + std::to_string(wideVisible) + ",txt=" + std::to_string(wideFullText) +
+            ",ovl=" + std::to_string(wideNoOverlap) + ",cap=" + std::to_string(wideAtCap) +
+            ",w=" + std::to_string(wideW) + ")");
     }
 
     // 恢复状态并清理临时目录

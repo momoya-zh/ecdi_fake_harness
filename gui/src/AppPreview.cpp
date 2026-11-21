@@ -381,6 +381,9 @@ void HarnessApp::ApplyPreviewVisibility() {
     //   ⇒ 模态开着时下拉会**先**被命中（迁移前靠"最后 AddChild 在最上层"没这问题）。
     //   互斥把"同时存在"变成结构上不可能，不依赖框架的探测顺序。
     if (m_previewOpen && m_modelPopupOpen) SetModelPopupOpen(false);
+    // ★ 2026-11-21：思考浮窗与模型下拉同层同族（Normal 层、注册式）⇒ 同一条互斥。
+    //   漏掉它，模态开着时点外会先命中的是浮窗而不是遮罩（探测序见上三行）。
+    if (m_previewOpen && m_thinkingPopupOpen) SetThinkingPopupOpen(false);
     LayoutPreviewOverlay();
 }
 

@@ -37,9 +37,11 @@ type GuiMsg struct {
 	//   是假的），max_tokens 也照旧发 M1 的上限（端点可能直接 400）。
 	//   现在：nil = 省略（老 GUI / 没这个概念）= 沿用；非 nil = 以它为准，
 	//   0 的语义是**清零**（= 未知 ⇒ usage 不带 context、请求体不带 max_tokens）。
-	Context   *int64
-	MaxOutput *int64
-	Raw       string
+	Context        *int64
+	MaxOutput      *int64
+	ThinkingStyle  *string
+	ThinkingEffort *string
+	Raw            string
 }
 
 // ParseGui：一行 JSONL → GuiMsg。解析失败不报错（T 置空 + Raw 原样），
@@ -57,8 +59,10 @@ func ParseGui(line string) GuiMsg {
 		Path      string `json:"path"`
 		Provider  string `json:"provider"`
 		Model     string `json:"model"`
-		Context   *int64 `json:"context"`
-		MaxOutput *int64 `json:"maxOutput"`
+		Context        *int64  `json:"context"`
+		MaxOutput      *int64  `json:"maxOutput"`
+		ThinkingStyle  *string `json:"thinkingStyle"`
+		ThinkingEffort *string `json:"thinkingEffort"`
 	}
 	if err := json.Unmarshal([]byte(line), &raw); err != nil {
 		return GuiMsg{T: "", Raw: line}
@@ -66,7 +70,8 @@ func ParseGui(line string) GuiMsg {
 	return GuiMsg{T: raw.T, Seq: raw.Seq, Text: raw.Text, ID: raw.ID, Choice: raw.Choice,
 		ClientID: raw.ClientID, RequestID: raw.RequestID, Path: raw.Path,
 		Provider: raw.Provider, Model: raw.Model,
-		Context: raw.Context, MaxOutput: raw.MaxOutput}
+		Context: raw.Context, MaxOutput: raw.MaxOutput,
+		ThinkingStyle: raw.ThinkingStyle, ThinkingEffort: raw.ThinkingEffort}
 }
 
 // StampedLine = 一行输入 + **读到它的那一刻**的会话状态码。

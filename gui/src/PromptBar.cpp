@@ -368,6 +368,12 @@ void PromptBar::AdoptModelChip(std::unique_ptr<ECDI::Button> chip) {
     LayoutChildren();
 }
 
+void PromptBar::AdoptThinkingChip(std::unique_ptr<ECDI::Button> chip) {
+    m_thinkingChip = chip.get();
+    AddChild(std::move(chip));
+    LayoutChildren();
+}
+
 void PromptBar::SetCardFocused(bool focused) {
     if (m_cardFocused != focused) {
         m_cardFocused = focused;
@@ -682,12 +688,19 @@ void PromptBar::LayoutChildren() {
     const int importX = stopX - 8 - importW;
     const int buttonsLeft = m_isReadOnly ? sendX : importX;
 
-    // 模型 chip：卡片左下角（Codex 风格），提示行让到它右侧。
+    // 模型 chip + 思考 chip：卡片左下角（Codex 风格），提示行让到它们右侧。
     int hintX = padX + cardInnerPad + 2;
     if (m_modelChip) {
         const int chipH = m_modelChip->GetHeight();
         m_modelChip->SetPosition(padX + cardInnerPad + 2, buttonY + (btnH - chipH) / 2);
-        hintX = m_modelChip->GetX() + m_modelChip->GetWidth() + 10;
+        hintX = m_modelChip->GetX() + m_modelChip->GetWidth() + 6;
+    }
+    if (m_thinkingChip) {
+        const int chipH = m_thinkingChip->GetHeight();
+        m_thinkingChip->SetPosition(hintX, buttonY + (btnH - chipH) / 2);
+        hintX = m_thinkingChip->GetX() + m_thinkingChip->GetWidth() + 10;
+    } else if (m_modelChip) {
+        hintX += 4;
     }
     UpdateHintLayout(hintX, hintY + 6, buttonsLeft);
     if (m_send) {

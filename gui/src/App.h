@@ -61,6 +61,7 @@ class SplitterBar;
 #include <filesystem>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -245,6 +246,8 @@ private:
         // ★ P3.6：容量挡位（上下文 200K/500K/1M；输出 4K/8K/16K/32K/64K）+ 提供商列表。
         ECDI::TextBox* settingsContext = nullptr;  // 上下文容量（token，数字）
         ECDI::TextBox* settingsMaxOut = nullptr;   // 输出上限 max_tokens（数字）
+        ECDI::TextBox* settingsThinkingStyle = nullptr;  // 思考协议风格（reasoning_effort / thinking / enable_thinking）
+        ECDI::TextBox* settingsThinkingEffort = nullptr; // 默认思考开关/强度（off / on / low / medium / high）
         ECDI::Panel* settingsProviderList = nullptr; // 提供商行容器（RebuildSettingsProviderList）
         // ★★ v4 第三步（2026-10-27）：编辑目标那一家的**模型子列表**容器。
         //   为什么需要它：v4 起「一条 provider = 1—N 个模型」，而字段区一次只能编
@@ -270,10 +273,13 @@ private:
         ECDI::Panel* mcpList = nullptr;
         // ★★ P4 Phase H（2026-10-25）：顶栏模型 chip + 下拉浮窗。
         ECDI::Button* modelChip = nullptr;       // 顶栏：`提供商 › 模型 · N% ▾`
+        ECDI::Button* thinkingChip = nullptr;    // 输入卡片左下角：思考开关/强度 chip
         ECDI::Panel* modelPopup = nullptr;       // 浮窗壳（挂 m_scroll，顶部下拉）
         ECDI::TextBox* modelSearch = nullptr;    // 浮窗顶部搜索框
         ECDI::Panel* modelPopupList = nullptr;   // 行容器（按搜索词重建）
         ECDI::Label* modelPopupFoot = nullptr;   // 底注（仅 idle 发出 · 运行中排队）
+        ECDI::Panel* thinkingPopup = nullptr;    // 思考开关/强度浮窗
+        ECDI::Panel* thinkingPopupList = nullptr;
         ECDI::Label* stateChip = nullptr;    // 顶栏：running / idle
         ECDI::Label* sessProgress = nullptr; // 左栏：回放进度 n/N
         ECDI::Label* convTitle = nullptr;    // 中栏会话头：标题（原型 C .conversation-head）
@@ -987,6 +993,7 @@ private:
 
         // ── 子代理视图切换（空串 = 主对话；非空 = 对应子代理 id）──
         std::string activeAgentTab;
+        std::set<std::string> closedAgentTabs;
         int rootScrollY = 0;
     };
 
@@ -1443,6 +1450,12 @@ private:
     void RepositionModelPopup();         // 锚顶栏 chip：右缘对齐 + 下沿 6px（Relayout 里跟随）
     void RebuildModelPopupList();        // 按搜索词重建行（开窗 + 搜索变化时）
     void UpdateModelChip();              // chip 文本（提供商 › 模型 · N% ▾）
+    std::unique_ptr<ECDI::Widget> BuildThinkingPopup();
+    void SetThinkingPopupOpen(bool open);
+    void CloseThinkingPopup();
+    void RepositionThinkingPopup();
+    void UpdateThinkingChip();
+    void ApplyThinkingEffort(const std::string& effort);
 
     // ── ★★ Step 5（2026-10-19）：打开历史会话 ────────────────────────────
     // 历史 = 磁盘上的 `protocol/fixtures/**/*.jsonl`。点开 = **新建一个 replay 会话**
@@ -1656,10 +1669,13 @@ private:
     struct AgentTabBtn {
         std::string agentId;
         ECDI::Button* btn = nullptr;
+        ECDI::Label* label = nullptr;
+        ECDI::Button* closeBtn = nullptr;
         bool ended = false;
         bool ok = false;
     };
     std::vector<AgentTabBtn> m_agentTabBtns;
+    bool m_agentTabBarDirty = false;
     std::string m_renderedAgentBannerId;
     bool m_renderedAgentBannerEnded = false;
     bool m_renderedAgentBannerHasRows = false;
@@ -1748,6 +1764,8 @@ private:
     bool m_settingsListDirty = false;
     // ★★ P4 H：模型浮窗开合（模型侧状态——重建后按它恢复，同 m_moreMenuOpen）。
     bool m_modelPopupOpen = false;
+    bool m_thinkingPopupOpen = false;
+    int m_lastThinkingChipMaxW = 0;
     std::string m_editingProviderId; // 设置面板当前编辑的提供商（空 = 新增）
     // ★★ v4 第三步（2026-10-27）：编辑目标那一家里**正在编辑的模型名**（空 = 新增模型）。
     //   为什么存名字不存下标：Save 会重建 models[]（表单值优先、其余保序），下标在保存
@@ -2129,6 +2147,7 @@ private:
     void RebuildAgentTabBar();
     void RefreshAgentTabStyles();
     void SelectAgentTab(const std::string& agentId);
+    void CloseAgentTab(const std::string& agentId);
     void SyncAgentTaskBanner(int canvasX, int innerW, int& y);
     bool IsRowHiddenByAgentTab(const RowRec& r) const;
     // ★★ 2026-11-06：右栏「MCP」卡与副标（实现全在 `AppMcp.cpp`）。

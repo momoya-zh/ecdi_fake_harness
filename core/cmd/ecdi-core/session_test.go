@@ -1684,3 +1684,46 @@ func TestEmergencyCompact_WritesVisibleDeterministicSummary(t *testing.T) {
 		t.Fatalf("紧急压缩也应追加 compact 记录：%s", data)
 	}
 }
+
+func TestApplyThinkingParams(t *testing.T) {
+	check := func(style, effort string, wantKey string, wantVal any) {
+		t.Helper()
+		body := map[string]any{"model": "m"}
+		applyThinkingParams(body, style, effort)
+		if wantKey == "" {
+			if len(body) != 1 {
+				t.Fatalf("style=%q effort=%q: 预期不写任何字段，got %#v", style, effort, body)
+			}
+			return
+		}
+		got, ok := body[wantKey]
+		if !ok {
+			t.Fatalf("style=%q effort=%q: 缺少字段 %q，got %#v", style, effort, wantKey, body)
+		}
+		if wantMap, isMap := wantVal.(map[string]any); isMap {
+			gotMap, ok := got.(map[string]any)
+			if !ok || gotMap["type"] != wantMap["type"] {
+				t.Fatalf("style=%q effort=%q: got %#v want %#v", style, effort, got, wantVal)
+			}
+			return
+		}
+		if got != wantVal {
+			t.Fatalf("style=%q effort=%q: got %#v want %#v", style, effort, got, wantVal)
+		}
+	}
+
+	check("", "high", "", nil)
+	check("reasoning_effort", "", "", nil)
+	check("reasoning_effort", "default", "", nil)
+	check("reasoning_effort", "low", "reasoning_effort", "low")
+	check("reasoning_effort", "off", "reasoning_effort", "none")
+	check("reasoning_effort", "on", "reasoning_effort", "medium")
+	check("reasoning_effort", "xhigh", "reasoning_effort", "xhigh")
+
+	check("thinking", "on", "thinking", map[string]any{"type": "enabled"})
+	check("thinking", "high", "thinking", map[string]any{"type": "enabled"})
+	check("thinking", "off", "thinking", map[string]any{"type": "disabled"})
+
+	check("enable_thinking", "on", "enable_thinking", true)
+	check("enable_thinking", "off", "enable_thinking", false)
+}

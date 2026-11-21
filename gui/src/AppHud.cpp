@@ -769,6 +769,7 @@ void HarnessApp::Relayout() {
     //   scroll 子表里，视口坐标不随窗口变，所以没有这条需求）。
     //   `SetPosition` 有同值守卫 ⇒ 空闲帧零代价（不会置脏、不会多一次重绘）。
     RepositionModelPopup();
+    RepositionThinkingPopup();
     SyncInspectorLayout(false);
 }
 
@@ -1211,9 +1212,12 @@ void HarnessApp::SyncResponsiveColumns(bool allowListRebuild) {
     const int rootH = root.GetHeight();
     if (rootW <= 0 || rootH <= 0) return;
 
-    // 1) 模型胶囊自适应内容宽，窄窗上限 130，宽窗上限 220。
+    // 1) 模型胶囊 + 思考胶囊自适应内容宽，窄窗上限 130/104，宽窗上限 220/140。
     if (m_hud.modelChip) {
         UpdateModelChip();
+    }
+    if (m_hud.thinkingChip) {
+        UpdateThinkingChip();
     }
 
     // 2) 左右栏宽度按中栏保底宽（444px）响应式让位，绝不覆写 m_sidebarWidth / m_inspectorWidth。
@@ -1875,6 +1879,7 @@ void HarnessApp::RefreshHud() {
         }
     }
     UpdateModelChip();
+    UpdateThinkingChip();
     const bool ctxKnown = (m_sess->ctxCapacity > 0 && m_sess->usageIn >= 0);
     if (HudTouch("ctxPct"), m_hud.ctxPct) {
         if (!ctxKnown) {

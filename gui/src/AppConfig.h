@@ -20,6 +20,8 @@ struct ModelConfig {
     std::string name;               // 模型名（请求体 `model` 字段的值）
     int context = 0;                // 上下文容量（token）；0 = core 不发 hello.context
     int maxOutput = 0;              // 请求体 max_tokens；0 = 不发（端点默认）
+    std::string thinkingStyle;      // 思考协议风格：reasoning_effort / thinking / enable_thinking；空 = 不发
+    std::string thinkingEffort;     // 默认思考开关/强度：off / on / low / medium / high / 自定义；空 = 不发
 };
 
 struct ProviderConfig {
@@ -54,6 +56,8 @@ struct ProviderConfig {
     std::string ActiveModelName() const;
     int ActiveContext() const;
     int ActiveMaxOutput() const;
+    std::string ActiveThinkingStyle() const;
+    std::string ActiveThinkingEffort() const;
 };
 
 struct AppConfig {

@@ -69,6 +69,8 @@ public:
     // Codex 风格：模型 chip 内嵌在卡片左下角（所有权转入 Widget 树，成员仅存非拥有指针）。
     void AdoptModelChip(std::unique_ptr<ECDI::Button> chip);
     [[nodiscard]] ECDI::Button* modelChip() const { return m_modelChip; }
+    void AdoptThinkingChip(std::unique_ptr<ECDI::Button> chip);
+    [[nodiscard]] ECDI::Button* thinkingChip() const { return m_thinkingChip; }
 
     void SetReadOnlyMode(bool readOnly);
     [[nodiscard]] bool IsReadOnlyMode() const { return m_isReadOnly; }
@@ -176,6 +178,7 @@ private:
     ECDI::Button* m_continue = nullptr; // 非拥有——只读会话继续按钮
     ECDI::Button* m_import = nullptr;   // 非拥有——紧凑矢量 "+" 导入按钮
     ECDI::Button* m_modelChip = nullptr; // 非拥有——左下角模型 chip
+    ECDI::Button* m_thinkingChip = nullptr; // 非拥有——左下角思考 chip
     ECDI::Panel* m_chipPanel = nullptr; // 非拥有——附件胶囊卡片
     ECDI::Widget* m_chipIcon = nullptr; // 非拥有——矢量文档徽标
     ECDI::Label* m_chipLabel = nullptr; // 非拥有——文件名与大小

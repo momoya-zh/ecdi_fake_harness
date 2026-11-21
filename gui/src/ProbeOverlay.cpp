@@ -174,6 +174,12 @@ void HarnessApp::RunOverlayProbe() {
     };
     auto overlayNodes = [&]() { return static_cast<int>(overlayRoot.GetChildCount()); };
 
+    // ★★ 2026-11-21：`popup*` 读数改为「**本相被测的那张浮窗**」。思考浮窗与模型下拉
+    //   同层同族（Normal 层 / 注册式），两个 `thinking-*` 相把 `trackedPopup` 指过去，
+    //   JSON 形状因此一位不变（多一套 `thinkingPopup*` 字段只会让两个消费者各读一半）。
+    //   ★ 置空纪律：**指针只能在浮窗活着时非空**——`snap` 会对它跑 `ReachesAncestor`
+    //     （沿父链上溯），指着已收起的浮窗就是一次 UAF 读。所以每次关窗前先清它。
+    ECDI::Widget* trackedPopup = nullptr;
     auto snap = [&](const char* phase) {
         OverlayProbeRec rec;
         rec.phase = phase;
@@ -186,11 +192,12 @@ void HarnessApp::RunOverlayProbe() {
         rec.tipOnOverlay = (m_hud.tooltip != nullptr) &&
                            ReachesAncestor(m_hud.tooltip, &overlayRoot) &&
                            !ReachesAncestor(m_hud.tooltip, &root);
-        rec.popupOnOverlay = (m_hud.modelPopup != nullptr) &&
-                             ReachesAncestor(m_hud.modelPopup, &overlayRoot) &&
-                             !ReachesAncestor(m_hud.modelPopup, &root);
+        ECDI::Widget* const popup = trackedPopup ? trackedPopup : m_hud.modelPopup;
+        rec.popupOnOverlay = (popup != nullptr) &&
+                             ReachesAncestor(popup, &overlayRoot) &&
+                             !ReachesAncestor(popup, &root);
         rec.settingsVisible = m_settingsVisible;
-        rec.popupOpen = m_modelPopupOpen;
+        rec.popupOpen = trackedPopup ? m_thinkingPopupOpen : m_modelPopupOpen;
         rec.tipAlive = (m_hud.tooltip != nullptr);
         rec.anyRegistered = m_window->HasActiveOverlay();
         // ★★ 2026-11-04：tooltip 配色读数。两半都必须读**控件实际用于绘制的字段**：
@@ -219,12 +226,12 @@ void HarnessApp::RunOverlayProbe() {
         rec.sheetW = m_hud.settingsPanel ? static_cast<int>(m_hud.settingsPanel->GetWidth()) : 0;
         rec.clientW = clientW;
         // ★ 2026-11-01：几何读数（-1 = 控件不存在，与真实的 0 区分）。
-        if (m_hud.modelPopup) {
-            const ECDI::Point p = m_hud.modelPopup->GetAbsolutePosition();
+        if (popup) {
+            const ECDI::Point p = popup->GetAbsolutePosition();
             rec.popupX = static_cast<int>(p.x);
             rec.popupY = static_cast<int>(p.y);
-            rec.popupW = m_hud.modelPopup->GetWidth();
-            rec.popupH = m_hud.modelPopup->GetHeight();
+            rec.popupW = popup->GetWidth();
+            rec.popupH = popup->GetHeight();
         }
         if (m_hud.modelChip) {
             const ECDI::Point c = m_hud.modelChip->GetAbsolutePosition();
@@ -633,8 +640,96 @@ void HarnessApp::RunOverlayProbe() {
                                   "overlay still registered after light dismiss"}});
     }
 
+    // ── ⑨ thinking-popup / -rebuild / -dismiss：思考浮窗三相（2026-11-21）────
+    //   为什么必须补：它是同一族的**第 6 张**注册式浮窗，而 ⑧/⑧b/⑨(model) 那些判据
+    //   一条都盖不到它——`RebuildUi` 漏收它时，全库 25 探针仍然全绿（实测），
+    //   而此时 `exemptWidget` 已悬垂（下一次点外 = UAF 读）。
+    //   ★ 判据形状逐条对齐 ⑧/⑧b：位置三件套 + 元断言 + 「注册进层而非直挂浮层根」。
+    {
+        HideTooltip();
+        SetThinkingPopupOpen(true);
+        const bool openOk = m_thinkingPopupOpen && m_hud.thinkingPopup != nullptr;
+        trackedPopup = m_hud.thinkingPopup;   // 本相起的读数都指着它（见 snap 上的置空纪律）
+
+        int popL = 0, popT = 0, popW = 0, popH = 0;
+        int chipL = 0, chipT = 0, chipW = 0, chipH = 0;
+        if (m_hud.thinkingPopup) {
+            const ECDI::Point p = m_hud.thinkingPopup->GetAbsolutePosition();
+            popL = static_cast<int>(p.x);
+            popT = static_cast<int>(p.y);
+            popW = m_hud.thinkingPopup->GetWidth();
+            popH = m_hud.thinkingPopup->GetHeight();
+        }
+        if (m_hud.thinkingChip) {
+            const ECDI::Point c = m_hud.thinkingChip->GetAbsolutePosition();
+            chipL = static_cast<int>(c.x);
+            chipT = static_cast<int>(c.y);
+            chipW = m_hud.thinkingChip->GetWidth();
+            chipH = m_hud.thinkingChip->GetHeight();
+        }
+        expect("thinking-popup",
+               {{openOk, "thinking popup did not open"},
+                {m_hud.thinkingPopup && ReachesAncestor(m_hud.thinkingPopup, &overlayRoot),
+                 "thinking popup is not on the overlay root"},
+                {m_hud.thinkingPopup && !ReachesAncestor(m_hud.thinkingPopup, &root),
+                 "thinking popup is inside the root subtree"},
+                // ★ 元断言：只钉**宽度**（结构性常量 200，与列表项数无关）；
+                //   高度随「有没有自定义档 / 脚注」变，钉死它等于把内容判成布局。
+                {popW == 200, "thinking popup width != 200 (geometry never laid out?)"},
+                // 左缘对齐 chip（±1 容浮点取整）、向上展开、间隙不超规格。
+                {std::abs(popL - chipL) <= 1,
+                 "popup left edge is not aligned with the thinking chip's left edge"},
+                {popT + popH <= chipT,
+                 "popup bottom overlaps the thinking chip (it must open upward above the chip)"},
+                {chipT - (popT + popH) <= harness::internal::kModelPopupDropGap + 1,
+                 "popup floats too far above the thinking chip"},
+                {m_window->HasActiveOverlay(),
+                 "ShowOverlay did not register an active overlay "
+                 "(so the dismiss-phase reading proves nothing)"},
+                {overlayNodes() == kLayerCount + mountedManaged(),
+                 "the popup was attached directly to the overlay root "
+                 "instead of into the normal layer"}});
+
+        // ⑨b thinking-rebuild：守 `RebuildUi` ⓪b 的**第二个实例**。
+        //   三条判据同 ⑧b：位还在（没被 `onClosed` 吞掉）· 控件换了（真重建）·
+        //   旧的父指针已断（确实被收回，没有两套同屏）。缺 ⓪b 时第二条必红。
+        ECDI::Widget* const oldPopup = m_hud.thinkingPopup;
+        RebuildUi();
+        trackedPopup = m_hud.thinkingPopup;   // 重建后是新控件；旧指针此处起不再使用
+        expect("thinking-rebuild",
+               {{m_thinkingPopupOpen,
+                 "the thinking bit was swallowed by the rebuild "
+                 "(HideOverlay fires onClosed; the bit must be restored before BuildUi)"},
+                {m_hud.thinkingPopup != nullptr && m_hud.thinkingPopup != oldPopup,
+                 "the thinking popup widget was not rebuilt (it would keep the old theme tokens)"},
+                {m_hud.thinkingPopup && ReachesAncestor(m_hud.thinkingPopup, &overlayRoot),
+                 "rebuilt popup is not on the overlay root"},
+                {oldPopup == nullptr || oldPopup->GetParent() == nullptr,
+                 "the old popup is still attached after RebuildUi "
+                 "(two popups on screen, the stale one keeps the old tokens)"},
+                {overlayNodes() == kLayerCount + mountedManaged(),
+                 "overlay root children no longer match [3 layers + mounted managed overlays]"},
+                {m_window->HasActiveOverlay(ECDI::OverlayLayer::Normal),
+                 "rebuilt popup is not registered (it would lose light dismiss)"}});
+
+        // ⑨c thinking-dismiss：点外面（PassThrough）关掉。★ 关窗**之前**必须先摘掉
+        //   `trackedPopup` —— 关完句柄就空、帧末析构，snap 追父链就是 UAF 读。
+        trackedPopup = nullptr;
+        SynthesizeClickAt(2, 2);
+        expect("thinking-dismiss",
+               {{!m_thinkingPopupOpen,
+                 "clicking outside did not close the thinking popup "
+                 "(LightDismiss PassThrough)"},
+                {m_hud.thinkingPopup == nullptr,
+                 "popup handle not cleared after light dismiss "
+                 "(HideOverlay destroys at frame end)"},
+                {!m_window->HasActiveOverlay(),
+                 "overlay still registered after light dismiss"}});
+    }
+
     // ── 收尾：回到 ⓪ 的全关状态，还回焦点（探针不许把状态留在屏上） ──────
     SetModelPopupOpen(false);
+    SetThinkingPopupOpen(false);
     HideTooltip();
     SetSettingsVisible(false);
     //   ★★ 2026-10-31（实测抓到的崩溃：40 次跑 21 次 0xC0000005，全部停在

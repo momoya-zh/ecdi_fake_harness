@@ -166,6 +166,12 @@ void HarnessApp::RebuildUi() {
     //     读的正是它。不还回去 = 切一次主题就把用户开着的下拉静默吞掉。
     const bool modelPopupWasOpen = m_modelPopupOpen;
     SetModelPopupOpen(false);
+    //   ★★ 2026-11-21：思考浮窗**同族第 6 个**，理由逐条同上（`exemptWidget` 指向
+    //     `thinkingChip`，同属 root 子树）。漏掉它 = 切一次主题就留一张旧令牌的浮窗
+    //     + 一个悬垂 `exemptWidget`（下一次点外 = UAF 读）。
+    //     判据由 `--overlay-probe` 的 `thinking-rebuild` 相守着。
+    const bool thinkingPopupWasOpen = m_thinkingPopupOpen;
+    SetThinkingPopupOpen(false);
 
     // ① 视图侧的用户状态先写回模型。`RebuildTranscriptView` 内部也会调一次，
     //    但这里动的是**整棵树**（连 `m_scroll` 都要换），必须在拆之前再保一次，
@@ -211,6 +217,7 @@ void HarnessApp::RebuildUi() {
     // ★ ⓪b 的模型位在这里还回去：`BuildUi` 末尾的投影据此用**新令牌**重建下拉。
     //   必须写在 `BuildUi` **之前**——那一行投影就是这条状态的唯一消费者。
     m_modelPopupOpen = modelPopupWasOpen;
+    m_thinkingPopupOpen = thinkingPopupWasOpen;
     BuildUi(*m_window);
 
     // ⑥ 续接计数器。`BuildUi` 刚建出的新面板计数为 0；把 ①② 的快照写回去，

@@ -460,6 +460,12 @@ bool HarnessApp::ResumeSession(Session& s) {
                 if (matchedModel->maxOutput > 0) {
                     args += " --max-output=" + std::to_string(matchedModel->maxOutput);
                 }
+                if (!matchedModel->thinkingStyle.empty()) {
+                    args += " --thinking-style=" + matchedModel->thinkingStyle;
+                }
+                if (!matchedModel->thinkingEffort.empty()) {
+                    args += " --thinking-effort=" + matchedModel->thinkingEffort;
+                }
                 s.providerId = pc->id;
                 s.modelName = matchedModel->name;
                 s.ctxCapacity = matchedModel->context;

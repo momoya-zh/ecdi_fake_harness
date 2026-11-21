@@ -348,16 +348,33 @@ void HarnessApp::RefreshAgentTabStyles() {
             const std::string wantText = (!active && waitingRoot) ? "主对话 · 待授权" : "主对话";
             if (item.btn->GetText() != wantText) item.btn->SetText(wantText);
             ink = active ? kAccentInk : (waitingRoot ? kWarn : kDarkMuted);
-        } else if (active) {
-            ink = kAccentInk;
-        } else if (!item.ended) {
-            ink = kWarn;
-        } else if (item.ok) {
-            ink = kOkDark;
+            item.btn->SetTextColor(ink);
         } else {
-            ink = kErrorDark;
+            if (active) {
+                ink = kAccentInk;
+            } else if (!item.ended) {
+                ink = kWarn;
+            } else if (item.ok) {
+                ink = kOkDark;
+            } else {
+                ink = kErrorDark;
+            }
+            if (item.label) {
+                item.label->SetTextColor(ink);
+            } else {
+                item.btn->SetTextColor(ink);
+            }
+            if (item.closeBtn) {
+                item.closeBtn->SetStyle(ECDI::ButtonStyleOverride{
+                    .background = ECDI::Color::FromRGBA8(0, 0, 0, 0),
+                    .borderWidth = 0.0f,
+                    .cornerRadius = 4.0f,
+                    .pressedBackground = kLine,
+                    .hoverBackground = kLine,
+                    .textAlignment = ECDI::TextAlignment::Center,
+                    .foreground = active ? kAccentInk : kDarkMuted});
+            }
         }
-        item.btn->SetTextColor(ink);
         if (active) {
             item.btn->SetStyle(ECDI::ButtonStyleOverride{
                 .background = kUserBg,
@@ -388,7 +405,19 @@ void HarnessApp::RebuildAgentTabBar() {
     }
 
     Session* s = m_sess;
-    const bool showTabs = s && s->hasAgentsCap && !s->transcript.Agents().empty();
+    std::vector<const AgentInfo*> order;
+    std::map<std::string, int> nameCount;
+    if (s && s->hasAgentsCap) {
+        order.reserve(s->transcript.Agents().size());
+        for (const auto& kv : s->transcript.Agents()) {
+            const std::string base = kv.second.name.empty() ? kv.second.id : kv.second.name;
+            ++nameCount[base];
+            if (s->closedAgentTabs.count(kv.first) == 0) {
+                order.push_back(&kv.second);
+            }
+        }
+    }
+    const bool showTabs = s && s->hasAgentsCap && !order.empty();
     if (!showTabs) {
         const bool clearedActive = (s && !s->activeAgentTab.empty());
         if (s) s->activeAgentTab.clear();
@@ -408,18 +437,11 @@ void HarnessApp::RebuildAgentTabBar() {
     }
 
     if (!s->activeAgentTab.empty() &&
-        s->transcript.Agents().count(s->activeAgentTab) == 0) {
+        (s->transcript.Agents().count(s->activeAgentTab) == 0 ||
+         s->closedAgentTabs.count(s->activeAgentTab) > 0)) {
         s->activeAgentTab.clear();
     }
 
-    std::vector<const AgentInfo*> order;
-    order.reserve(s->transcript.Agents().size());
-    std::map<std::string, int> nameCount;
-    for (const auto& kv : s->transcript.Agents()) {
-        order.push_back(&kv.second);
-        const std::string base = kv.second.name.empty() ? kv.second.id : kv.second.name;
-        ++nameCount[base];
-    }
     std::sort(order.begin(), order.end(),
               [](const AgentInfo* a, const AgentInfo* b) {
                   if (a->order != b->order) return a->order < b->order;
@@ -427,13 +449,13 @@ void HarnessApp::RebuildAgentTabBar() {
               });
 
     const ECDI::Font tabFont = harness::SansFont(harness::kFontSmall);
-    auto measureTabW = [&](const std::string& label, int minW) -> int {
+    auto measureTabW = [&](const std::string& label, int minW, int extraPad, int maxW) -> int {
         int textW = static_cast<int>(label.size()) * 7;
         if (m_window) {
             textW = static_cast<int>(
                 m_window->GetTextMeasurer().MeasureText(tabFont, label).width + 0.999f);
         }
-        return std::clamp(textW + 22, minW, 240);
+        return std::clamp(textW + extraPad, minW, maxW);
     };
 
     int curX = 12;
@@ -443,13 +465,41 @@ void HarnessApp::RebuildAgentTabBar() {
 
     auto addTab = [&](const std::string& agentId, const std::string& label,
                       bool ended, bool ok, int minW) {
-        auto btn = std::make_unique<ECDI::Button>(label);
-        const int w = measureTabW(label, minW);
+        const bool closable = !agentId.empty();
+        const int w = measureTabW(label, minW, closable ? 38 : 22, closable ? 260 : 240);
+        auto btn = std::make_unique<ECDI::Button>(closable ? std::string() : label);
         btn->SetSize(w, kTabH);
         btn->SetPosition(curX, kTabY);
         btn->SetFont(tabFont);
         btn->SetOnClick([this, agentId] { SelectAgentTab(agentId); });
-        m_agentTabBtns.push_back(AgentTabBtn{agentId, btn.get(), ended, ok});
+
+        ECDI::Label* lblPtr = nullptr;
+        ECDI::Button* closePtr = nullptr;
+        if (closable) {
+            auto lbl = uikit::Label(label, std::max(20, w - 34), 16, kDarkMuted, harness::kFontSmall);
+            lbl->SetPosition(10, (kTabH - uikit::LineBox(harness::kFontSmall)) / 2);
+            lbl->SetEnabled(false);
+            lblPtr = lbl.get();
+            btn->AddChild(std::move(lbl));
+
+            auto closeBtn = std::make_unique<ECDI::Button>("×");
+            closeBtn->SetSize(18, 18);
+            closeBtn->SetPosition(w - 22, (kTabH - 18) / 2);
+            closeBtn->SetFont(tabFont);
+            closeBtn->SetStyle(ECDI::ButtonStyleOverride{
+                .background = ECDI::Color::FromRGBA8(0, 0, 0, 0),
+                .borderWidth = 0.0f,
+                .cornerRadius = 4.0f,
+                .pressedBackground = kLine,
+                .hoverBackground = kLine,
+                .textAlignment = ECDI::TextAlignment::Center,
+                .foreground = kDarkMuted});
+            closeBtn->SetOnClick([this, agentId] { CloseAgentTab(agentId); });
+            closePtr = closeBtn.get();
+            btn->AddChild(std::move(closeBtn));
+        }
+
+        m_agentTabBtns.push_back(AgentTabBtn{agentId, btn.get(), lblPtr, closePtr, ended, ok});
         content.AddChild(std::move(btn));
         curX += w + kTabGap;
     };
@@ -488,7 +538,8 @@ void HarnessApp::RebuildAgentTabBar() {
 void HarnessApp::SelectAgentTab(const std::string& agentId) {
     if (!m_sess) return;
     if (!agentId.empty() && m_sess->transcript.Agents().count(agentId) == 0) return;
-    if (m_sess->activeAgentTab == agentId) return;
+    const bool reopened = (!agentId.empty() && m_sess->closedAgentTabs.erase(agentId) > 0);
+    if (m_sess->activeAgentTab == agentId && !reopened) return;
 
     if (m_sess->activeAgentTab.empty() && !agentId.empty() && m_scroll) {
         m_sess->rootScrollY = m_scroll->GetScrollOffsetY();
@@ -500,7 +551,11 @@ void HarnessApp::SelectAgentTab(const std::string& agentId) {
         ApplyFocusedAgentHighlight();
     }
     m_renderedAgentBannerId.clear();
-    RefreshAgentTabStyles();
+    if (reopened) {
+        RebuildAgentTabBar();
+    } else {
+        RefreshAgentTabStyles();
+    }
     ApplyFoldVisibility();
     Relayout();
     if (m_scroll) {
@@ -512,6 +567,19 @@ void HarnessApp::SelectAgentTab(const std::string& agentId) {
     }
     RefreshJumpButton();
     RequestRepaint();
+}
+
+void HarnessApp::CloseAgentTab(const std::string& agentId) {
+    if (!m_sess || agentId.empty()) return;
+    if (m_sess->closedAgentTabs.insert(agentId).second) {
+        if (m_sess->activeAgentTab == agentId) {
+            SelectAgentTab(std::string());
+        }
+        // 延迟到 OnReplayTick 重建选项卡条：当前回调正运行在被删「×」Button 的
+        //   事件派发栈上，同步 RemoveChild 会导致 RaiseClick() 返回后 UAF。
+        m_agentTabBarDirty = true;
+        RequestRepaint();
+    }
 }
 
 void HarnessApp::SyncAgentTaskBanner(int canvasX, int innerW, int& y) {

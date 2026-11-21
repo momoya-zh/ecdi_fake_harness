@@ -108,6 +108,16 @@ int ProviderConfig::ActiveMaxOutput() const {
     return m ? m->maxOutput : 0;
 }
 
+std::string ProviderConfig::ActiveThinkingStyle() const {
+    const ModelConfig* m = Active();
+    return m ? m->thinkingStyle : std::string();
+}
+
+std::string ProviderConfig::ActiveThinkingEffort() const {
+    const ModelConfig* m = Active();
+    return m ? m->thinkingEffort : std::string();
+}
+
 const ProviderConfig* AppConfig::DefaultProvider() const {
     if (providers.empty()) return nullptr;
     for (const auto& pc : providers) {
@@ -240,6 +250,12 @@ bool AppConfig::Load(std::string& error) {
                 }
                 if (const auto* mo = mv.Find("maxOutput"); mo && mo->IsNumber()) {
                     mc.maxOutput = static_cast<int>(mo->number);
+                }
+                if (const auto* ts = mv.Find("thinkingStyle"); ts && ts->IsString()) {
+                    mc.thinkingStyle = ts->text;
+                }
+                if (const auto* te = mv.Find("thinkingEffort"); te && te->IsString()) {
+                    mc.thinkingEffort = te->text;
                 }
                 // 无名模型跳过：请求体 `"model": ""` 端点必报错（见 core 侧同条纪律）
                 if (!mc.name.empty()) pc.models.push_back(std::move(mc));
@@ -374,6 +390,14 @@ bool AppConfig::Save(std::string& error) const {
                 mv.object["name"] = std::move(mn);
                 mv.object["context"] = std::move(mc);
                 mv.object["maxOutput"] = std::move(mo);
+                if (!m.thinkingStyle.empty()) {
+                    json::Value ts; ts.type = json::Value::Type::String; ts.text = m.thinkingStyle;
+                    mv.object["thinkingStyle"] = std::move(ts);
+                }
+                if (!m.thinkingEffort.empty()) {
+                    json::Value te; te.type = json::Value::Type::String; te.text = m.thinkingEffort;
+                    mv.object["thinkingEffort"] = std::move(te);
+                }
                 marr.array.push_back(std::move(mv));
             }
             prov.object["models"] = std::move(marr);

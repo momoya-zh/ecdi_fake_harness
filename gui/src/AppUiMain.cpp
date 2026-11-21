@@ -191,6 +191,8 @@ void HarnessApp::BuildMainArea(ECDI::Widget& root) {
     //   的「投影只存在于一条路径」纪律）+ chip 首帧数据。
     SetModelPopupOpen(m_modelPopupOpen);
     UpdateModelChip();
+    SetThinkingPopupOpen(m_thinkingPopupOpen);
+    UpdateThinkingChip();
     // ★ P3.6：模型列表首帧/重建后置脏（tick 里统一重建——列表行是动态的）。
     m_modelListDirty = true;
     main->AddChild(std::move(counting));
@@ -837,6 +839,8 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildSettingsSheet() {
                     m_hud.settingsModel->SetText("");
                     if (m_hud.settingsContext) m_hud.settingsContext->SetText("");
                     if (m_hud.settingsMaxOut) m_hud.settingsMaxOut->SetText("");
+                    if (m_hud.settingsThinkingStyle) m_hud.settingsThinkingStyle->SetText("");
+                    if (m_hud.settingsThinkingEffort) m_hud.settingsThinkingEffort->SetText("");
                     m_hud.settingsKey->SetText("");
                     m_hud.settingsHint->SetText("填写新提供商信息，保存后加入列表");
                 }
@@ -947,6 +951,8 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildSettingsSheet() {
                 if (m_hud.settingsModel) m_hud.settingsModel->SetText("");
                 if (m_hud.settingsContext) m_hud.settingsContext->SetText("");
                 if (m_hud.settingsMaxOut) m_hud.settingsMaxOut->SetText("");
+                if (m_hud.settingsThinkingStyle) m_hud.settingsThinkingStyle->SetText("");
+                if (m_hud.settingsThinkingEffort) m_hud.settingsThinkingEffort->SetText("");
                 if (m_hud.settingsHint) {
                     m_hud.settingsHint->SetText("填写新模型名与容量，保存后加入该提供商");
                 }
@@ -987,6 +993,10 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildSettingsSheet() {
                      {"200000", "500000", "1000000"});
         addPresetRow("输出上限挡位（max_tokens）", &m_hud.settingsMaxOut,
                      {"4096", "8192", "16384", "32768", "65536"});
+        addPresetRow("思考协议风格（留空=端点默认）", &m_hud.settingsThinkingStyle,
+                     {"reasoning_effort", "thinking", "enable_thinking"});
+        addPresetRow("默认思考强度（off/on/low/medium/high）", &m_hud.settingsThinkingEffort,
+                     {"off", "on", "low", "medium", "high"});
         addLabel("API Key（存入 Windows 凭据管理器；不进配置文件、不经协议）");
         addInput(&m_hud.settingsKey, true);
 
@@ -1295,6 +1305,24 @@ void HarnessApp::BuildComposer() {
         modelChip->SetSize((m_window && m_window->GetRootWidget().GetWidth() < 960) ? 130 : 150, 22);
         modelChip->SetOnClick([this] { SetModelPopupOpen(!m_modelPopupOpen); });
         composer->AdoptModelChip(std::move(modelChip));
+    }
+    {
+        auto thinkingChip = std::make_unique<uikit::TipButton>(
+            "思考: 默认 \xEF\xB9\x80", "思考开关 / 强度设置（按模型配置发送）",
+            [this](uikit::TipButton* b) { ShowTooltipFor(b, b->tip()); },
+            [this](uikit::TipButton*) { HideTooltip(); });
+        m_hud.thinkingChip = thinkingChip.get();
+        thinkingChip->SetTextColor(kDarkMuted);
+        thinkingChip->SetFont(harness::SansFont(harness::kFontSmall));
+        thinkingChip->SetStyle(ECDI::ButtonStyleOverride{
+            .background = ECDI::Color(0, 0, 0, 0),
+            .borderWidth = 0.0f,
+            .cornerRadius = 11.0f,
+            .pressedBackground = kToolHeaderPressed,
+            .hoverBackground = kToolHeaderHover});
+        thinkingChip->SetSize(84, 22);
+        thinkingChip->SetOnClick([this] { SetThinkingPopupOpen(!m_thinkingPopupOpen); });
+        composer->AdoptThinkingChip(std::move(thinkingChip));
     }
     m_counting->AddChild(std::move(composer));
 }

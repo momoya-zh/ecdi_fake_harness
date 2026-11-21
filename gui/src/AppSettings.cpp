@@ -182,6 +182,7 @@ void HarnessApp::ApplySettingsVisibility() {
     //   靠框架顺序不可控，这里用互斥把状态收成"不可能同时存在"（与 menu/preview 同族）。
     //   ★ 无递归：`SetModelPopupOpen(false)` 只走 `CloseModelPopup`，不回投影设置。
     if (m_settingsVisible && m_modelPopupOpen) SetModelPopupOpen(false);
+    if (m_settingsVisible && m_thinkingPopupOpen) SetThinkingPopupOpen(false);
     LayoutSettingsOverlay();
 }
 
@@ -319,6 +320,12 @@ bool HarnessApp::TryAutoConnectFromConfig() {
     if (def->ActiveMaxOutput() > 0) {
         m_options.coreArgs += " --max-output=" + std::to_string(def->ActiveMaxOutput());
     }
+    if (!def->ActiveThinkingStyle().empty()) {
+        m_options.coreArgs += " --thinking-style=" + def->ActiveThinkingStyle();
+    }
+    if (!def->ActiveThinkingEffort().empty()) {
+        m_options.coreArgs += " --thinking-effort=" + def->ActiveThinkingEffort();
+    }
     m_options.coreArgs += kCoreAgentArgs;   // ★ v5：子代理默认开（见 kCoreAgentArgs 注释）
     m_options.fixtureName = def->ActiveModelName() + " (live)";
     return true;
@@ -358,6 +365,12 @@ void HarnessApp::OpenSettingsPanel() {
                 m_hud.settingsMaxOut->SetText(
                     edit->ActiveMaxOutput() > 0 ? std::to_string(edit->ActiveMaxOutput()) : "");
             }
+            if (m_hud.settingsThinkingStyle) {
+                m_hud.settingsThinkingStyle->SetText(edit->ActiveThinkingStyle());
+            }
+            if (m_hud.settingsThinkingEffort) {
+                m_hud.settingsThinkingEffort->SetText(edit->ActiveThinkingEffort());
+            }
             RebuildSettingsProviderList();
         }
         // ★ 放在 if(edit) 之外：一家都没有（首启）时也要把模型区刷成空态说明，
@@ -388,6 +401,10 @@ void HarnessApp::OnSettingsSave() {
     const std::string model = m_hud.settingsModel->GetText();
     const std::string contextText = m_hud.settingsContext ? m_hud.settingsContext->GetText() : "";
     const std::string maxOutText = m_hud.settingsMaxOut ? m_hud.settingsMaxOut->GetText() : "";
+    const std::string thinkingStyle = TrimCopy(
+        m_hud.settingsThinkingStyle ? m_hud.settingsThinkingStyle->GetText() : std::string());
+    const std::string thinkingEffort = TrimCopy(
+        m_hud.settingsThinkingEffort ? m_hud.settingsThinkingEffort->GetText() : std::string());
     if (baseUrl.empty() || model.empty()) {
         setHint("BaseURL 和模型名不能为空", kErrorDark);
         return;
@@ -545,7 +562,7 @@ void HarnessApp::OnSettingsSave() {
             }
         }
     }
-    pc.models.push_back(ModelConfig{model, context, maxOutput});
+    pc.models.push_back(ModelConfig{model, context, maxOutput, thinkingStyle, thinkingEffort});
     pc.activeModel = model;
     pc.credentialTarget = target;
     // ★ 改名必须**就地替换**：`Upsert` 按新 id 找不到会追加，旧项会留下来变成
@@ -678,6 +695,8 @@ void HarnessApp::OnSettingsSave() {
                              " --provider-id=" + providerId;
         if (context > 0) m_options.coreArgs += " --context=" + std::to_string(context);
         if (maxOutput > 0) m_options.coreArgs += " --max-output=" + std::to_string(maxOutput);
+        if (!thinkingStyle.empty()) m_options.coreArgs += " --thinking-style=" + thinkingStyle;
+        if (!thinkingEffort.empty()) m_options.coreArgs += " --thinking-effort=" + thinkingEffort;
         m_options.coreArgs += kCoreAgentArgs;   // ★ v5：同 `kCoreAgentArgs`（两处装配必须一致）
         Session* live = CreateSessionFromOptions();
         if (!live) {
@@ -915,6 +934,7 @@ void HarnessApp::SetModelPopupOpen(bool open) {
     if (!m_window || !m_scroll) return;
     m_modelPopupOpen = true;
     if (m_moreMenuOpen) SetMoreMenuOpen(false);   // 互斥：两处下拉不同开
+    if (m_thinkingPopupOpen) SetThinkingPopupOpen(false);
     auto pop = BuildModelPopup();
     pop->SetVisible(true);
     if (m_hud.modelSearch) m_hud.modelSearch->SetText("");
@@ -1159,6 +1179,12 @@ void HarnessApp::RebuildSettingsProviderList() {
                             sel->ActiveMaxOutput() > 0 ? std::to_string(sel->ActiveMaxOutput())
                                                        : "");
                     }
+                    if (m_hud.settingsThinkingStyle) {
+                        m_hud.settingsThinkingStyle->SetText(sel->ActiveThinkingStyle());
+                    }
+                    if (m_hud.settingsThinkingEffort) {
+                        m_hud.settingsThinkingEffort->SetText(sel->ActiveThinkingEffort());
+                    }
                     if (m_hud.settingsKey) m_hud.settingsKey->SetText("");
                     if (m_hud.settingsHint) {
                         // ★ 2026-10-27（§8.5.6）：把 key 来源写在提示里。凭据库与环境变量
@@ -1283,6 +1309,12 @@ void HarnessApp::RebuildSettingsModelList() {
                                                           ? std::to_string(mm.maxOutput)
                                                           : "");
                     }
+                    if (m_hud.settingsThinkingStyle) {
+                        m_hud.settingsThinkingStyle->SetText(mm.thinkingStyle);
+                    }
+                    if (m_hud.settingsThinkingEffort) {
+                        m_hud.settingsThinkingEffort->SetText(mm.thinkingEffort);
+                    }
                     break;
                 }
                 if (m_hud.settingsHint) {
@@ -1374,6 +1406,12 @@ void HarnessApp::OnSettingsDeleteModel() {
                                           ? std::to_string(target->ActiveMaxOutput())
                                           : "");
     }
+    if (m_hud.settingsThinkingStyle) {
+        m_hud.settingsThinkingStyle->SetText(target->ActiveThinkingStyle());
+    }
+    if (m_hud.settingsThinkingEffort) {
+        m_hud.settingsThinkingEffort->SetText(target->ActiveThinkingEffort());
+    }
     RebuildSettingsProviderList();   // 行尾「· 激活模型」可能变了
     RebuildSettingsModelList();
     m_modelListDirty = true;
@@ -1421,15 +1459,20 @@ void HarnessApp::SendModelSwitch(const std::string& providerId, const std::strin
     const std::string model = modelName.empty() ? pc->ActiveModelName() : modelName;
     int context = 0;
     int maxOutput = 0;
+    std::string thinkingStyle;
+    std::string thinkingEffort;
     for (const auto& m : pc->models) {
         if (m.name != model) continue;
         context = m.context;
         maxOutput = m.maxOutput;
+        thinkingStyle = m.thinkingStyle;
+        thinkingEffort = m.thinkingEffort;
         break;
     }
     const std::string id = "m" + std::to_string(m_sess->writer->LastSeqSent() + 1);
     m_sess->pendingModelId = id;
-    if (!m_sess->writer->Model(id, providerId, model, context, maxOutput)) {
+    if (!m_sess->writer->Model(id, providerId, model, context, maxOutput,
+                               thinkingStyle, thinkingEffort)) {
         m_sess->pendingModelId.clear();
         AddNoticeRow("[切换请求发送失败]", kErrorDark);
         return;
@@ -1445,4 +1488,290 @@ void HarnessApp::SendPendingModelSwitchIfIdle() {
     m_sess->queuedModelProvider.clear();
     m_sess->queuedModelName.clear();
     SendModelSwitch(provider, model);
+}
+
+namespace {
+
+std::string ThinkingEffortLabel(const std::string& effort) {
+    if (effort.empty() || effort == "default") return "默认";
+    if (effort == "off" || effort == "none" || effort == "disabled") return "关";
+    if (effort == "on") return "开";
+    if (effort == "low") return "低";
+    if (effort == "medium") return "中";
+    if (effort == "high") return "高";
+    return ClampDisplay(effort, 8);
+}
+
+}   // namespace
+
+void HarnessApp::UpdateThinkingChip() {
+    if (!m_hud.thinkingChip || !m_sess) return;
+    std::string style;
+    std::string effort;
+    const ProviderConfig* pc = !m_sess->providerId.empty()
+        ? m_appConfig.Find(m_sess->providerId)
+        : m_appConfig.DefaultProvider();
+    if (pc) {
+        const std::string targetModel =
+            m_sess->modelName.empty() ? pc->ActiveModelName() : m_sess->modelName;
+        for (const auto& m : pc->models) {
+            if (m.name == targetModel) {
+                style = m.thinkingStyle;
+                effort = m.thinkingEffort;
+                break;
+            }
+        }
+    }
+    // ★★ 2026-11-21：**界面不许撒谎**。`applyThinkingParams` 在 `style` 为空时一个字段都不写
+    //   （只有强度没有风格 ⇒ core 不知道该写哪个键），所以那种状态下 chip 若照旧显示
+    //   「思考: 高」，用户会以为请求体带着 high——实际什么都没发。这里显式标注。
+    std::string text = "思考: " + ThinkingEffortLabel(effort);
+    if (style.empty()) text += " · 未启用";
+    text += " \xEF\xB9\x80";
+    const int rootW = m_window ? m_window->GetRootWidget().GetWidth() : 1200;
+    const int maxChipW = (rootW > 0 && rootW < 960) ? 104 : 140;
+    const bool textChanged = (m_hud.thinkingChip->GetText() != text);
+    if (!textChanged && maxChipW == m_lastThinkingChipMaxW &&
+        m_hud.thinkingChip->GetHeight() == 22) {
+        return;
+    }
+    m_lastThinkingChipMaxW = maxChipW;
+    if (textChanged) {
+        m_hud.thinkingChip->SetText(text);
+    }
+    m_hud.thinkingChip->SetTextColor(style.empty() ? kDarkMuted : kDarkInk);
+    const int prevW = m_hud.thinkingChip->GetWidth();
+    m_hud.thinkingChip->AutoSize();
+    const int wantW = std::clamp(m_hud.thinkingChip->GetWidth() + 12, 64, maxChipW);
+    if (wantW != m_hud.thinkingChip->GetWidth() || m_hud.thinkingChip->GetHeight() != 22) {
+        m_hud.thinkingChip->SetSize(wantW, 22);
+    }
+    if (wantW != prevW && m_promptBar) {
+        m_promptBar->SetSize(m_promptBar->GetWidth(), m_promptBar->GetHeight());
+    }
+}
+
+std::unique_ptr<ECDI::Widget> HarnessApp::BuildThinkingPopup() {
+    const int kPopW = 200;
+    const int kPadX = 8;
+    const int kRowH = 26;
+    const int kGapY = 2;
+
+    std::string curStyle;
+    std::string curEffort;
+    if (m_sess) {
+        const ProviderConfig* pc = !m_sess->providerId.empty()
+            ? m_appConfig.Find(m_sess->providerId)
+            : m_appConfig.DefaultProvider();
+        if (pc) {
+            const std::string targetModel =
+                m_sess->modelName.empty() ? pc->ActiveModelName() : m_sess->modelName;
+            for (const auto& m : pc->models) {
+                if (m.name == targetModel) {
+                    curStyle = m.thinkingStyle;
+                    curEffort = m.thinkingEffort;
+                    break;
+                }
+            }
+        }
+    }
+
+    struct Option {
+        std::string value;
+        std::string label;
+    };
+    std::vector<Option> opts = {
+        {"", "默认（不发送）"},
+        {"off", "关（off）"},
+        {"on", "开（on）"},
+        {"low", "低（low）"},
+        {"medium", "中（medium）"},
+        {"high", "高（high）"},
+    };
+    if (!curEffort.empty()) {
+        bool found = false;
+        for (const auto& o : opts) {
+            if (o.value == curEffort) { found = true; break; }
+        }
+        if (!found) {
+            opts.push_back({curEffort, "自定义：" + ClampDisplay(curEffort, 12)});
+        }
+    }
+
+    const int titleH = 20;
+    const int listH = static_cast<int>(opts.size()) * (kRowH + kGapY);
+    const int footH = curStyle.empty() ? 18 : 0;
+    const int popH = 8 + titleH + 4 + listH + (footH > 0 ? footH + 4 : 0) + 6;
+
+    auto pop = std::make_unique<ECDI::Panel>();
+    m_hud.thinkingPopup = pop.get();
+    pop->SetStyle(ECDI::PanelStyleOverride{
+        .background = kCardBg,
+        .cornerRadius = kRadiusBtn,
+        .borderWidth = 1.0f,
+        .borderColor = kCardBorder});
+
+    auto title = std::make_unique<ECDI::Label>(
+        curStyle.empty() ? "思考设置" : ("思考 · " + curStyle));
+    title->SetTextColor(kDarkInk);
+    title->SetFont(harness::SansFont(harness::kFontSmall));
+    title->SetSize(kPopW - 2 * kPadX, titleH);
+    title->SetPosition(kPadX, 8);
+    pop->AddChild(std::move(title));
+
+    auto list = std::make_unique<ECDI::Panel>();
+    m_hud.thinkingPopupList = list.get();
+    list->SetSize(kPopW - 2 * kPadX, listH);
+    list->SetPosition(kPadX, 8 + titleH + 4);
+
+    int y = 0;
+    for (const auto& o : opts) {
+        const bool active = (o.value == curEffort);
+        auto btn = std::make_unique<ECDI::Button>(
+            (active ? "● " : "   ") + o.label);
+        btn->SetTextColor(active ? kDarkInk : kDarkMuted);
+        btn->SetFont(harness::SansFont(harness::kFontSmall));
+        btn->SetStyle(ECDI::ButtonStyleOverride{
+            .background = active ? kPanel2 : ECDI::Color(0, 0, 0, 0),
+            .borderWidth = 0.0f,
+            .cornerRadius = 6.0f,
+            .pressedBackground = kToolHeaderPressed,
+            .hoverBackground = kToolHeaderHover,
+            .textAlignment = ECDI::TextAlignment::Left});
+        btn->SetSize(kPopW - 2 * kPadX, kRowH);
+        btn->SetPosition(0, y);
+        btn->SetOnClick([this, val = o.value] {
+            SetThinkingPopupOpen(false);
+            ApplyThinkingEffort(val);
+        });
+        list->AddChild(std::move(btn));
+        y += kRowH + kGapY;
+    }
+    pop->AddChild(std::move(list));
+
+    if (footH > 0) {
+        auto foot = std::make_unique<ECDI::Label>("未设协议风格：请在设置中填写");
+        foot->SetTextColor(kDarkMuted);
+        foot->SetFont(harness::SansFont(harness::kFontMicro));
+        foot->SetSize(kPopW - 2 * kPadX, footH);
+        foot->SetPosition(kPadX, 8 + titleH + 4 + listH + 2);
+        pop->AddChild(std::move(foot));
+    }
+
+    pop->SetSize(kPopW, popH);
+    return pop;
+}
+
+void HarnessApp::RepositionThinkingPopup() {
+    if (!m_hud.thinkingPopup) return;
+    const int pw = m_hud.thinkingPopup->GetWidth();
+    const int ph = m_hud.thinkingPopup->GetHeight();
+    int x = 0;
+    int y = 0;
+    if (m_hud.thinkingChip) {
+        const ECDI::Point c = m_hud.thinkingChip->GetAbsolutePosition();
+        x = static_cast<int>(c.x);
+        y = static_cast<int>(c.y) - ph - harness::internal::kModelPopupDropGap;
+    } else if (m_scroll) {
+        const ECDI::Point s = m_scroll->GetAbsolutePosition();
+        x = static_cast<int>(s.x) + 12;
+        y = static_cast<int>(s.y);
+    }
+    if (m_window) {
+        const ECDI::Size client = m_window->GetPlatformWindow().GetClientSize();
+        const int cw = static_cast<int>(client.width);
+        const int ch = static_cast<int>(client.height);
+        x = std::clamp(x, 8, std::max(8, cw - pw - 8));
+        y = std::clamp(y, 0, std::max(0, ch - ph - 8));
+    }
+    m_hud.thinkingPopup->SetPosition(x, y);
+}
+
+void HarnessApp::CloseThinkingPopup() {
+    if (m_window && m_hud.thinkingPopup) {
+        m_window->HideOverlay(m_hud.thinkingPopup);
+    }
+    m_hud.thinkingPopup = nullptr;
+    m_hud.thinkingPopupList = nullptr;
+}
+
+void HarnessApp::SetThinkingPopupOpen(bool open) {
+    const bool shown = (m_hud.thinkingPopup != nullptr);
+    if (m_thinkingPopupOpen == open && shown == open) {
+        return;
+    }
+    if (!open) {
+        m_thinkingPopupOpen = false;
+        CloseThinkingPopup();
+        RequestRepaint();
+        return;
+    }
+    if (!m_window || !m_scroll) return;
+    m_thinkingPopupOpen = true;
+    if (m_moreMenuOpen) SetMoreMenuOpen(false);
+    if (m_modelPopupOpen) SetModelPopupOpen(false);
+    auto pop = BuildThinkingPopup();
+    pop->SetVisible(true);
+
+    ECDI::OverlayOptions options;
+    options.layer = ECDI::OverlayLayer::Normal;
+    options.lightDismiss = ECDI::LightDismissPolicy::PassThrough;
+    options.exemptWidget = m_hud.thinkingChip;
+    options.onClosed = [this] {
+        m_thinkingPopupOpen = false;
+        m_hud.thinkingPopup = nullptr;
+        m_hud.thinkingPopupList = nullptr;
+    };
+    if (!m_window->ShowOverlay(std::move(pop), options)) {
+        m_thinkingPopupOpen = false;
+        m_hud.thinkingPopup = nullptr;
+        m_hud.thinkingPopupList = nullptr;
+        return;
+    }
+    RepositionThinkingPopup();
+    RequestRepaint();
+}
+
+void HarnessApp::ApplyThinkingEffort(const std::string& effort) {
+    if (!m_sess) return;
+    const std::string pid = !m_sess->providerId.empty()
+        ? m_sess->providerId
+        : (m_appConfig.DefaultProvider() ? m_appConfig.DefaultProvider()->id : std::string());
+    ProviderConfig* pc = nullptr;
+    for (auto& e : m_appConfig.providers) {
+        if (e.id == pid) { pc = &e; break; }
+    }
+    if (!pc) {
+        AddNoticeRow("[思考设置：未找到当前提供商配置]", kDarkMuted);
+        return;
+    }
+    const std::string targetModel =
+        m_sess->modelName.empty() ? pc->ActiveModelName() : m_sess->modelName;
+    ModelConfig* mc = nullptr;
+    for (auto& m : pc->models) {
+        if (m.name == targetModel) { mc = &m; break; }
+    }
+    if (!mc) {
+        AddNoticeRow("[思考设置：未找到当前模型配置]", kDarkMuted);
+        return;
+    }
+    const std::string oldEffort = mc->thinkingEffort;
+    mc->thinkingEffort = effort;
+    std::string saveError;
+    if (!m_appConfig.Save(saveError)) {
+        mc->thinkingEffort = oldEffort;
+        AddNoticeRow("[思考设置保存失败：" + saveError + "]", kErrorDark);
+        return;
+    }
+    UpdateThinkingChip();
+    if (m_sess->writer && m_sess->hasModelCap) {
+        if (m_sess->coreState != "idle" || !m_sess->pendingWorkspaceId.empty()) {
+            m_sess->queuedModelProvider = pc->id;
+            m_sess->queuedModelName = mc->name;
+            AddNoticeRow("[思考设置已排队（本轮结束后生效）]", kDarkMuted);
+        } else {
+            SendModelSwitch(pc->id, mc->name);
+        }
+    }
+    RequestRepaint();
 }

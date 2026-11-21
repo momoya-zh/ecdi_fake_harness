@@ -443,6 +443,10 @@ bool HarnessApp::HandleGlobalKeyDown(const ECDI::KeyDownEvent& event) {
             SetModelPopupOpen(false);
             return true;
         }
+        if (m_thinkingPopupOpen) {
+            SetThinkingPopupOpen(false);
+            return true;
+        }
         if (m_moreMenuOpen) {
             SetMoreMenuOpen(false);
             return true;

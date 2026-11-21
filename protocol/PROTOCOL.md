@@ -358,6 +358,7 @@ core 退出前的**最后一条**。
 
 ```json
 {"t":"model","seq":43,"ts":"...","id":"m1","ok":true,"provider":"api.deepseek.com","model":"deepseek-flash","context":200000,"maxOutput":32000}
+{"t":"model","seq":43,"ts":"...","id":"m1","ok":true,"provider":"deepseek.com","model":"deepseek-v4-pro","context":500000,"maxOutput":16384,"thinkingStyle":"reasoning_effort","thinkingEffort":"high"}
 {"t":"model","seq":44,"ts":"...","id":"m2","ok":false,"provider":"bad.host","message":"未知提供商（启动时未注入该提供商的凭据）"}
 ```
 
@@ -368,6 +369,7 @@ core 退出前的**最后一条**。
 | `provider` | ✅ | 提供商 id（成功 = 已采用；失败 = 被拒绝的请求原文） |
 | `model` | `ok:true` 时必填 | 切换后的模型名（请求带了 `model` ⇒ 该值；否则 ⇒ 该提供商注册表里的名字） |
 | `context` / `maxOutput` | `ok:true` 时必填 | 已采用的容量分母与输出上限（请求未带 ⇒ 回显 core 现值；请求带 0 ⇒ 回 0，见 §4「省略与 0」） |
+| `thinkingStyle` / `thinkingEffort` | 可选 | 已采用的思考参数（**非空才回显**）：值为空串时 core 省掉该字段，GUI 必须把「字段缺席」读成「= 不发送思考参数」 |
 | `message` | `ok:false` 时必填 | 可直接显示的原因 |
 
 ★ **同一提供商下的多模型**（2026-10-27 增补，同主版本内的纯增量）：请求可带可选
@@ -395,6 +397,32 @@ v4 起两个参数跟着**模型**走（同一提供商下 M1 标了 200K、M2 �
 ⇒ core 侧 `wire.GuiMsg.Context/MaxOutput` 是 `*int64`（nil = 省略），GUI 侧
 `ProtocolWriter::Model` **总是写**这两个字段。ack 的 `context` 同理要能回 0，
 GUI 收到 0 必须落到 `ctxCapacity = 0`（显示 `—`），不得保留旧分母。
+
+★★ **`thinkingStyle` / `thinkingEffort` 的三态**（2026-11-21 增补，同主版本内的纯增量）：
+思考参数跟着**模型**走（同一家 M1 开 high、M2 关），语义是**字符串**而非数字，
+所以「清零」只能靠空串表达：
+
+| 请求里 | core 的行为 |
+|---|---|
+| 字段**省略**（`null` / 不存在） | 沿用该提供商注册表里的现值（老 GUI 的行为，兼容保留） |
+| 字段 = **`""`** | **清零**：该模型不再发送任何思考参数（端点默认） |
+| 字段 = 非空串 | 以它为准（覆盖） |
+
+- `thinkingStyle` = 思考参数**协议风格**，决定请求体怎么写：`reasoning_effort`（写
+  `"reasoning_effort": <effort>`，`off → "none"`、`on → "medium"`）· `thinking`
+  （写 `"thinking": {"type":"enabled"|"disabled"}`）· `enable_thinking`（写布尔）。
+  空串 = 什么字段都不写，完全交给端点默认。
+- `thinkingEffort` = **开关或强度**：`off` / `on` / `low` / `medium` / `high`，或端点
+  接受的任意自定义串（core 原样透传，不做白名单——那些值是端点的私事）。
+- 两者**任一为空**即整体不发送：只有强度没有风格时，core 不知道该写哪个键，
+  静默发一个猜测的键比不发更糟。
+- ⇒ GUI 侧 `ProtocolWriter::Model` **总是写**这两个字段（与 `context`/`maxOutput` 的
+  「总是写」同族）：切回「默认（不发送）」时必须能清掉 core 里留着的 `high`，
+  否则用户看到 chip 写「默认」而请求体照旧带强度。ack 则相反——**非空才回显**，
+  因为「字段缺席」与「空串」在 ack 侧都只意味着「当前没有要发的思考参数」。
+- 为什么不做 `reasoning_effort` 的枚举校验：`none` / `minimal` / `xhigh` 这类的接受面
+  逐端点不同（OpenAI o 系与各家兼容端点各有一套），core 只负责**搬运**，
+  拒绝非法值会让「用自定义档试端点」这条路走不通。
 
 ### 3.12 `agent`（core → gui，v5 子代理生命周期）
 
@@ -499,7 +527,7 @@ GUI 收到时可能处于任何 core 状态，处理它**不得**触碰转录块
 | `cancel` | — | 用户点停止（`running` 时合法；`waiting` 时应改发 `answer`） |
 | `answer` | `id`、`choice` | 回答一个未决 `ask` |
 | `workspace` | `request_id`、`path` | 请求切换工作区（仅 `idle` 时合法） |
-| `model` | `id`、`provider`、`model?`、`context?`、`maxOutput?` | ★ **v4**：请求切换提供商/模型（仅 `idle` 时合法；GUI 在 running/waiting 时**排队**，`idle` 后才发——「等上一个完整输出完」在 GUI 侧兑现）。`provider` = 提供商 id；`model`/`context`/`maxOutput` 可选。**cap：core 必须声明 `"model"`**，未声明的 core 收到此消息按 I5 忽略并记录 |
+| `model` | `id`、`provider`、`model?`、`context?`、`maxOutput?`、`thinkingStyle?`、`thinkingEffort?` | ★ **v4**：请求切换提供商/模型（仅 `idle` 时合法；GUI 在 running/waiting 时**排队**，`idle` 后才发——「等上一个完整输出完」在 GUI 侧兑现）。`provider` = 提供商 id；`model`/`context`/`maxOutput` 可选。★ 2026-11-21：`thinkingStyle`/`thinkingEffort` 可选，**空串 = 清零**（见 §3.11「三态」）。**cap：core 必须声明 `"model"`**，未声明的 core 收到此消息按 I5 忽略并记录 |
 | `bye` | — | GUI 即将关闭，请 core 退出 |
 
 ```json
@@ -541,7 +569,7 @@ GUI 收到时可能处于任何 core 状态，处理它**不得**触碰转录块
 | **I9** | ★ **v3**：`kind:"user"` 的 `block_start` 必须带**非空 `client_id`**，且一份流内所有 `client_id` **互不相同**（GUI 临时气泡按它原位确认；重复 ⇒ 气泡归属歧义） | 气泡重复插入 / 确认错位 |
 | **I10** | ★ **v3**：`workspace` 响应必须带 **`request_id`**、布尔 `ok`、`path`；`ok:false` 时必须带 **`message`**；一份流内 `request_id` 必须**互不相同**（一次一个未决，§3.9） | 失败切换被误当成成功 / 响应与请求错位 |
 
-| **I11** | ★ **v4**：`model` 请求（gui→core）与确认（core→gui）的 `id` 一份流内**互不相同**；请求**仅 `idle` 合法**（GUI 排队兑现「等上一个完整输出完」）；确认 `ok:false` 必带 `message`；成功确认的 `provider`/`model`/`context`/`maxOutput` 是 core **实际采用**的值（不是请求原文的回显） | 切换错位 / 悄悄换错模型 / 半途掐断正在输出的轮 |
+| **I11** | ★ **v4**：`model` 请求（gui→core）与确认（core→gui）的 `id` 一份流内**互不相同**；请求**仅 `idle` 合法**（GUI 排队兑现「等上一个完整输出完」）；确认 `ok:false` 必带 `message`；成功确认的 `provider`/`model`/`context`/`maxOutput` 是 core **实际采用**的值（不是请求原文的回显）；★ 2026-11-21：`thinkingStyle`/`thinkingEffort` 出现时**必须是字符串**（可缺席 = 当前没有要发的思考参数，缺席 ≠ 空串：空串在**请求**侧是「清零」，在**确认**侧只会被省掉） | 切换错位 / 悄悄换错模型 / 半途掐断正在输出的轮 |
 | **I12** | ★ **v5**：`agent` 的 `id` 一份流内**唯一**；`phase` ∈ {`start`,`end`}，两者各**恰好一次**；`phase=start` 必须**先于**任何携带该 `agent` 的 `block_start` / `ask`；`phase=end` **之后**不得再出现该 `agent` 的任何块或 `ask` | 子代理的行挂在一个不存在的代理上 / 代理结束后还在吐内容（界面上是幽灵缩进行，谁也说不清它属于谁） |
 | **I13** | ★ **v5**：带 `parent` 的块**必须同时带 `agent`**，且 `parent` 必须指向一个**已存在的 `tool_call` 块**、且该块**属于父代理**（深度固定 1 ⇒ 子代理的父一定是根代理 ⇒ 那个 `tool_call` 不得带 `agent`） | 子代理的行挂到错误的委派下面 / 归属竖线画到别人的调用上 |
 | **I14** | ★ **v6**：`job` 的 `id` 一份流内**唯一**；首条必须是 `phase:"start"`；`output`/`end` 只能在 start 之后；`end` **恰好一次**，之后不得再有该 id 的任何消息；`phase` ∈ {`start`,`output`,`end`}；`start` 必须带 `command`/`cwd`，且 `call` 指向一个**已 `block_start` 的 `tool_call`** | 作业输出挂到不存在的作业上 / 作业结束后还在吐内容（界面上是永不结束的后台卡） |
