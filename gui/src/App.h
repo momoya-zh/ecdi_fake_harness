@@ -352,6 +352,15 @@ private:
         ECDI::Panel* agentTaskBanner = nullptr;   // 子代理视图顶部的任务与状态卡（m_content 子节点）
         ECDI::Label* agentTaskTitle = nullptr;
         ECDI::Label* agentTaskBody = nullptr;
+        // ★★ 2026-11-22（方案 B）：输入框上方停靠的待确认权限条（默认隐藏，有未答 ask 且在交互态时显形）
+        ECDI::Panel* dockedAskBar = nullptr;
+        ECDI::Panel* dockedAskCard = nullptr;
+        ECDI::Panel* dockedAskBadge = nullptr;
+        ECDI::Label* dockedAskTitle = nullptr;
+        ECDI::Label* dockedAskSummary = nullptr;
+        ECDI::Button* dockedAskLocate = nullptr;
+        ECDI::Button* dockedAskAllow = nullptr;
+        ECDI::Button* dockedAskDeny = nullptr;
         ECDI::Label* workspacePath = nullptr;   // 左栏：仅显示 core 确认的路径
         ECDI::Label* workspaceStatus = nullptr;// 左栏：workspace 请求状态
         ECDI::Button* workspacePick = nullptr;  // 左栏：目录选择器
@@ -413,6 +422,9 @@ private:
     std::unique_ptr<ECDI::Widget> BuildSettingsSheet();
     void BuildTranscriptViewport(std::unique_ptr<ECDI::Widget> settingsSheet,
                                  std::unique_ptr<ECDI::Widget> previewSheet);
+    void BuildDockedAskBar();
+    void LayoutDockedAskBar();
+    void RefreshDockedAskBar();
     void BuildComposer();
     void BuildInspector(ECDI::Panel& main);
     // ★★ 2026-10-21：**HUD 覆盖自检**——`Hud` 里被 `RefreshHud` 读的指针，
@@ -1510,7 +1522,9 @@ private:
 
     void Relayout();
     void SyncInspectorLayout(bool force = true);
+    bool IsPinnedToTail() const;
     void FollowTailIfPinned();
+    void FollowTailIfPinned(bool wasPinned);
     // ★★ P4 Phase C（2026-10-25）：空状态引导。RefreshEmptyGuide 幂等——
     //   空且无 → 建；非空且有 → 拆（RemoveChild 丢弃所有权）；空且有 → 宽度跟随。
     //   刷新点：MaterializePendingPrompts 尾部（覆盖全部行到达 + pending 变化）、
@@ -1680,6 +1694,8 @@ private:
     bool m_renderedAgentBannerEnded = false;
     bool m_renderedAgentBannerHasRows = false;
     bool m_moreMenuOpen = false;
+    bool m_windowShown = false;
+    std::string m_dockedAskId;
     PromptBar* m_promptBar = nullptr;              // 非拥有
     ECDI::ProgressBar* m_usageBarIn = nullptr;     // 右栏用量条（非拥有）
     ECDI::ProgressBar* m_usageBarOut = nullptr;

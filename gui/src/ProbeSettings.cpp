@@ -844,6 +844,12 @@ void HarnessApp::RunSettingsProbe() {
         return;
     }
     case 12: {
+        // ★ 2026-11-22：multi-add 会拉起新 live 会话，ecdi-core 启动期含 ~1.5s 沙盒自检，
+        //   5s 内等 hello 落袋后再收尾退出，避免摘要写出 protocolDeclared=0。
+        if (m_sess && m_sess->originKind == "live" && m_sess->protocolVer == 0 &&
+            now < m_probeState.settingsProbeNextAt + std::chrono::seconds(5)) {
+            return;
+        }
         // ⑱ multi-del：只删被选中的那个，同家另一个必须还在。
         //   ★ 这条同时钉住「至少保留一个」的反面：删到只剩一个时再删必须被拒
         //     （下面单独一步做），否则会留下"有提供商但没有模型"的死配置。
@@ -1252,6 +1258,12 @@ void HarnessApp::RunWorkspaceProbe() {
             return;
         }
         case 12: {
+        // ★ 2026-11-22：multi-add 会拉起新 live 会话，ecdi-core 启动期含 ~1.5s 沙盒自检，
+        //   5s 内等 hello 落袋后再收尾退出，避免摘要写出 protocolDeclared=0。
+        if (m_sess && m_sess->originKind == "live" && m_sess->protocolVer == 0 &&
+            now < m_probeState.settingsProbeNextAt + std::chrono::seconds(5)) {
+            return;
+        }
             const std::string before = m_sess->workspacePath;
             const std::filesystem::path expected =
                 std::filesystem::path(WideFromUtf8Path(m_probeState.workspaceProbeTargetPath));

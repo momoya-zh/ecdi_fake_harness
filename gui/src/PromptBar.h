@@ -88,6 +88,7 @@ public:
 
     // 宽度变化时重排子控件（输入框铺满剩余宽，按钮固定）
     void SetSize(int w, int h) override;
+    void RefreshLayout() { LayoutChildren(); }
 
     // ★ REQ-04：按 core 的 `state` 驱动两个按钮（协议 §6 的唯一真相源）。
     //   `enabled` 语义 = 「当前处于可发送的 idle 态」：

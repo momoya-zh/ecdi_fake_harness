@@ -880,6 +880,7 @@ void HarnessApp::RebuildTranscriptView(const std::vector<std::string>* orderOver
 
     Relayout();
     if (m_scroll) m_scroll->SetContentOffset(0, keepScroll);
+    RefreshDockedAskBar();
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -1611,6 +1612,7 @@ void HarnessApp::CreateAskRow(const json::Value& msg) {
     } else if (m_options.timed) {
         m_sess->waitForAnswer = true;   // timed 回放停在 waiting，直到用户点选
     }
+    RefreshDockedAskBar();
 }
 
 void HarnessApp::MaterializePendingPrompts() {
@@ -1710,7 +1712,116 @@ void HarnessApp::MarkAnswered(RowRec& rec, const std::string& choice) {
     if (CanSaveUiState()) SaveUiState(*m_sess);
     m_hudDirty = true;
     AddNoticeRow("[answer] " + choice, kDarkMuted);
+    RefreshDockedAskBar();
     RequestRepaint();
+}
+
+namespace {
+std::string FirstLineTrimmed(const std::string& s, size_t maxBytes = 96) {
+    size_t end = s.find_first_of("\r\n");
+    std::string out = (end == std::string::npos) ? s : s.substr(0, end);
+    if (out.size() > maxBytes) {
+        // 回退到 UTF-8 字符起点，避免截断多字节字符
+        size_t cut = maxBytes;
+        while (cut > 0 && (static_cast<unsigned char>(out[cut]) & 0xC0) == 0x80) {
+            --cut;
+        }
+        out.resize(cut);
+        out += "…";
+    }
+    return out;
+}
+}   // namespace
+
+void HarnessApp::RefreshDockedAskBar() {
+    if (!m_hud.dockedAskBar) return;
+    const TimelineEntry* pending = nullptr;
+    if (m_sess && (m_sess->writer != nullptr || m_sess->waitForAnswer)) {
+        for (const TimelineEntry& e : m_sess->timeline) {
+            if (e.kind == TimelineEntry::Kind::Ask && !e.answered && e.answer.empty() && !e.id.empty()) {
+                pending = &e;
+                break;
+            }
+        }
+    }
+
+    const bool shouldShow = (pending != nullptr);
+    const bool wasVisible = m_hud.dockedAskBar->IsVisible();
+    const bool wasPinned = IsPinnedToTail();
+
+    if (!shouldShow) {
+        m_dockedAskId.clear();
+        if (wasVisible) {
+            m_hud.dockedAskBar->SetVisible(false);
+            if (ECDI::Widget* p = m_hud.dockedAskBar->GetParent()) p->Arrange();
+            FollowTailIfPinned(wasPinned);
+        }
+        return;
+    }
+
+    m_dockedAskId = pending->id;
+    std::string titleText;
+    std::string summaryText;
+    {
+        const TimelineEntry& e = *pending;
+        const auto& d = e.askDetail;
+        if (d.has) {
+            if (d.tool == "write_file" || d.tool == "edit_file") {
+                titleText = d.tool + (d.path.empty() ? "" : " · " + FirstLineTrimmed(d.path, 56));
+                int added = 0, removed = 0;
+                size_t pos = 0;
+                while (pos < d.diff.size()) {
+                    size_t nl = d.diff.find('\n', pos);
+                    std::string line = (nl == std::string::npos) ? d.diff.substr(pos) : d.diff.substr(pos, nl - pos);
+                    if (!line.empty() && line[0] == '+' && line.rfind("+++", 0) != 0) ++added;
+                    else if (!line.empty() && line[0] == '-' && line.rfind("---", 0) != 0) ++removed;
+                    if (nl == std::string::npos) break;
+                    pos = nl + 1;
+                }
+                if (added > 0 || removed > 0) {
+                    summaryText = "+" + std::to_string(added) + " / -" + std::to_string(removed) + " 行";
+                    if (d.replaceAll) summaryText += " · replace_all";
+                } else {
+                    summaryText = FirstLineTrimmed(e.text);
+                }
+            } else if (d.tool == "run_command") {
+                titleText = "run_command";
+                summaryText = d.command.empty() ? FirstLineTrimmed(e.text) : FirstLineTrimmed(d.command, 84);
+                if (!d.cwd.empty()) summaryText += "  (" + FirstLineTrimmed(d.cwd, 32) + ")";
+            } else if (d.tool == "task") {
+                titleText = "子代理" + (d.name.empty() ? "" : " (" + FirstLineTrimmed(d.name, 28) + ")");
+                summaryText = d.task.empty() ? FirstLineTrimmed(e.text) : FirstLineTrimmed(d.task, 88);
+            } else if (d.tool == "mcp") {
+                titleText = "MCP " + d.server + "/" + d.toolName;
+                if (!d.argsKv.empty()) {
+                    summaryText = d.argsKv[0].first + "=" + FirstLineTrimmed(d.argsKv[0].second, 56);
+                    if (d.argsKv.size() > 1) summaryText += " 等 " + std::to_string(d.argsKv.size()) + " 项参数";
+                } else {
+                    summaryText = FirstLineTrimmed(e.text);
+                }
+            } else {
+                titleText = d.tool;
+                summaryText = FirstLineTrimmed(e.text);
+            }
+        } else {
+            titleText = "工具权限";
+            summaryText = FirstLineTrimmed(e.text);
+        }
+    }
+    if (m_hud.dockedAskTitle && m_hud.dockedAskTitle->GetText() != titleText) {
+        m_hud.dockedAskTitle->SetText(titleText);
+    }
+    if (m_hud.dockedAskSummary && m_hud.dockedAskSummary->GetText() != summaryText) {
+        m_hud.dockedAskSummary->SetText(summaryText);
+    }
+    if (!wasVisible) {
+        m_hud.dockedAskBar->SetVisible(true);
+        if (ECDI::Widget* p = m_hud.dockedAskBar->GetParent()) p->Arrange();
+        LayoutDockedAskBar();
+        FollowTailIfPinned(wasPinned);
+    } else {
+        LayoutDockedAskBar();
+    }
 }
 
 // ★★ Step 3：已答权限门的视觉。**首答与重建共用**（这是本函数存在的唯一理由）。

@@ -363,8 +363,9 @@ void HarnessApp::OnReplayTick() {
         if (m_sess->replaySettled) {
             if (m_relayoutPulse > 0) {   // 折叠/展开动画、settle 后新增行：几何持续跟随
                 --m_relayoutPulse;
+                const bool wasPinned = IsPinnedToTail();
                 Relayout();
-                FollowTailIfPinned();
+                FollowTailIfPinned(wasPinned);
                 RequestRepaint();
             }
             if (m_hudDirty) {   // 已拉完：只在有新读数时刷一次 HUD，不再制造重绘
@@ -460,9 +461,11 @@ void HarnessApp::OnReplayTick() {
         (m_options.scrollSweepStep > 0 && !m_sweepStarted && m_sess->replaySettled) ||
         (m_options.hitProbe && m_sess->replaySettled && !m_probeState.hitProbeDone) ||
         (m_options.reasoningProbe && m_sess->replaySettled && !m_probeState.reasoningProbeDone)) {
+        // timed 回放是逐条推进的；instant 回放一次性填满大夹具，保持既有的「停在顶部」基线。
+        const bool wasPinned = m_options.timed && IsPinnedToTail();
         FlushDirtyStreamText();
         Relayout();
-        FollowTailIfPinned();
+        FollowTailIfPinned(wasPinned);
         if (m_sess->replaySettled && m_options.scrollSweepStep > 0 && !m_sweepStarted && m_scroll) {
             // --scroll-sweep：等夹具拉完且尾随完成后，从顶部开始逐 tick 扫描到底
             m_sweepStarted = true;
@@ -600,9 +603,13 @@ void HarnessApp::FlushLiveUi() {
     m_liveUiDirty = false;
     m_liveStructuralDirty = false;
     m_lastLiveUiFlush = std::chrono::steady_clock::now();
+    // ★★ 2026-11-22：必须在 Relayout() 改变 SetContentExtent 之前采样贴底态——
+    //   否则单次新增 >60px 的展开 ask 提案卡或大块输出会把 maxY 瞬间拉大，
+    //   导致 Relayout 后的 FollowTailIfPinned 拿旧 offset 判新 maxY 误判为“未贴底”。
+    const bool wasPinned = IsPinnedToTail();
     FlushDirtyStreamText();
     Relayout();
-    FollowTailIfPinned();
+    FollowTailIfPinned(wasPinned);
     CacheEvalMetrics();
     RefreshHud();
     RequestRepaint();

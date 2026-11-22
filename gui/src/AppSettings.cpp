@@ -1101,13 +1101,15 @@ void HarnessApp::UpdateModelChip() {
     }
     // ★ 用 `﹀`(U+FE40，与思维链卡同款，Microsoft YaHei 有字形，不画 `□` 缺字块)。
     text += " \xEF\xB9\x80";
-    const int rootW = m_window ? m_window->GetRootWidget().GetWidth() : 1200;
+    const int rootW = m_window ? m_window->GetRootWidget().GetWidth() : 0;
     const int maxChipW = (rootW > 0 && rootW < 960) ? 130 : 220;
+    const bool canMeasure = m_windowShown;
     const bool textChanged = (m_hud.modelChip->GetText() != text);
-    if (!textChanged && maxChipW == m_lastModelChipMaxW && m_hud.modelChip->GetHeight() == 22) {
+    if (canMeasure && !textChanged && maxChipW == m_lastModelChipMaxW &&
+        m_hud.modelChip->GetHeight() == 22) {
         return;
     }
-    m_lastModelChipMaxW = maxChipW;
+    if (canMeasure) m_lastModelChipMaxW = maxChipW;
     if (textChanged) {
         m_hud.modelChip->SetText(text);
     }
@@ -1118,7 +1120,7 @@ void HarnessApp::UpdateModelChip() {
         m_hud.modelChip->SetSize(wantW, 22);
     }
     if (wantW != prevW && m_promptBar) {
-        m_promptBar->SetSize(m_promptBar->GetWidth(), m_promptBar->GetHeight());
+        m_promptBar->RefreshLayout();
     }
 }
 
@@ -1528,14 +1530,15 @@ void HarnessApp::UpdateThinkingChip() {
     std::string text = "思考: " + ThinkingEffortLabel(effort);
     if (style.empty()) text += " · 未启用";
     text += " \xEF\xB9\x80";
-    const int rootW = m_window ? m_window->GetRootWidget().GetWidth() : 1200;
-    const int maxChipW = (rootW > 0 && rootW < 960) ? 104 : 140;
+    const int rootW = m_window ? m_window->GetRootWidget().GetWidth() : 0;
+    const int maxChipW = (rootW > 0 && rootW < 960) ? 120 : 176;
+    const bool canMeasure = m_windowShown;
     const bool textChanged = (m_hud.thinkingChip->GetText() != text);
-    if (!textChanged && maxChipW == m_lastThinkingChipMaxW &&
+    if (canMeasure && !textChanged && maxChipW == m_lastThinkingChipMaxW &&
         m_hud.thinkingChip->GetHeight() == 22) {
         return;
     }
-    m_lastThinkingChipMaxW = maxChipW;
+    if (canMeasure) m_lastThinkingChipMaxW = maxChipW;
     if (textChanged) {
         m_hud.thinkingChip->SetText(text);
     }
@@ -1547,7 +1550,7 @@ void HarnessApp::UpdateThinkingChip() {
         m_hud.thinkingChip->SetSize(wantW, 22);
     }
     if (wantW != prevW && m_promptBar) {
-        m_promptBar->SetSize(m_promptBar->GetWidth(), m_promptBar->GetHeight());
+        m_promptBar->RefreshLayout();
     }
 }
 

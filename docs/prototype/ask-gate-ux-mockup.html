@@ -1,0 +1,400 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>权限门确认交互对比：方案 A vs 方案 B</title>
+<style>
+  :root {
+    --bg: #14171c;
+    --panel: #1b2028;
+    --panel2: #222833;
+    --line: #2f3746;
+    --ink: #e8edf5;
+    --muted: #9aa6ba;
+    --primary: #3b82f6;
+    --primary-hover: #2563eb;
+    --warn: #f59e0b;
+    --warn-bg: rgba(245, 158, 11, 0.14);
+    --warn-border: rgba(245, 158, 11, 0.45);
+    --ok: #22c55e;
+    --diff-add-bg: rgba(34, 197, 94, 0.14);
+    --diff-add: #86efac;
+    --diff-del-bg: rgba(239, 68, 68, 0.14);
+    --diff-del: #fca5a5;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 20px;
+    background: #0d1014;
+    color: var(--ink);
+    font: 14px/1.5 "Segoe UI", "Microsoft YaHei", sans-serif;
+  }
+  .page { max-width: 1120px; margin: 0 auto; }
+  h1 { font-size: 18px; margin: 0 0 6px; }
+  .sub { color: var(--muted); font-size: 13px; margin: 0 0 16px; }
+  .controls {
+    display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+    margin-bottom: 16px; padding: 12px 14px;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+  }
+  .seg { display: inline-flex; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 3px; gap: 4px; }
+  .seg button {
+    border: 0; background: transparent; color: var(--muted);
+    padding: 6px 12px; border-radius: 6px; cursor: pointer; font-size: 13px;
+  }
+  .seg button.active { background: var(--primary); color: #fff; font-weight: 600; }
+  .btn {
+    border: 1px solid var(--line); background: var(--panel2); color: var(--ink);
+    padding: 6px 12px; border-radius: 8px; cursor: pointer; font-size: 13px;
+  }
+  .btn:hover { border-color: #4b566b; }
+  .btn.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+  .btn.primary:hover { background: var(--primary-hover); }
+  .btn.warn { background: var(--warn-bg); border-color: var(--warn-border); color: #fcd34d; }
+
+  .layout { display: grid; grid-template-columns: 1.25fr 0.75fr; gap: 16px; }
+  @media (max-width: 900px) { .layout { grid-template-columns: 1fr; } }
+
+  /* 模拟 harness_gui 主窗口 */
+  .app-win {
+    background: var(--bg); border: 1px solid var(--line); border-radius: 12px;
+    height: 580px; display: flex; flex-direction: column; overflow: hidden; position: relative;
+  }
+  .topbar {
+    height: 42px; padding: 0 14px; border-bottom: 1px solid var(--line);
+    display: flex; align-items: center; justify-content: space-between; background: var(--panel);
+    font-size: 13px;
+  }
+  .pill {
+    padding: 2px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
+    background: rgba(59,130,246,0.16); color: #93c5fd;
+  }
+  .pill.waiting { background: var(--warn-bg); color: #fcd34d; border: 1px solid var(--warn-border); }
+  .pill.idle { background: rgba(34,197,94,0.15); color: #86efac; }
+
+  .viewport-wrap { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .scroll {
+    flex: 1; overflow-y: auto; padding: 14px 18px; display: flex; flex-direction: column; gap: 10px;
+    scroll-behavior: smooth;
+  }
+  .msg {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+    padding: 10px 12px; max-width: 100%;
+  }
+  .msg.user { background: #1e293b; border-color: #334155; align-self: flex-end; max-width: 82%; }
+  .msg .role { font-size: 11px; color: var(--muted); margin-bottom: 4px; }
+  .msg.ask {
+    border-color: var(--warn-border); background: #1c1a15;
+    transition: box-shadow .25s ease;
+  }
+  .msg.ask.flash { box-shadow: 0 0 0 2px var(--warn); }
+  .ask-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding-bottom: 8px; border-bottom: 1px solid rgba(255,255,255,0.06);
+  }
+  .ask-title { font-weight: 600; font-size: 13px; color: #fde68a; }
+  .ask-actions { display: flex; gap: 6px; flex-shrink: 0; }
+  .ask-actions button {
+    padding: 4px 12px; border-radius: 999px; font-size: 12px; cursor: pointer; border: 1px solid var(--line);
+  }
+  .ask-actions .allow { background: var(--primary); border-color: var(--primary); color: #fff; }
+  .ask-actions .deny { background: var(--panel2); color: var(--ink); }
+  .diff {
+    margin-top: 8px; font-family: Consolas, monospace; font-size: 12px; line-height: 1.45;
+    background: #111419; border-radius: 6px; padding: 6px 8px; overflow-x: auto;
+  }
+  .diff .add { background: var(--diff-add-bg); color: var(--diff-add); }
+  .diff .del { background: var(--diff-del-bg); color: var(--diff-del); }
+  .answered-tag { font-size: 12px; color: var(--ok); font-weight: 600; }
+
+  /* 悬浮跳底钮（方案 A 会把它高亮改文案） */
+  .fab {
+    position: absolute; right: 18px; bottom: 14px;
+    padding: 7px 14px; border-radius: 999px; font-size: 12px; font-weight: 600;
+    border: 1px solid var(--line); background: var(--panel2); color: var(--ink);
+    cursor: pointer; box-shadow: 0 6px 18px rgba(0,0,0,0.45);
+    display: none; align-items: center; gap: 6px; z-index: 5;
+  }
+  .fab.show { display: inline-flex; }
+  .fab.ask-alert {
+    background: #422b08; border-color: var(--warn); color: #fde68a;
+  }
+
+  /* 方案 B：输入框上方停靠的待审批条 */
+  .docked-ask {
+    display: none;
+    margin: 0 12px 8px;
+    padding: 9px 12px;
+    background: #231e14;
+    border: 1px solid var(--warn-border);
+    border-radius: 10px;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .docked-ask.show { display: flex; }
+  .docked-info { min-width: 0; flex: 1; }
+  .docked-top { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+  .docked-badge {
+    padding: 1px 6px; border-radius: 4px; background: var(--warn-bg); color: #fcd34d;
+    font-weight: 600; flex-shrink: 0;
+  }
+  .docked-summary {
+    font-family: Consolas, monospace; font-size: 12px; color: var(--ink);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px;
+  }
+  .docked-btns { display: flex; gap: 6px; flex-shrink: 0; }
+  .docked-btns button {
+    padding: 5px 11px; border-radius: 8px; font-size: 12px; cursor: pointer; border: 1px solid var(--line);
+  }
+  .docked-btns .locate { background: var(--panel2); color: var(--muted); }
+  .docked-btns .locate:hover { color: var(--ink); }
+  .docked-btns .allow { background: var(--primary); border-color: var(--primary); color: #fff; font-weight: 600; }
+  .docked-btns .deny { background: var(--panel2); color: var(--ink); }
+
+  .composer {
+    padding: 10px 12px; border-top: 1px solid var(--line); background: var(--panel);
+    display: flex; gap: 8px; align-items: center;
+  }
+  .composer input {
+    flex: 1; background: var(--bg); border: 1px solid var(--line); color: var(--ink);
+    padding: 8px 10px; border-radius: 8px; font-size: 13px;
+  }
+
+  /* 右侧说明卡 */
+  .notes {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+    padding: 16px; display: flex; flex-direction: column; gap: 12px;
+  }
+  .notes h2 { font-size: 15px; margin: 0; }
+  .card {
+    background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 11px 12px;
+    font-size: 13px;
+  }
+  .card.active { border-color: var(--primary); }
+  .card h3 { margin: 0 0 6px; font-size: 13px; color: #93c5fd; }
+  .card ul { margin: 0; padding-left: 18px; color: var(--muted); }
+  .card li { margin: 4px 0; }
+  .card strong { color: var(--ink); }
+  .status-line { font-size: 12px; color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>权限门确认交互原型：方案 A vs 方案 B</h1>
+  <p class="sub">先在上方切换模式，然后点「模拟：上翻看历史 + 到达新权限请求」，体验两者的区别。</p>
+
+  <div class="controls">
+    <div class="seg" id="modeSeg">
+      <button data-mode="current">现状（已修贴底 bug 前/后对比）</button>
+      <button data-mode="A">方案 A：轻量提醒 + 一键跳到</button>
+      <button data-mode="B" class="active">方案 B：输入框上方停靠审批条（推荐）</button>
+    </div>
+    <button class="btn warn" id="simScrollAsk">模拟：上翻看历史 + 到达新权限请求</button>
+    <button class="btn" id="simBottomAsk">模拟：在底部时到达新权限请求</button>
+  </div>
+
+  <div class="layout">
+    <div class="app-win">
+      <div class="topbar">
+        <span>ECDI Harness · 会话窗口</span>
+        <span class="pill idle" id="statePill">idle</span>
+      </div>
+
+      <div class="viewport-wrap">
+        <div class="scroll" id="scroll"></div>
+        <button class="fab" id="fab">↓ 跳到最新</button>
+      </div>
+
+      <!-- 方案 B 专属：输入框上方停靠条 -->
+      <div class="docked-ask" id="dockedAsk">
+        <div class="docked-info">
+          <div class="docked-top">
+            <span class="docked-badge">等待确认</span>
+            <span id="dockedTitle">edit_file · core/cmd/ecdi-core/session.go</span>
+          </div>
+          <div class="docked-summary" id="dockedSummary">+12 / -3 行 · 将更新 newSession 的超时逻辑</div>
+        </div>
+        <div class="docked-btns">
+          <button class="locate" id="dockedLocate" title="滚动到转录里的完整 diff 卡片">看 diff</button>
+          <button class="allow" id="dockedAllow">允许</button>
+          <button class="deny" id="dockedDeny">拒绝</button>
+        </div>
+      </div>
+
+      <div class="composer">
+        <input type="text" placeholder="输入消息…（Enter 发送）" />
+        <button class="btn primary">发送</button>
+      </div>
+    </div>
+
+    <div class="notes">
+      <h2>两种方案到底差在哪？</h2>
+      <div class="card" id="cardA">
+        <h3>方案 A：轻量（改「跳到最新」按钮）</h3>
+        <ul>
+          <li><strong>视觉变化最小</strong>：不新增固定区域，只在右下角复用已有的悬浮按钮。</li>
+          <li><strong>上翻时</strong>：按钮变成橙色高亮「<strong>↓ 有待确认权限</strong>」，点一下滚到底部，再点卡片上的「允许 / 拒绝」。</li>
+          <li><strong>缺点</strong>：仍然要<strong>跳回底部</strong>才能点确认；你刚才正在读的上下文位置会丢掉，连续 5 次工具调用还是要一直留在底部。</li>
+        </ul>
+      </div>
+      <div class="card active" id="cardB">
+        <h3>方案 B：停靠审批条（推荐）</h3>
+        <ul>
+          <li><strong>不用往下拉</strong>：输入框上方多一条约 52px 的待审批条，显示「工具名 + 关键摘要（如命令 / 文件与增删行数）」。</li>
+          <li><strong>两种决策分流</strong>：
+            <br>• 一眼能判断安全的（如常见命令 / 小改动）：直接在条上点 <strong>允许 / 拒绝</strong>，<strong>不打断你当前的阅读滚动位置</strong>；
+            <br>• 需要看完整 diff 的：点 <strong>看 diff</strong>，直接滚动并高亮定位到转录里的那张完整提案卡。
+          </li>
+          <li><strong>答完自动收起</strong>：确认后这条立刻消失，不占空间。</li>
+        </ul>
+      </div>
+      <div class="status-line" id="statusLine">当前滚动位置：底部 · 无待确认权限</div>
+    </div>
+  </div>
+</div>
+
+<script>
+const scrollEl = document.getElementById('scroll');
+const fab = document.getElementById('fab');
+const docked = document.getElementById('dockedAsk');
+const statePill = document.getElementById('statePill');
+const statusLine = document.getElementById('statusLine');
+let mode = 'B';
+let pendingAskEl = null;
+let askSeq = 0;
+
+function seedHistory() {
+  scrollEl.innerHTML = '';
+  const pairs = [
+    ['user', '帮我把 core 里的沙盒超时和作业日志截断修一下，然后跑一遍测试。'],
+    ['assistant', '好的，我先读一下 sandbox.go 和 jobs.go 的相关实现，定位问题所在。'],
+    ['assistant', '已定位两处问题：\n1. sandbox_windows.go 在 attach 失败时没有给出 --sandbox=false 提示；\n2. jobs.go 尾部截断时 lost += 0 漏计了丢弃字节数。\n\n下面我会分别修改这两处并补充单元测试。'],
+    ['assistant', '先修改 jobs.go 的 charBoundaryBack 与 renderLocked 记账逻辑，随后再处理 sandbox_windows.go 的错误提示。'],
+    ['user', '注意先给我看一眼具体改动再执行。'],
+    ['assistant', '没问题，每次写入或执行命令前都会经过权限门给你看提案。']
+  ];
+  for (const [role, text] of pairs) {
+    const d = document.createElement('div');
+    d.className = 'msg ' + (role === 'user' ? 'user' : '');
+    d.innerHTML = `<div class="role">${role === 'user' ? '你' : 'Agent'}</div><div>${text.replace(/\n/g, '<br>')}</div>`;
+    scrollEl.appendChild(d);
+  }
+  scrollEl.scrollTop = scrollEl.scrollHeight;
+  updateChrome();
+}
+
+function appendAsk(autoFollowIfPinned) {
+  askSeq++;
+  const wasPinned = scrollEl.scrollTop >= scrollEl.scrollHeight - scrollEl.clientHeight - 60;
+  const el = document.createElement('div');
+  el.className = 'msg ask';
+  el.innerHTML = `
+    <div class="ask-head">
+      <span class="ask-title">请求权限 #${askSeq}：edit_file · core/cmd/ecdi-core/jobs.go</span>
+      <div class="ask-actions">
+        <button class="allow">允许</button>
+        <button class="deny">拒绝</button>
+      </div>
+    </div>
+    <div class="diff">
+      <div>@@ -471,5 +482,6 @@</div>
+      <div class="del">-  lost += 0</div>
+      <div class="add">+  kept := j.charBoundaryBack(end - jobReadLimit)</div>
+      <div class="add">+  if kept &gt; start { lost += kept - start; start = kept }</div>
+    </div>
+  `;
+  const answer = (choice) => {
+    if (!pendingAskEl) return;
+    const actions = el.querySelector('.ask-actions');
+    actions.innerHTML = `<span class="answered-tag">${choice === 'allow' ? '✓ 已允许' : '✕ 已拒绝'}</span>`;
+    pendingAskEl = null;
+    statePill.textContent = 'idle';
+    statePill.className = 'pill idle';
+    updateChrome();
+  };
+  el.querySelector('.allow').onclick = () => answer('allow');
+  el.querySelector('.deny').onclick = () => answer('deny');
+
+  pendingAskEl = el;
+  scrollEl.appendChild(el);
+  statePill.textContent = 'waiting';
+  statePill.className = 'pill waiting';
+
+  if (autoFollowIfPinned && wasPinned) {
+    scrollEl.scrollTop = scrollEl.scrollHeight;
+  }
+  updateChrome();
+}
+
+function updateChrome() {
+  const maxY = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
+  const pinned = scrollEl.scrollTop >= maxY - 60;
+
+  // 悬浮按钮
+  if (!pinned && maxY > 0) {
+    fab.classList.add('show');
+    if (mode === 'A' && pendingAskEl) {
+      fab.classList.add('ask-alert');
+      fab.textContent = '↓ 有待确认权限';
+    } else {
+      fab.classList.remove('ask-alert');
+      fab.textContent = '↓ 跳到最新';
+    }
+  } else {
+    fab.classList.remove('show', 'ask-alert');
+  }
+
+  // 方案 B 停靠条
+  if (mode === 'B' && pendingAskEl) {
+    docked.classList.add('show');
+    document.getElementById('dockedTitle').textContent = `edit_file #${askSeq} · core/cmd/ecdi-core/jobs.go`;
+  } else {
+    docked.classList.remove('show');
+  }
+
+  statusLine.textContent = `当前滚动位置：${pinned ? '底部（pinned）' : '已上翻（远离底部）'} · ${pendingAskEl ? '有 1 条待确认权限' : '无待确认权限'}`;
+}
+
+scrollEl.addEventListener('scroll', updateChrome);
+fab.onclick = () => {
+  scrollEl.scrollTop = scrollEl.scrollHeight;
+  if (pendingAskEl) {
+    pendingAskEl.classList.add('flash');
+    setTimeout(() => pendingAskEl && pendingAskEl.classList.remove('flash'), 700);
+  }
+  updateChrome();
+};
+document.getElementById('dockedAllow').onclick = () => pendingAskEl?.querySelector('.allow').click();
+document.getElementById('dockedDeny').onclick = () => pendingAskEl?.querySelector('.deny').click();
+document.getElementById('dockedLocate').onclick = () => {
+  if (!pendingAskEl) return;
+  pendingAskEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  pendingAskEl.classList.add('flash');
+  setTimeout(() => pendingAskEl && pendingAskEl.classList.remove('flash'), 900);
+};
+
+document.getElementById('modeSeg').onclick = (e) => {
+  const btn = e.target.closest('button[data-mode]');
+  if (!btn) return;
+  mode = btn.dataset.mode;
+  for (const b of document.querySelectorAll('#modeSeg button')) b.classList.toggle('active', b === btn);
+  document.getElementById('cardA').classList.toggle('active', mode === 'A');
+  document.getElementById('cardB').classList.toggle('active', mode === 'B');
+  updateChrome();
+};
+
+document.getElementById('simScrollAsk').onclick = () => {
+  scrollEl.scrollTop = 0; // 模拟用户上翻看历史
+  setTimeout(() => appendAsk(true), 120);
+};
+document.getElementById('simBottomAsk').onclick = () => {
+  scrollEl.scrollTop = scrollEl.scrollHeight;
+  setTimeout(() => appendAsk(true), 80);
+};
+
+seedHistory();
+</script>
+</body>
+</html>

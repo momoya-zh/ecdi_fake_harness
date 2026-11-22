@@ -758,6 +758,7 @@ void HarnessApp::Relayout() {
     //   「跳到最新」的几何与显隐跟着刷新一次（Relayout 覆盖 resize/侧栏/菜单/
     //   设置切换等全部几何路径）。
     RefreshJumpButton();
+    LayoutDockedAskBar();
     // ★★ P4 Phase C：空状态引导的宽度跟随（resize/侧栏切换后重摆）。
     RefreshEmptyGuide();
     // ★★ P4 Phase F：设置浮层几何跟随（视口尺寸变了，遮罩/sheet 重摆）。
@@ -821,14 +822,24 @@ void HarnessApp::SyncInspectorLayout(bool force) {
     sv->SetContentExtent(finalW, contentH);
 }
 
+bool HarnessApp::IsPinnedToTail() const {
+    if (!m_scroll) return false;
+    return m_scroll->GetScrollOffsetY() >= m_scroll->GetMaxOffsetY() - kPinThreshold;
+}
+
 void HarnessApp::FollowTailIfPinned() {
+    FollowTailIfPinned(false);
+}
+
+void HarnessApp::FollowTailIfPinned(bool wasPinned) {
     if (!m_scroll) return;
     const int maxY = m_scroll->GetMaxOffsetY();
-    const bool pinned = m_scroll->GetScrollOffsetY() >= maxY - kPinThreshold;
+    const bool pinned = wasPinned || (m_scroll->GetScrollOffsetY() >= maxY - kPinThreshold);
     if (pinned) m_scroll->SetContentOffset(0, maxY);
     // ★★ P4 Phase A：填行/重排后顺手刷新「跳到最新」——本函数的调用点天然
     //   覆盖所有内容增长路径（tick 填行 / Relayout / 切会话重建），无需另铺。
     RefreshJumpButton();
+    LayoutDockedAskBar();
 }
 
 // ★★ P4 Phase A（2026-10-25）：刷新「跳到最新」按钮的几何与显隐（唯一刷新口）。

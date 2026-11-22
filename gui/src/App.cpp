@@ -684,6 +684,9 @@ int HarnessApp::Run() {
         m_sess->writer->Hello("0.0.1");
     }
     win.Show();
+    m_windowShown = true;
+    UpdateModelChip();
+    UpdateThinkingChip();
     if (m_promptBar && m_promptBar->input()) {
         win.SetFocusedWidget(m_promptBar->input());   // 打开即可打字（验收 A2）
     }
@@ -840,13 +843,14 @@ void HarnessApp::OnWindowResized(int width, int height) {
     //   ★ 空会话（回放模式下新建的）`rows` 为空，`Relayout` 内部对空表安全；
     //     但仍要先确认 `m_content` 在——`BuildUi` 之前不该走到这里。
     if (!m_content || !m_sess) return;
+    const bool wasPinned = IsPinnedToTail();
     if (m_promptBar) {
         m_promptBar->SyncInputHeight();
     }
     Relayout();
 
     // ④ 贴底保持 + ⑤ 重画
-    FollowTailIfPinned();
+    FollowTailIfPinned(wasPinned);
     // ★★ 2026-10-27：窗口变窄 ⇒ 中栏变窄 ⇒ 会话头三钮可能被挤出可视区
     //   （实测 1000 宽 + 详情开只剩「导出」半截）。同值守卫 ⇒ 宽度没变时零成本，
     //   故放在高频的 resize 链上安全（不动 HUD 读数、不额外 Invalidate）。

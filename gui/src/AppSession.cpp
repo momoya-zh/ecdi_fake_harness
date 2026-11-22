@@ -234,26 +234,29 @@ HarnessApp::Session* HarnessApp::CreateSessionFromOptions(const std::string& wor
         }
     } else {
         auto replay = std::make_unique<ReplaySource>();
-        std::string error;
-        if (!replay->Load(m_options.replayPath, error)) {
-            ECDI::Logger::Log(ECDI::LogLevel::Error,
-                              ECDI::UTF8ToWide("ReplaySource: " + error));
-            // ★★ 2026-11-21：**不再降级成空会话**。以前这里只打一行日志就继续，
-            //   于是 `--replay 打错的路径` 会建出一个 blocks=0 的空会话，而所有探针
-            //   照样在它上面跑完、照样出读数 —— 一扇门在「什么都没有」上假跑，
-            //   比红门难发现得多（实测：一次拼错路径让我把「门不可复现」当成结论）。
-            //   ⇒ 与 live 启动失败同一条口径：如实返回 nullptr，由 `Run()` 报错并以
-            //   非 0 退出（探针跑法下这就是判据要的答案：rc≠0 + 无 --out）。
-            return nullptr;
-        }
-        // ★ 探针跑法下「夹具是空文件」与「加载失败」同样致命：0 行夹具 = 0 块，
-        //   任何 `blocks==0` 的判据都会静默变真。用户手写空夹具不属于跑批场景，
-        //   故只在探针跑法拦。
-        if (m_options.HasAnyProbe() && replay->Total() == 0) {
-            ECDI::Logger::Log(ECDI::LogLevel::Error,
-                              ECDI::UTF8ToWide("ReplaySource: fixture has no lines: " +
-                                               m_options.replayPath.generic_string()));
-            return nullptr;
+        const bool emptyFirstRun = (m_options.firstRun && m_options.replayPath.empty());
+        if (!emptyFirstRun) {
+            std::string error;
+            if (!replay->Load(m_options.replayPath, error)) {
+                ECDI::Logger::Log(ECDI::LogLevel::Error,
+                                  ECDI::UTF8ToWide("ReplaySource: " + error));
+                // ★★ 2026-11-21：**不再降级成空会话**。以前这里只打一行日志就继续，
+                //   于是 `--replay 打错的路径` 会建出一个 blocks=0 的空会话，而所有探针
+                //   照样在它上面跑完、照样出读数 —— 一扇门在「什么都没有」上假跑，
+                //   比红门难发现得多（实测：一次拼错路径让我把「门不可复现」当成结论）。
+                //   ⇒ 与 live 启动失败同一条口径：如实返回 nullptr，由 `Run()` 报错并以
+                //   非 0 退出（探针跑法下这就是判据要的答案：rc≠0 + 无 --out）。
+                return nullptr;
+            }
+            // ★ 探针跑法下「夹具是空文件」与「加载失败」同样致命：0 行夹具 = 0 块，
+            //   任何 `blocks==0` 的判据都会静默变真。用户手写空夹具不属于跑批场景，
+            //   故只在探针跑法拦。
+            if (m_options.HasAnyProbe() && replay->Total() == 0) {
+                ECDI::Logger::Log(ECDI::LogLevel::Error,
+                                  ECDI::UTF8ToWide("ReplaySource: fixture has no lines: " +
+                                                   m_options.replayPath.generic_string()));
+                return nullptr;
+            }
         }
         s.pendingTruncated = replay->TruncatedError();
         s.replay = replay.get();

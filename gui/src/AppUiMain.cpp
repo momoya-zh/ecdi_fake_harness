@@ -181,12 +181,14 @@ void HarnessApp::BuildMainArea(ECDI::Widget& root) {
     auto settingsSheet = BuildSettingsSheet();
     auto previewSheet = BuildPreviewSheet();
     BuildTranscriptViewport(std::move(settingsSheet), std::move(previewSheet));
+    BuildDockedAskBar();
     BuildComposer();
 
     // ★ P3.5：设置面板的显隐投影（中栏三件都建完了，唯一投影路径此刻可用）。
     ApplySettingsVisibility();
     // ★ P4 Phase I：预览 sheet 显隐投影（同上——重建后按模型位恢复）。
     ApplyPreviewVisibility();
+    RefreshDockedAskBar();
     // ★★ P4 H：模型浮窗显隐投影（重建后按模型位恢复——同 ApplySettingsVisibility
     //   的「投影只存在于一条路径」纪律）+ chip 首帧数据。
     SetModelPopupOpen(m_modelPopupOpen);
@@ -1248,6 +1250,177 @@ void HarnessApp::BuildTranscriptViewport(std::unique_ptr<ECDI::Widget> settingsS
     //   `AppHud.cpp` 的 `OnTooltipFire`。原来那句「隐藏态常驻」的常驻控件没了，
     //   换来的是「不被视口裁剪 + 点穿 + 单例由销毁保证」。
     m_counting->AddChild(std::move(scroll));
+}
+
+// ── 停靠待确认权限条（方案 B：位于视口与 Composer 之间）──
+void HarnessApp::BuildDockedAskBar() {
+    // 外层透明槽位（高 60 = 54 卡高 + 6 底距），与 PromptBar 同用 padX=12 留白
+    auto bar = std::make_unique<ECDI::Panel>();
+    m_hud.dockedAskBar = bar.get();
+    bar->SetVisible(false);   // 初始隐藏；由 RefreshDockedAskBar 按当前会话状态投影
+    bar->SetSize(600, 60);
+    bar->SetStyle(ECDI::PanelStyleOverride{
+        .background = ECDI::Color(0, 0, 0, 0),
+        .borderWidth = 0.0f,
+        .borderColor = ECDI::Color(0, 0, 0, 0)});
+
+    auto card = std::make_unique<ECDI::Panel>();
+    m_hud.dockedAskCard = card.get();
+    card->SetStyle(ECDI::PanelStyleOverride{
+        .background = m_options.probeContrast ? kProbeBg : kAskBg,
+        .cornerRadius = harness::kRadiusTool,
+        .borderWidth = 1.0f,
+        .borderColor = m_options.probeContrast ? kProbeBg : kAskBorder});
+
+    auto badge = std::make_unique<ECDI::Panel>();
+    m_hud.dockedAskBadge = badge.get();
+    badge->SetStyle(ECDI::PanelStyleOverride{
+        .background = kAskBorder,
+        .cornerRadius = 4.0f,
+        .borderWidth = 0.0f,
+        .borderColor = kAskBorder});
+    auto badgeLbl = std::make_unique<ECDI::Label>("等待确认");
+    badgeLbl->SetTextColor(kWarnInk);
+    badgeLbl->SetFont(harness::SansFont(harness::kFontSmall, 600));
+    badgeLbl->SetPosition(8, 1);
+    badgeLbl->SetSize(64, 18);
+    badge->AddChild(std::move(badgeLbl));
+    card->AddChild(std::move(badge));
+
+    auto title = std::make_unique<ECDI::Label>();
+    m_hud.dockedAskTitle = title.get();
+    title->SetTextColor(kAskQInk);
+    title->SetFont(harness::SansFont(harness::kFontSmall, 600));
+    title->SetWordWrap(false);
+    card->AddChild(std::move(title));
+
+    auto summary = std::make_unique<ECDI::Label>();
+    m_hud.dockedAskSummary = summary.get();
+    summary->SetTextColor(kDarkMuted);
+    summary->SetFont(harness::MonoFont(harness::kFontSmall));
+    summary->SetWordWrap(false);
+    card->AddChild(std::move(summary));
+
+    auto locate = std::make_unique<ECDI::Button>("看详情");
+    m_hud.dockedAskLocate = locate.get();
+    locate->SetSize(64, 28);
+    locate->SetTextColor(kDarkMuted);
+    locate->SetFont(harness::SansFont(harness::kFontSmall));
+    locate->SetStyle(ECDI::ButtonStyleOverride{
+        .background = kBtnNeutralBg,
+        .border = kBtnNeutralBorder,
+        .borderWidth = 1.0f,
+        .cornerRadius = harness::kRadiusBtn,
+        .pressedBackground = kToolHeaderPressed,
+        .hoverBackground = kToolHeaderHover});
+    locate->SetOnClick([this] {
+        if (!m_sess || !m_scroll || m_dockedAskId.empty()) return;
+        if (!m_sess->activeAgentTab.empty()) {
+            SelectAgentTab("");
+        }
+        for (const RowRec& r : m_sess->rows) {
+            if (r.ask && r.askId == m_dockedAskId && r.panel) {
+                const int rowY = r.panel->GetY();
+                const int targetY = std::clamp(rowY - 24, 0, m_scroll->GetMaxOffsetY());
+                m_scroll->SetContentOffset(0, targetY);
+                RefreshJumpButton();
+                RequestRepaint();
+                break;
+            }
+        }
+    });
+    card->AddChild(std::move(locate));
+
+    auto allow = std::make_unique<ECDI::Button>("允许");
+    m_hud.dockedAskAllow = allow.get();
+    allow->SetSize(60, 28);
+    allow->SetTextColor(kBtnPrimaryInk);
+    allow->SetFont(harness::SansFont(harness::kFontSmall, 600));
+    allow->SetStyle(ECDI::ButtonStyleOverride{
+        .background = kBtnPrimary,
+        .cornerRadius = harness::kRadiusBtn,
+        .pressedBackground = kBtnPrimaryPressed,
+        .hoverBackground = kBtnPrimaryHover});
+    allow->SetOnClick([this] {
+        if (!m_sess || m_dockedAskId.empty()) return;
+        for (RowRec& r : m_sess->rows) {
+            if (r.ask && r.askId == m_dockedAskId && r.answer.empty()) {
+                MarkAnswered(r, "allow");
+                break;
+            }
+        }
+    });
+    card->AddChild(std::move(allow));
+
+    auto deny = std::make_unique<ECDI::Button>("拒绝");
+    m_hud.dockedAskDeny = deny.get();
+    deny->SetSize(60, 28);
+    deny->SetTextColor(kDarkInk);
+    deny->SetFont(harness::SansFont(harness::kFontSmall));
+    deny->SetStyle(ECDI::ButtonStyleOverride{
+        .background = kBtnDenyBg,
+        .border = kBtnNeutralBorder,
+        .borderWidth = 1.0f,
+        .cornerRadius = harness::kRadiusBtn,
+        .pressedBackground = kToolHeaderPressed,
+        .hoverBackground = kDenyHover});
+    deny->SetOnClick([this] {
+        if (!m_sess || m_dockedAskId.empty()) return;
+        for (RowRec& r : m_sess->rows) {
+            if (r.ask && r.askId == m_dockedAskId && r.answer.empty()) {
+                MarkAnswered(r, "deny");
+                break;
+            }
+        }
+    });
+    card->AddChild(std::move(deny));
+
+    bar->AddChild(std::move(card));
+    m_counting->AddChild(std::move(bar));
+}
+
+void HarnessApp::LayoutDockedAskBar() {
+    if (!m_hud.dockedAskBar || !m_hud.dockedAskCard || !m_hud.dockedAskBar->IsVisible()) return;
+    const int barW = m_hud.dockedAskBar->GetWidth() > 0
+                         ? m_hud.dockedAskBar->GetWidth()
+                         : (m_counting ? m_counting->GetWidth() : 600);
+    constexpr int padX = 12;
+    constexpr int cardH = 54;
+    const int cardW = std::max(260, barW - 2 * padX);
+    m_hud.dockedAskCard->SetPosition(padX, 0);
+    m_hud.dockedAskCard->SetSize(cardW, cardH);
+
+    constexpr int btnH = 28;
+    const int btnY = (cardH - btnH) / 2;
+    const int denyX = cardW - 12 - 60;
+    const int allowX = denyX - 6 - 60;
+    const int locateX = allowX - 6 - 64;
+    if (m_hud.dockedAskDeny) {
+        m_hud.dockedAskDeny->SetSize(60, btnH);
+        m_hud.dockedAskDeny->SetPosition(denyX, btnY);
+    }
+    if (m_hud.dockedAskAllow) {
+        m_hud.dockedAskAllow->SetSize(60, btnH);
+        m_hud.dockedAskAllow->SetPosition(allowX, btnY);
+    }
+    if (m_hud.dockedAskLocate) {
+        m_hud.dockedAskLocate->SetSize(64, btnH);
+        m_hud.dockedAskLocate->SetPosition(locateX, btnY);
+    }
+
+    const int textRight = std::max(110, locateX - 10);
+    if (m_hud.dockedAskBadge) {
+        m_hud.dockedAskBadge->SetPosition(12, 7);
+        m_hud.dockedAskBadge->SetSize(80, 20);
+    }
+    if (m_hud.dockedAskTitle) {
+        m_hud.dockedAskTitle->SetPosition(100, 8);
+        m_hud.dockedAskTitle->SetSize(std::max(40, textRight - 100), 18);
+    }
+    if (m_hud.dockedAskSummary) {
+        m_hud.dockedAskSummary->SetPosition(12, 30);
+        m_hud.dockedAskSummary->SetSize(std::max(40, textRight - 12), 18);
+    }
 }
 
 // ── Composer（输入条）──
