@@ -374,7 +374,7 @@ func runCommandDetail(args map[string]any, root string) map[string]any {
 	d := map[string]any{
 		"tool":           "run_command",
 		"command":        command,
-		"cwd":            filepath.ToSlash(root),
+		"cwd":            detailCwd(args, root),
 		"timeoutSeconds": timeout,
 		"note":           getSandboxConfig().sandboxNote(timeout),
 	}
@@ -386,15 +386,41 @@ func runCommandDetail(args map[string]any, root string) map[string]any {
 	return d
 }
 
+// detailCwd：提案卡上的「目录」行 = **执行时真正会用**的那个目录。
+// ★★ 2026-11-21 修的是一类谎：这里曾恒写 `filepath.ToSlash(root)`，而执行侧走
+// `resolveCommandCwd` —— 模型传 `cwd: "sub"` 时命令真在 sub 里跑，卡片却告诉
+// 用户「在根目录跑」。run_command 是全仓库语义最重的一张卡，它偏偏展示错了作用域
+// （GUI 在 AppTranscript.cpp 把 `detail.cwd` 渲染成「目录」行）。
+// ★ 解析失败时**不回落根目录**（那是第二种谎）：执行侧同样会拒绝这次调用，
+// 所以卡上如实摆出模型写的那串，并标明它会被拒绝。
+func detailCwd(args map[string]any, root string) string {
+	raw, _ := args["cwd"].(string)
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return filepath.ToSlash(root)
+	}
+	if abs, err := resolveCommandCwd(args, root); err == nil {
+		return filepath.ToSlash(abs)
+	}
+	return filepath.ToSlash(raw) + "（无法解析：执行时会被拒绝）"
+}
+
 // delegationAskDetail：task 委派的 detail（agent.go prepareDelegation 调用）。
-// 工具集写死三件只读 = toolDefsFor(depth>=1) 裁剪后的表——「子代理看不见 task」
-// 的实现就是从那张表来的，detail 与它必须同源（两处各写一份迟早漂移，注释钉死）。
+// 工具集**从 toolDefsFor(false, 1) 现取**，不手抄——「子代理看不见写/执行」的
+// 实现就是那张表（tools.go depth>=1 分支）。两处各写一份迟早漂移：这一处曾写死
+// 只读四件、而表里还带着三件写/执行，于是「授权文案」与「模型实际拿到的东西」
+// 同时成立、互相打脸（2026-11-21 修）。
 func delegationAskDetail(name, task string, o agentOpts) map[string]any {
+	defs := toolDefsFor(false, 1)
+	tools := make([]string, 0, len(defs))
+	for _, d := range defs {
+		tools = append(tools, d.Name)
+	}
 	return map[string]any{
 		"tool":           "task",
 		"task":           task,
 		"name":           name,
-		"tools":          []string{"read_file", "list_dir", "find_files", "grep"},
+		"tools":          tools,
 		"maxTurns":       o.maxTurns,
 		"timeoutSeconds": int(o.timeout.Seconds()),
 	}

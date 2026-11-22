@@ -460,3 +460,62 @@ func TestJobRingTrim_DoesNotSplitRunes(t *testing.T) {
 		t.Fatal("应记录被丢弃的字节")
 	}
 }
+
+// ── 尾部切点：kill 与 job_output 都必须落在字符边界（2026-11-21）──────
+
+// ★ 病历：`toolKill` 用 `j.total-4096` 直接切（起点是任意字节偏移），杀作业时
+// 尾部第一行可能以半个汉字开头；`renderLocked` 里早就有回退循环，两处没共用。
+// 起点**往前**退是"多给"（最多 2 字节），前进才是丢字 —— 判据落在合法性上。
+func TestJobKill_TailOnCharBoundary(t *testing.T) {
+	h, f, _ := newFakeHub(t)
+	defer h.shutdown()
+	if _, err := h.start("x", ".", "b1", SandboxConfig{}); err != nil {
+		t.Fatal(err)
+	}
+	p := f.last(t)
+	// total = 5000 ⇒ 尾部 4096 字节的起点是 904，正好落在 offset 903 的「汉」中间。
+	data := strings.Repeat("a", 903) + "汉" + strings.Repeat("b", 5000-903-3)
+	if _, err := p.Write([]byte(data)); err != nil {
+		t.Fatal(err)
+	}
+	res := h.toolKill(map[string]any{"job_id": "j1"})
+	if !res.OK {
+		t.Fatalf("kill 应成功：%s", res.Output)
+	}
+	if !utf8.ValidString(res.Output) {
+		t.Fatalf("kill 尾部输出不是合法 UTF-8（切在字符中间）")
+	}
+	if strings.ContainsRune(res.Output, '\uFFFD') {
+		t.Fatalf("kill 尾部含 U+FFFD")
+	}
+}
+
+// ★ 病历：`renderLocked` 里 `lost += 0` 是刻意的空操作 —— 只给尾部 16KB 时，
+// 被跳过的中段既不再出现在后续读（readPos 已推到 total），也不进「已丢弃」。
+// 模型看到「本轮新增 16.0KB」会以为看全了。判据：结果里必须有丢弃记账。
+func TestJobOutput_SkippedBytesAccounted(t *testing.T) {
+	h, f, _ := newFakeHub(t)
+	defer h.shutdown()
+	j, err := h.start("x", ".", "b1", SandboxConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := f.last(t)
+	if _, err := p.Write([]byte(strings.Repeat("x", 20*1024))); err != nil {
+		t.Fatal(err)
+	}
+	res := j.renderLocked()
+	if !res.OK {
+		t.Fatalf("render 失败：%s", res.Output)
+	}
+	if !strings.Contains(res.Output, "已丢弃") {
+		t.Fatalf("跳过中段必须显式记账（已丢弃），got:\n%.200s", res.Output)
+	}
+	if !utf8.ValidString(res.Output) {
+		t.Fatalf("输出不是合法 UTF-8")
+	}
+	// 元断言：记账之后「本轮新增」仍只报真正给出的量（16KB），不是 20KB。
+	if !strings.Contains(res.Output, "已丢弃最早") {
+		t.Fatalf("应在正文前给出「已丢弃最早 …」，got:\n%.200s", res.Output)
+	}
+}

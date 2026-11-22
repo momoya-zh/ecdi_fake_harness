@@ -1,9 +1,10 @@
 ﻿// ecdi-core —— ECDI_fake_harness 的「真 core」（P3：真模型 + 真工具）。
 //
 // 定位：protocol/PROTOCOL.md 契约的**第一个非假 core 消费者**——
-// OpenAI 兼容端点（--base-url/--model/--key，不绑厂商）+ 六件真工具
-// （只读：read_file / list_dir / grep；写入执行：write_file / edit_file /
-// run_command，后三件默认逐次过 ask 门）。协议与 GUI 两侧已就绪，本程序补齐 core 侧。
+// OpenAI 兼容端点（--base-url/--model/--key，不绑厂商）+ 十件真工具
+// （只读四件：read_file / list_dir / find_files / grep；写入执行：write_file /
+// edit_file / run_command，这三件默认逐次过 ask 门；作业控制：job_output /
+// job_kill / job_list）。协议与 GUI 两侧已就绪，本程序补齐 core 侧。
 //
 // 用法（由 harness_gui 拉起；也可手工对管道调试）：
 //
@@ -15,9 +16,9 @@
 // 两者皆空 ⇒ 启动即退出（stderr 说明，不猜、不带病运行）。
 //
 // ★ 安全边界（docs/positioning.md §4）：协议不是安全边界；ask 门是人在环控制；
-// OS 级隔离是**运行者**的前置条件。只读三件把风险降了，没有除——
+// OS 级隔离是**运行者**的前置条件。只读四件把风险降了，没有除——
 // read_file 读得到**工作区内**一切可读文件（`resolveInWorkspace` 兜住越界，
-// tools.go:96），这正是它们可以默认免 ask、而写工具将来必须过 ask 的分别。
+// tools.go:96），这正是它们可以默认免 ask、而写工具必须过 ask 的分别。
 package main
 
 import (
@@ -40,8 +41,8 @@ func main() {
 	thinkingStyle := flag.String("thinking-style", "", "思考协议风格：reasoning_effort / thinking / enable_thinking；空 = 不发")
 	thinkingEffort := flag.String("thinking-effort", "", "思考开关或强度：off / on / low / medium / high / 自定义；空 = 不发")
 	providerID := flag.String("provider-id", "", "初始提供商 id（model 切换按它寻址；切走再切回靠它注册）")
-	// ★★ 2026-11-02：默认豁免只读三件（用户实测反馈「权限门过于严格」）。
-	//   为什么可以免确认：ask 门拦的是**会改变世界**的动作；这三件都只读，且
+	// ★★ 2026-11-02：默认豁免只读四件（用户实测反馈「权限门过于严格」）。
+	//   为什么可以免确认：ask 门拦的是**会改变世界**的动作；这四件都只读，且
 	//   `resolveInWorkspace` 已把路径**解析后**钉在工作区内（tools.go:96——
 	//   绝对路径越界、`..` 逃逸全部拒绝）⇒ 逐次确认不增加任何保护，只剩摩擦。
 	//   为什么是"默认值"而不是运行时启发式：core 不去看路径猜「该不该问」，
@@ -179,6 +180,17 @@ func main() {
 	}
 	logf("provider registry from environment: %d entr%s", len(providerEnv),
 		map[bool]string{true: "y", false: "ies"}[len(providerEnv) == 1])
+
+	// ★ L1 沙盒启动自检（2026-11-21）：一次 echo，把「沙盒起不来」在 hello 之后说出来。
+	//   失败**不阻止启动**（只读工具仍然可用，运行者也可能明知故犯地用 --sandbox=false），
+	//   但必须可见——理由见 sandbox.go sandboxSelfCheck 的病历。测试构造的 session
+	//   不走这里，所以既有用例的时序与输出逐位不变。
+	if err := sandboxSelfCheck(getSandboxConfig()); err != nil {
+		logf("sandbox self-check FAILED: %v", err)
+		setSandboxProbeErr(err)
+	} else {
+		logf("sandbox self-check ok")
+	}
 
 	lines := make(chan wire.StampedLine, 64)
 	var curState atomic.Int32

@@ -20,7 +20,7 @@
 ### 0.2 文件相关面
 - 协议入站全集 `hello/prompt/cancel/answer/workspace/model/bye`（PROTOCOL §4），**无附件概念**；
   出站 kind 全集 `user/assistant/reasoning/tool_call/tool_result/system/error`（§3.3，孪单 validate.py:51）。
-- core 只读三件工具（read_file/list_dir/grep）以 `s.cwd` 为根，`resolveInWorkspace` 拒根外与 `..` 逃逸
+- core 只读四件工具（read_file/list_dir/find_files/grep）以 `s.cwd` 为根，`resolveInWorkspace` 拒根外与 `..` 逃逸
   （tools.go:96-123）⇒ **工作区外的文件模型读不到**。
 - ask 门形状：`block_start(tool_call)` → `ask{id,kind:"permission",options:[allow/deny],default:"deny"}`
   → `answer{id,choice}` → 执行（session.go:561-640）。

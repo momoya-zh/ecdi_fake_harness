@@ -35,11 +35,14 @@ import (
 // routeServer：按**请求体内容**选脚本（子代理并发到达 ⇒ 靠下标选会串）。
 //
 // ★ 必须先认出「这是子代理的请求」再按标记路由：根代理的第 2 个请求里
-//   带着 tool_calls 的 arguments（含任务原文），只按 "TASK-A" 匹配会把
-//   根代理误判成子代理，于是一直喂子代理脚本 —— 循环到轮数上限。
-//   子代理的系统提示首句是固定串，用它做第一道判据。
+//
+//	带着 tool_calls 的 arguments（含任务原文），只按 "TASK-A" 匹配会把
+//	根代理误判成子代理，于是一直喂子代理脚本 —— 循环到轮数上限。
+//	子代理的系统提示首句是固定串，用它做第一道判据。
+//
 // ★ 每个标记一条**队列**：子代理是多轮的（先工具调用、后收尾），
-//   同一个脚本重放会让它一直调同一个工具。
+//
+//	同一个脚本重放会让它一直调同一个工具。
 type routeServer struct {
 	mu       sync.Mutex
 	root     []sseScript
@@ -336,9 +339,9 @@ func TestAgent_ParallelTwoAgentsOverlap(t *testing.T) {
 
 	rs := newRouteServer(
 		[]sseScript{
-			{chunks: []string{deltaChunk("", "", `[` +
-				`{"index":0,"id":"call-a","function":{"name":"task","arguments":"{\"task\":\"TASK-A 甲路\",\"name\":\"甲\"}"}},` +
-				`{"index":1,"id":"call-b","function":{"name":"task","arguments":"{\"task\":\"TASK-B 乙路\",\"name\":\"乙\"}"}}` +
+			{chunks: []string{deltaChunk("", "", `[`+
+				`{"index":0,"id":"call-a","function":{"name":"task","arguments":"{\"task\":\"TASK-A 甲路\",\"name\":\"甲\"}"}},`+
+				`{"index":1,"id":"call-b","function":{"name":"task","arguments":"{\"task\":\"TASK-B 乙路\",\"name\":\"乙\"}"}}`+
 				`]`)}},
 			{chunks: []string{deltaChunk("两路都回来了。", "", "")}},
 		},
@@ -498,8 +501,26 @@ func TestAgent_DepthLimit(t *testing.T) {
 			t.Fatalf("子代理的工具表里出现了 task ⇒ 深度 1 失效")
 		}
 	}
-	if len(toolDefsFor(true, 1)) != 7 {
-		t.Fatalf("子代理应看到 7 件只读/写工具（无 task），got %d", len(toolDefsFor(true, 1)))
+	// ★ 2026-11-21：子代理的表 == **只读四件**。委派卡（authorization 文案）、
+	//   子代理 system prompt、运行时闸三处都按这四件授权，表曾经多带
+	//   write_file / edit_file / run_command ⇒ 模型按自己的 schema 动手、白烧
+	//   一轮预算。这条断言盯的是「授权给的 = 模型看见的」。
+	subDefs := toolDefsFor(true, 1)
+	want := []string{"read_file", "list_dir", "find_files", "grep"}
+	if len(subDefs) != len(want) {
+		t.Fatalf("子代理应看到 %d 件只读工具（无 task / 无写执行），got %d", len(want), len(subDefs))
+	}
+	for i, d := range subDefs {
+		if d.Name != want[i] {
+			t.Fatalf("子代理工具表第 %d 件应为 %q，got %q", i, want[i], d.Name)
+		}
+	}
+	// 兜底判据（与上一条冗余但语义不同）：一个非只读工具都不许出现——
+	// 将来表里加了第七件只读工具，上面那条会红一次提醒改授权文案，这条不会误红。
+	for _, d := range subDefs {
+		if !isReadOnlyTool(d.Name) {
+			t.Fatalf("子代理的工具表里出现了非只读工具 %q", d.Name)
+		}
 	}
 	// 根代理开启时才有 task
 	hasTask := func(defs []toolDef) bool {

@@ -306,6 +306,17 @@ func newSession(cfg llmConfig, allowTools []string, providerEnv map[string]llmCo
 		s.emitNotice(fmt.Sprintf("[MCP] 服务 %s 启动失败：%s（本次未启用）", f.Name, f.Error), false)
 	}
 
+	// ★ L1 沙盒自检失败（2026-11-21）：与 MCP 失败同一处置——成功不刷屏，失败必须可见。
+	//   后果是 run_command 与 job_* **全线**不可用，用户不该等到点了命令才读到一句英文
+	//   Win32 原文。自检由 main.go 在 newSession 之前跑（测试构造的 session 没有这一步，
+	//   所以既有夹具/探针的转录逐位不变）。
+	//   ★ 出路（--sandbox=false）由错误文本自带（sandbox_windows.go sandboxStartHint），
+	//     这里只补"后果"——同一句话里喊两遍同一个 flag 会让人读不下去。
+	if err := getSandboxProbeErr(); err != nil {
+		s.emitNotice("[沙盒] 自检失败："+clipRunes(err.Error(), 260)+
+			"；run_command 与后台任务（job_*）将全部失败", false)
+	}
+
 	// L3 记忆通知（§8.2 / §8.3）：
 	// 1. resume 且存在已加载记忆文件 ⇒ 发一条 kind:"system" 提示「记忆已更新」
 	if s.resumeID != "" && s.memResult != nil && len(s.memResult.LoadedFiles) > 0 {

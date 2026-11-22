@@ -127,3 +127,6 @@ func startBackgroundProcess(command, root string, cfg SandboxConfig, sink io.Wri
 		},
 	}, nil
 }
+
+// probeShellMode：启动自检用的 shell（POSIX 侧 sh 本身就是最便宜的）。
+func probeShellMode() string { return "sh" }

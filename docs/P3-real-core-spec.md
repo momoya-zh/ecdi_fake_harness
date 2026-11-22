@@ -28,10 +28,10 @@
 | 1 | **真 core `ecdi-core`**（`core/cmd/ecdi-core/`，Go，**零第三方依赖**）：stdin/stdout JSONL 双向（协议 v3）、stderr 日志、状态机形状与假 core 同源 |
 | 2 | **OpenAI 兼容客户端**（`llm.go`）：`POST {base-url}/chat/completions`，`stream:true` SSE；标准库 `net/http` + `encoding/json`，**不引入 SDK**。增量聚合 `tool_calls`（按 `index` 拼 `name` / `arguments` 分片）与 `reasoning_content` |
 | 3 | **agent loop**（`session.go`）：`prompt` → LLM 流式回复（文本/思维链 delta）→ `tool_calls` → 执行只读工具 → `tool` role 消息回模型 → 续推 → 轮结束发 `usage` → `idle` |
-| 4 | **只读三件真执行**（`tools.go`）：`read_file`（文本，上限见 §4.4）/ `list_dir`（单层）/ `grep`（正则，工作区内递归，上限命中数）。路径以 **workspace 为根**解析 |
+| 4 | **只读四件真执行**（`tools.go`）：`read_file`（文本，上限见 §4.4）/ `list_dir`（单层）/ `find_files`（glob 递归查找，2026-11 增补）/ `grep`（正则，工作区内递归，上限命中数）。路径以 **workspace 为根**解析 |
 | 4b | **写入/执行三件**（2026-11-04，§4.4.1）：`write_file` / `edit_file` / `run_command`。有了这三件，agent 才算「能改代码、能跑验证」，而不是只能看。全部逐次过 ask 门（不进 `--allow-tools` 默认值） |
 | 4c | **`task` 委派**（协议 v5，2026-11-04，§4.4.2）：根代理可把只读探查派给 1–N 个子代理并行做，各自独立上下文、只回一段结论。**委派即授权**：一次 ask 覆盖子代理的全部只读工具面。默认**关**（`--agents`） |
-| 5 | **ask 门首次在真实路径承重**：真实工具调用默认先过 `ask`（§4.3）；**2026-11-02 起只读三件默认免 ask**（`--allow-tools` 默认值 = `read_file,list_dir,grep`，运行者可整体改写，空值 = 恢复全 ask）；写工具不进名单 |
+| 5 | **ask 门首次在真实路径承重**：真实工具调用默认先过 `ask`（§4.3）；**2026-11-02 起只读四件默认免 ask**（`--allow-tools` 默认值 = `read_file,list_dir,find_files,grep`，运行者可整体改写，空值 = 恢复全 ask）；写/执行工具不进名单 |
 | 6 | **workspace 真消费**：`hello.caps = ["tools","ask","workspace"]`；收到 `workspace` 请求 → 校验目录存在 → `os.Chdir` → 按协议 §3.9 规范化回显。GUI 侧工作区功能自此有真实对端 |
 | 7 | **真值纪律**：`usage` 的 `turn/input/output` 全部取 API 返回的真值；`hello.context` 默认**不发**（分母未知 ⇒ GUI 显示 `—`），可 `--context N` 显式声明；`block_end.tokens` **不发**（流式 per-block token 不可得，估算 = 编造读数，协议 §3.5 明令禁止） |
 
@@ -71,7 +71,7 @@
 | `core/cmd/ecdi-core/main.go` | 真 core 入口：flags（§4.1）、stdin 行读循环、`bye`/EOF 收尾 |
 | `core/cmd/ecdi-core/session.go` | agent loop + 状态机（idle/running/waiting/cancelled/error，与协议 §6 同形；I3 自守：`ask` 后、`answer` 前不发任何消息） |
 | `core/cmd/ecdi-core/llm.go` | OpenAI 兼容客户端：SSE 解析、delta 聚合（文本 / `reasoning_content` / `tool_calls` 按 index）、usage 提取、http 请求级 cancel（§4.6） |
-| `core/cmd/ecdi-core/tools.go` | 只读三件 + 写入/执行三件（2026-11-04）：参数校验（workspace 根解析 + 越界拒绝）、执行、结果截断（§4.4 / §4.4.1）；子进程创建标志在 `proc_windows.go` |
+| `core/cmd/ecdi-core/tools.go` | 只读四件 + 写入/执行三件（2026-11-04）+ 作业控制三件（2026-11-05，只给根代理）：参数校验（workspace 根解析 + 越界拒绝）、执行、结果截断（§4.4 / §4.4.1）；子进程创建标志在 `proc_windows.go` |
 | `core/go.mod` | 不变（module `ecdi-fake-core`；改名推后，避免一次实施两个动作） |
 | `core/bin/ecdi-core.exe` | 构建产物（`go build -o bin/ecdi-core.exe ./cmd/ecdi-core`；`/core/bin/` 已 gitignore） |
 | **gui/ 侧** | **预期零改动**（B2）。若有缺口 → 登记需求，不在本阶段顺手改 |
@@ -87,7 +87,7 @@
 --model string       模型名（如 glm-4.6）；必填
 --key string         API 密钥；缺省读环境变量 ECDI_CORE_KEY；两者皆空 → 启动即退出（stderr 说明）
 --context int        上下文窗口容量（token）；0 = 不发 hello.context（GUI 显示 —）
---allow-tools string 逗号分隔的免 ask 工具名单；默认 "read_file,list_dir,grep"（只读三件）；`--allow-tools=` 空值 = 全部 ask
+--allow-tools string 逗号分隔的免 ask 工具名单；默认 "read_file,list_dir,find_files,grep"（只读四件）；`--allow-tools=` 空值 = 全部 ask
 --workspace string   初始工作区；缺省 = 进程 cwd（与假 core 同形，stderr 记 initial workspace）
 --quiet              关闭 stderr 日志
 ```
@@ -128,12 +128,13 @@ prompt(text, client_id)
   - **GUI 义务**：`detail` 在场 ⇒ 折叠体**默认展开**渲染提案（mono 一行一控件不折行、`+`ok/`-`err 配色）；缺失/非对象/`tool` 未知 ⇒ 回落问句文本（= v4 行为逐位）。渲染规格见 `PROTOCOL.md` §7「ask 提案卡」。
   - **不做成不变量**：detail 是渲染数据（与 `args` 同地位），损坏的最坏后果是回落问句——不造恒难触发的机器检查。机读证据走 `--proposal-probe`（模型侧重切行 ⇔ 视图侧建行统计两路对齐 + 无 detail 夹具的负对照）。
 
-### 4.4 工具规格（只读三件）
+### 4.4 工具规格（只读四件）
 
 | 工具 | 参数 | 行为 | 限制 |
 |---|---|---|---|
 | `read_file` | `path` | 读文本（UTF-8；含 BOM 原样保留） | 相对路径以 workspace 为根；**越界拒绝**（解析后不在 workspace 内 → 工具报错，不执行；★ 按**真实路径**判，工作区内指向外部的符号链接/junction 同样拒绝）；上限 40 KB，超出截断并在结果尾部标注「（截断，共 N 字节）」 |
 | `list_dir` | `path`（缺省 `.`） | 单层目录：目录在前带 `/` 尾、文件在后，按名排序 | 同越界拒绝；单层不递归（GUI 侧栏语义一致） |
+| `find_files` | `path`、`pattern`（可选 glob，支持 `**`） | 递归列出文件（跳过 `.git`），输出 workspace 相对路径（`/` 分隔），排序 | 同越界拒绝；命中上限 500 条 + 截断标注；不读内容（因此没有大小/二进制限制） |
 | `grep` | `pattern`, `path`（缺省 `.`） | Go 正则，workspace 内递归文本文件，输出 `相对路径:行号: 行内容` | 命中上限 200 行 + 截断标注；跳过二进制（NUL 探测）与超大文件（>1 MB） |
 
 ★ **GUI 渲染与模型输入用同一份结果文本**（同一截断）——两份文本会出现「GUI 看到的和模型拿到的不一样」，那是一个新的不可判定面。
@@ -168,7 +169,7 @@ prompt(text, client_id)
 |---|---|
 | 工具 | `task`，参数 `task`（必填，自足的任务描述）+ `name?`（显示名，缺省取任务首句） |
 | 出现在谁的桌上 | **只有根代理**，且只有 `--agents` 开启时。子代理拿到的工具表里没有 `task`（`toolDefsFor(false, 1)`）——深度 1 靠「看不见」实现，运行时的 `isReadOnlyTool` 兜底 |
-| 授权模型 | **委派即授权**：一次 ask 覆盖子代理的全部只读工具（`read_file`/`list_dir`/`grep`，工作区边界完全继承，不提升任何权限）。子代理内部**不再逐次询问** |
+| 授权模型 | **委派即授权**：一次 ask 覆盖子代理的全部只读工具（`read_file`/`list_dir`/`find_files`/`grep`，工作区边界完全继承，不提升任何权限）。子代理内部**不再逐次询问**；★ 2026-11-21 起工具表也只发这四件（此前表里多带写/执行三件，与授权文案互相打脸） |
 | ask 问句 | `delegationAskPrompt`：必须列明**任务原文 + 授权工具集 + 轮数/时间预算**，单行。没写清「授权了什么」的确认框等于没确认 |
 | ★ `task` 永不豁免 | 即便运行者把 `task` 写进 `--allow-tools`，它仍过 ask 门——这一问**就是**授权本身 |
 | 并发 | 同一条 assistant 消息里的多个 `task` 并行，受 `--max-agents`（默认 2，上限 8）信号量约束 |
@@ -246,7 +247,7 @@ prompt(text, client_id)
 |---|---|
 | `core/internal/wire/{wire,out,in,workspace}.go` | **只搬运，未做改进**（包注释即纪律）：State/Code、Out（seq+信封字段序+burst 必刷表）、GuiMsg/Parse/StampedLine/ReadStdin、NormalizeWorkspace；NewLogger 增加**密钥全局遮蔽**（每条日志格式化后统一过一遍——「打日志时记得遮」的纪律迟早失效，同 --burst 必刷点教训） |
 | `core/{main,session}.go` | 假 core 改引用 wire；emit 变薄包装（唯一附加 = --drop-seq 注入）；**行为逐位不变**由 A2 把门 |
-| `core/cmd/ecdi-core/{main,session,llm,tools}.go` | 真 core 全量：flags/密钥卫生、agent loop、OpenAI 兼容 SSE、只读三件 |
+| `core/cmd/ecdi-core/{main,session,llm,tools}.go` | 真 core 全量：flags/密钥卫生、agent loop、OpenAI 兼容 SSE、只读四件 |
 | `core/cmd/ecdi-core/{session,tools}_test.go` | **离线 E2E**（脚本化 SSE 服务器）+ 边界单测——真 API 到位前，A3/A4/A6 的**可确定性前身** |
 | `core/bin/ecdi-core.exe` | 构建产物；`go build ./... && go vet ./...` 干净 |
 | **gui/ 侧** | **零改动**（§2 B2 兑现：协议 v3 契约 GUI 侧本就全实现） |

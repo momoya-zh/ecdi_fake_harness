@@ -13,7 +13,7 @@
 **④ MCP Host（能力接入与调度）**。
 
 **现状与动机**：
-- `ecdi-core` 有 **9 件内置工具**（只读三件 `read_file`/`list_dir`/`grep` + 写入执行三件
+- `ecdi-core` 有 **10 件内置工具**（只读四件 `read_file`/`list_dir`/`find_files`/`grep` + 写入执行三件
   `write_file`/`edit_file`/`run_command` + 作业三件 `job_output`/`job_kill`/`job_list`，后者协议 v6）
   以及子代理 `task` 委派；
 - 面对专业场景（数据库查询、Git 复杂操作、外部 API/服务集成），硬编码内置工具扩展性差；

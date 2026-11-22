@@ -824,6 +824,10 @@ func TestLoopE2E_AskDetailProposal(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(ws, "note.txt"), []byte("old line\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// ★ 2026-11-21：cwd=sub 那一相要求子目录**真的存在**（resolveCommandCwd 会 Stat）。
+	if err := os.MkdirAll(filepath.Join(ws, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	var recorded [][]byte
 	scripts := []sseScript{
 		{chunks: []string{
@@ -834,6 +838,12 @@ func TestLoopE2E_AskDetailProposal(t *testing.T) {
 		}},
 		{chunks: []string{
 			deltaChunk("", "", `[{"index":0,"id":"call-r1","function":{"name":"run_command","arguments":"{\"command\":\"echo proposal-ok\"}"}}]`),
+		}},
+		{chunks: []string{
+			deltaChunk("", "", `[{"index":0,"id":"call-r2","function":{"name":"run_command","arguments":"{\"command\":\"echo in-sub\",\"cwd\":\"sub\"}"}}]`),
+		}},
+		{chunks: []string{
+			deltaChunk("", "", `[{"index":0,"id":"call-r3","function":{"name":"run_command","arguments":"{\"command\":\"echo escape\",\"cwd\":\"../escape\"}"}}]`),
 		}},
 		{chunks: []string{deltaChunk("done", "", "")}},
 	}
@@ -904,6 +914,25 @@ func TestLoopE2E_AskDetailProposal(t *testing.T) {
 		t.Fatalf("note 必须是两行（提案卡不折行），got %q", note)
 	}
 
+	// ④ cwd=sub：卡片的作用域必须**跟着 cwd 走**。
+	//   ★ 曾经恒写工作区根（diff.go `"cwd": filepath.ToSlash(root)`），而执行侧
+	//     真的在 sub 里跑 —— 全仓库语义最重的那张卡展示错的作用域。
+	d = askDetailOf("run_command")
+	if want := filepath.ToSlash(filepath.Join(ws, "sub")); d["cwd"] != want {
+		t.Fatalf("cwd=sub 时提案卡应显示 %v（执行侧确实在 sub 里跑），got %v", want, d["cwd"])
+	}
+
+	// ⑤ 越界/不可解析的 cwd：**不许回落成工作区根**（那是第二种谎）。
+	//   执行侧会拒绝这次调用，所以卡上要如实写模型给的那串并标明会被拒绝。
+	d = askDetailOf("run_command")
+	cwdBad, _ := d["cwd"].(string)
+	if cwdBad == filepath.ToSlash(ws) {
+		t.Fatalf("越界 cwd 不得回落成工作区根：%v", d["cwd"])
+	}
+	if !strings.Contains(cwdBad, "../escape") || !strings.Contains(cwdBad, "无法解析") {
+		t.Fatalf("不可解析的 cwd 应如实显示原始串并标注会被拒绝，got %q", cwdBad)
+	}
+
 	waitFor(t, col, "state idle", func(m map[string]any) bool {
 		return m["t"] == "state" && m["value"] == "idle"
 	})
@@ -913,6 +942,66 @@ func TestLoopE2E_AskDetailProposal(t *testing.T) {
 	msgs := parseAll(t, col)
 	assertSeqContinuous(t, msgs)
 	assertBlockPairs(t, msgs)
+}
+
+// ── E2E：沙盒自检失败必须说出来（2026-11-21）──────────────────────
+//
+// ★ 病历：嵌套在带 UI 限制的 Job Object 里时（容器 / CI / 或直接用 run_command
+// 跑本仓 go test），run_command 与 job_* 全线失败，而用户只拿到一句 Win32 原文。
+// fail-closed 是对的，静默 fail-closed 不是。判据：hello 之后有一条 system 块，
+// 文案里带后果与**显式出路**（--sandbox=false）。
+func TestSession_SandboxSelfCheckNotice(t *testing.T) {
+	// 注入串**照抄生产文本**（sandbox_windows.go sandboxStartHint + runCommandInSandbox）：
+	// 出路由错误自带，通知只补后果。真实二进制的两种环境端到端验证见当日日志。
+	probe := fmt.Errorf("L1 沙盒启动失败，命令未执行：挂入 Job Object 失败：The request is not supported." +
+		"；当前进程可能已在另一个禁止嵌套的 Job Object 里（容器 / CI / 受限会话）。" +
+		"若确认要在无沙盒保护下运行，请用 --sandbox=false")
+	setSandboxProbeErr(probe)
+	t.Cleanup(func() { setSandboxProbeErr(nil) })
+
+	_, col, _, _ := newTestSession(t, "http://127.0.0.1:9", "", "")
+	m := waitFor(t, col, "沙盒自检 system 块", func(m map[string]any) bool {
+		if m["t"] != "block_start" || m["kind"] != "system" {
+			return false
+		}
+		text, _ := m["text"].(string)
+		return strings.Contains(text, "[沙盒]")
+	})
+	text, _ := m["text"].(string)
+	if !strings.Contains(text, "--sandbox=false") {
+		t.Fatalf("自检失败必须给出显式出路（--sandbox=false），got %q", text)
+	}
+	if !strings.Contains(text, "run_command") {
+		t.Fatalf("自检失败必须说清后果（run_command 不可用），got %q", text)
+	}
+	// 位置判据：它必须排在 hello **之后**（GUI 先建会话头，再挂系统行）。
+	msgs := parseAll(t, col)
+	idxHello, idxNotice := -1, -1
+	for i, x := range msgs {
+		if x["t"] == "hello" {
+			idxHello = i
+		}
+		if x["t"] == "block_start" && x["kind"] == "system" {
+			if s, _ := x["text"].(string); strings.Contains(s, "[沙盒]") && idxNotice < 0 {
+				idxNotice = i
+			}
+		}
+	}
+	if idxHello < 0 || idxNotice < 0 || idxNotice < idxHello {
+		t.Fatalf("system 块必须在 hello 之后：hello=%d notice=%d", idxHello, idxNotice)
+	}
+}
+
+// 负对照：自检通过（默认 nil）时**不许**出现任何 [沙盒] 行 —— 成功不刷屏。
+func TestSession_NoSandboxNoticeWhenHealthy(t *testing.T) {
+	setSandboxProbeErr(nil)
+	_, col, _, _ := newTestSession(t, "http://127.0.0.1:9", "", "")
+	waitFor(t, col, "hello", func(m map[string]any) bool { return m["t"] == "hello" })
+	for _, x := range parseAll(t, col) {
+		if s, _ := x["text"].(string); strings.Contains(s, "[沙盒]") {
+			t.Fatalf("自检通过时不该刷屏，got %q", s)
+		}
+	}
 }
 
 // ── E2E：allow-tools 豁免（运行者配置 ⇒ 不问直接执行）────────────

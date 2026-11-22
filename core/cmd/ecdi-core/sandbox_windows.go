@@ -27,6 +27,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os/exec"
@@ -259,6 +260,27 @@ func attachAndResume(cmd *exec.Cmd, hJob syscall.Handle) error {
 	return nil
 }
 
+// sandboxStartHint：启动失败的**出路**必须写在错误里。
+//
+// ★ 2026-11-21：create 失败路径原本就带 `--sandbox=false`，**attach 失败路径没带**——
+// 而嵌套场景（进程已在带 UI 限制的 Job Object 里：容器 / CI / 受限会话，或用
+// run_command 跑本仓 go test）恰恰只会走到 attach 这一步。只给一句
+// "The request is not supported" 等于让人自己猜。
+func sandboxStartHint(err error) string {
+	// MSDN：hProcess 已在某个作业里时，新作业「cannot have UI limits set」——
+	// 我们的作业恒设六项 UI 限制 ⇒ 嵌套被拒（实测错误码 50 = ERROR_NOT_SUPPORTED）。
+	// ★ Go 的 syscall 包没导出这两个 errno，自己写数字（值来自 winerror.h）。
+	const (
+		errnoAccessDenied = syscall.Errno(5)
+		errnoNotSupported = syscall.Errno(50)
+	)
+	if errors.Is(err, errnoNotSupported) || errors.Is(err, errnoAccessDenied) {
+		return "；当前进程可能已在另一个禁止嵌套的 Job Object 里（容器 / CI / 受限会话）。" +
+			"若确认要在无沙盒保护下运行，请用 --sandbox=false"
+	}
+	return "；若确认要在无沙盒保护下运行，请用 --sandbox=false"
+}
+
 // startSandboxed：挂起启动 → 挂作业 → 恢复。失败时确保进程被终止。
 func startSandboxed(cmd *exec.Cmd, hJob syscall.Handle) error {
 	if err := cmd.Start(); err != nil {
@@ -273,6 +295,9 @@ func startSandboxed(cmd *exec.Cmd, hJob syscall.Handle) error {
 	}
 	return nil
 }
+
+// probeShellMode：启动自检用的 shell —— 只求便宜（见 sandbox.go sandboxSelfCheck）。
+func probeShellMode() string { return "cmd" }
 
 // resolveWindowsShell 按 auto（pwsh → powershell → cmd）或显式指定返回可执行文件、参数与类型。
 func resolveWindowsShell(shellMode, command string) (string, []string, string) {
@@ -377,7 +402,7 @@ func startBackgroundProcess(command, root string, cfg SandboxConfig, sink io.Wri
 		if hToken != 0 {
 			syscall.CloseHandle(hToken)
 		}
-		return nil, err
+		return nil, fmt.Errorf("L1 沙盒启动失败，命令未执行：%v%s", err, sandboxStartHint(err))
 	}
 	if hToken != 0 {
 		// 进程已创建，主令牌句柄不再需要（进程持有自己的副本）。
@@ -444,7 +469,7 @@ func runCommandInSandbox(ctx context.Context, command string, root string, timeo
 	cmd.WaitDelay = sandboxWaitDelay
 
 	if err := startSandboxed(cmd, hJob); err != nil {
-		return toolResult{OK: false, Output: fmt.Sprintf("L1 沙盒启动失败，命令未执行：%v", err)}
+		return toolResult{OK: false, Output: fmt.Sprintf("L1 沙盒启动失败，命令未执行：%v%s", err, sandboxStartHint(err))}
 	}
 
 	// 超时或取消 ⇒ 强杀整个作业；再补一刀直接杀根进程，保证 Wait 不会挂死。

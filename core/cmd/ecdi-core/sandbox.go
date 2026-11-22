@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"sync"
@@ -58,6 +59,7 @@ func (cfg SandboxConfig) effectiveMaxProcesses() int {
 var (
 	sandboxMu           sync.RWMutex
 	activeSandboxConfig = defaultSandboxConfig()
+	sandboxProbeErr     error
 )
 
 func setSandboxConfig(cfg SandboxConfig) {
@@ -70,6 +72,46 @@ func getSandboxConfig() SandboxConfig {
 	sandboxMu.RLock()
 	defer sandboxMu.RUnlock()
 	return activeSandboxConfig
+}
+
+// ── 启动期自检（2026-11-21）──────────────────────────────────────
+
+// sandboxSelfCheck：用**同一条**沙盒路径跑一条无副作用命令，把"沙盒起不来"这件事
+// 在启动期问出来。
+//
+// ★★ 为什么必须有（病历）：进程若已在一个**带 UI 限制**的 Job Object 里（容器 / CI /
+// 受限会话，以及最讽刺的一种——用 run_command 跑本仓 `go test`，测试自己在第二层
+// 再建 L1 作业），run_command 与全部后台作业会**全线**失败，而用户只拿到一句
+// go-win32 的英文原文。fail-closed 本身是对的，**静默 fail-closed 不是**——这正是
+// 本仓在「截断必须显式标注」上反复强调的同一条纪律，到了沙盒这里漏了。
+// 自检不改变任何行为，只负责把话说出来（错误在 hello 之后以 system 块呈现，
+// 与 MCP 启动失败的处置同族）。
+// ★ `--sandbox=false` 不检：没有可检的东西，且那是运行者的显式选择。
+func sandboxSelfCheck(cfg SandboxConfig) error {
+	if !cfg.Enabled {
+		return nil
+	}
+	// ★ 用**最便宜**的 shell 自检（Windows: cmd；POSIX: sh）。要验的是
+	//   受限令牌 / Job Object / 挂起-挂接-恢复这条链，与 shell 无关；用 pwsh
+	//   实测会让每次启动多约 1.9s（3.50s vs 1.57s），而它对"嵌套被拒"毫无影响。
+	cfg.Shell = probeShellMode()
+	res := runCommandInSandbox(context.Background(), "echo ecdi-sandbox-selfcheck", "", 20, cfg)
+	if res.OK {
+		return nil
+	}
+	return fmt.Errorf("%s", firstLine(res.Output))
+}
+
+func setSandboxProbeErr(err error) {
+	sandboxMu.Lock()
+	defer sandboxMu.Unlock()
+	sandboxProbeErr = err
+}
+
+func getSandboxProbeErr() error {
+	sandboxMu.RLock()
+	defer sandboxMu.RUnlock()
+	return sandboxProbeErr
 }
 
 // sandboxNote 返回 ask 提案卡里展示给用户看的沙盒状态。

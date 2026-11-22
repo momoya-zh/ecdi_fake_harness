@@ -1,13 +1,18 @@
-﻿// tools.go —— 六件：只读三件（P3 规格 §4.4 / D2）+ 写入/执行三件（2026-11-04）。
+﻿// tools.go —— 十件：只读四件（P3 规格 §4.4 / D2）+ 写入/执行三件（2026-11-04）
+// + 后台作业控制面三件（协议 v6，2026-11-05）。
 //
-//	只读：read_file / list_dir / grep
+//	只读：read_file / list_dir / find_files / grep
 //	改变世界：write_file / edit_file / run_command
+//	作业控制：job_output / job_kill / job_list（只给根代理）
+//
+// ★ 十件里只有**只读四件**发给子代理（toolDefsFor depth>=1）——委派卡与子代理
+// system prompt 都按这四件授权，表必须同源。
 //
 // 安全边界（规格 §4.3/§5）：只读 ≠ 无害（read_file 读得到一切可读文件），
 // 写入/执行更是**直接动手**。三道闸：
 //   ① **工作区边界**：解析后的路径必须在 workspace 内（绝对路径出了根 = 拒绝；
 //      `..` 段在 Clean 后逃出根 = 拒绝；符号链接/junction 按**真实路径**再判一次）；
-//   ② **ask 门**（session.go 负责，本文件不管）：只读三件是 `--allow-tools` 的
+//   ② **ask 门**（session.go 负责，本文件不管）：只读四件是 `--allow-tools` 的
 //      **默认豁免值**；write_file / edit_file / run_command **不在默认值里**，
 //      ⇒ 逐次过门。把写/执行塞进默认值等于把 ask 门废掉，不要做；
 //   ③ **子进程环境**：`run_command` 继承进程环境，但 **剔除密钥**
@@ -114,8 +119,9 @@ func executeToolWithJobs(name string, args map[string]any, root string, jobs *jo
 // ★ 2026-11-04（协议 v5）：按**代理身份**裁表，两个维度各自独立：
 //   - agents=false（`--agents` 关闭）⇒ 根代理也没有 `task`，上交的数组
 //     与今天逐字节一致（本项目「既有路径逐位不变」的纪律，回归基线靠它）；
-//   - depth>=1（子代理）⇒ 永远没有 `task`。深度固定为 1 不是靠运行时
-//     拒绝，而是**它根本没拿到这个工具**：模型看不见就不可能调用，
+//   - depth>=1（子代理）⇒ 只有**只读四件**：没有 `task`，也没有 `write_file` /
+//     `edit_file` / `run_command` / `job_*`。深度固定为 1、写权为零，都不是靠
+//     运行时拒绝，而是**它根本没拿到这些工具**：模型看不见就不可能调用，
 //     运行时那道 guard 只是给「未来谁改了这张表」准备的兜底。
 func toolDefsFor(agents bool, depth int) []toolDef {
 	str := func(desc string) map[string]any {
@@ -131,6 +137,7 @@ func toolDefsFor(agents bool, depth int) []toolDef {
 		return map[string]any{"type": "object", "properties": props, "required": required}
 	}
 	pathProp := func() map[string]any { return str("工作区内相对路径（或工作区内绝对路径）") }
+	// ── 只读四件：**所有代理**都有（子代理的全部工具面就是这四件）──
 	defs := []toolDef{
 		{Name: "read_file", Description: "读取工作区内的一个文本文件（UTF-8，单次上限 40KB，超出截断并标注；可用 start_line / end_line 按行分段读取）",
 			Parameters: obj(map[string]any{
@@ -151,42 +158,51 @@ func toolDefsFor(agents bool, depth int) []toolDef {
 				"pattern": str("Go 正则表达式（RE2 语法）"),
 				"glob":    str("可选文件过滤模式（如 *.cpp、*.go、gui/**/*.h），只搜索匹配的文件"),
 			}, "pattern")},
-		// ── 写入/执行（每次都会先过 ask 门，除非运行者用 --allow-tools 显式豁免）──
-		{Name: "write_file",
-			Description: "整文件写入工作区内的文本文件（新建或覆盖；会自动建父目录；上限 2MB）。会改变磁盘内容，执行前需用户确认",
-			Parameters: obj(map[string]any{
-				"path":    pathProp(),
-				"content": str("完整文件内容（UTF-8）。写空文件必须显式传 \"\"，缺参数 ≠ 空内容"),
-			}, "path", "content")},
-		{Name: "edit_file",
-			Description: "在工作区内按**逐字节精确匹配**替换文本（单处传 old_string+new_string，同文件多处传 edits 数组按序原子应用；默认要求唯一匹配，replace_all=true 允许替换全部；文件上限 1MB）。改小段内容优先用它，别整文件重写",
-			Parameters: obj(map[string]any{
-				"path":        pathProp(),
-				"old_string":  str("单处编辑：要被替换的原文，必须与文件内容逐字节一致（含缩进与换行）"),
-				"new_string":  str("单处编辑：替换后的文本；传 \"\" 表示删除该片段"),
-				"replace_all": map[string]any{"type": "boolean", "description": "单处编辑：为 true 时替换全部匹配（默认 false = 要求唯一）"},
-				"edits": map[string]any{
-					"type":        "array",
-					"description": "同文件多处编辑（与 old_string/new_string 二选一）：按顺序原子应用，任一项失败则整文件不写入",
-					"items": obj(map[string]any{
-						"old_string":  str("要被替换的原文"),
-						"new_string":  str("替换后的文本；传 \"\" 表示删除"),
-						"replace_all": map[string]any{"type": "boolean", "description": "为 true 时替换全部匹配（默认 false）"},
-					}, "old_string", "new_string"),
-				},
-			}, "path")},
-		{Name: "run_command",
-			Description: "在工作区目录（默认根目录，可用 cwd 指定工作区内子目录）下执行一条 shell 命令，返回合并后的 stdout+stderr。会改变世界，执行前需用户确认",
-			Parameters: obj(map[string]any{
-				"command":         str(shellPromptHint()),
-				"cwd":             str("可选工作目录（工作区内相对路径或绝对路径，默认工作区根目录）"),
-				"timeout_seconds": map[string]any{"type": "number", "description": "超时秒数，默认 60，上限 300"},
-				"background":      map[string]any{"type": "boolean", "description": "为 true 时后台运行、立即返回 job_id（长构建/测试/dev server 用）；用 job_output 取输出、job_kill 终止"},
-			}, "command")},
-		// ── 后台任务（协议 v6）：只给根代理 ──
 	}
+	// ── 写入/执行三件 + 后台作业三件：**只给根代理** ──
+	//
+	// ★ 2026-11-21：子代理**不拿**写/执行三件。委派卡（diff.go delegationAskDetail）、
+	//   子代理 system prompt（agent.go messages）、运行时闸（agent.go isReadOnlyTool）
+	//   三处都按「只读四件」授权 —— 而表曾把这三件照发给子代理，等于让模型按自己的
+	//   schema 动手、白烧一轮预算，再在转录里留一条错误行。本文件头立的纪律是
+	//   「它根本没拿到这个工具，模型看不见就不可能调用，运行时闸只是兜底」，
+	//   三件写/执行恰恰没走这条路；一旦有人放松那道闸，委派就静默变成写权限。
+	//
+	//   根代理每次调用都会先过 ask 门，除非运行者用 --allow-tools 显式豁免。
 	if depth == 0 {
 		defs = append(defs,
+			toolDef{Name: "write_file",
+				Description: "整文件写入工作区内的文本文件（新建或覆盖；会自动建父目录；上限 2MB）。会改变磁盘内容，执行前需用户确认",
+				Parameters: obj(map[string]any{
+					"path":    pathProp(),
+					"content": str("完整文件内容（UTF-8）。写空文件必须显式传 \"\"，缺参数 ≠ 空内容"),
+				}, "path", "content")},
+			toolDef{Name: "edit_file",
+				Description: "在工作区内按**逐字节精确匹配**替换文本（单处传 old_string+new_string，同文件多处传 edits 数组按序原子应用；默认要求唯一匹配，replace_all=true 允许替换全部；文件上限 1MB）。改小段内容优先用它，别整文件重写",
+				Parameters: obj(map[string]any{
+					"path":        pathProp(),
+					"old_string":  str("单处编辑：要被替换的原文，必须与文件内容逐字节一致（含缩进与换行）"),
+					"new_string":  str("单处编辑：替换后的文本；传 \"\" 表示删除该片段"),
+					"replace_all": map[string]any{"type": "boolean", "description": "单处编辑：为 true 时替换全部匹配（默认 false = 要求唯一）"},
+					"edits": map[string]any{
+						"type":        "array",
+						"description": "同文件多处编辑（与 old_string/new_string 二选一）：按顺序原子应用，任一项失败则整文件不写入",
+						"items": obj(map[string]any{
+							"old_string":  str("要被替换的原文"),
+							"new_string":  str("替换后的文本；传 \"\" 表示删除"),
+							"replace_all": map[string]any{"type": "boolean", "description": "为 true 时替换全部匹配（默认 false）"},
+						}, "old_string", "new_string"),
+					},
+				}, "path")},
+			toolDef{Name: "run_command",
+				Description: "在工作区目录（默认根目录，可用 cwd 指定工作区内子目录）下执行一条 shell 命令，返回合并后的 stdout+stderr。会改变世界，执行前需用户确认",
+				Parameters: obj(map[string]any{
+					"command":         str(shellPromptHint()),
+					"cwd":             str("可选工作目录（工作区内相对路径或绝对路径，默认工作区根目录）"),
+					"timeout_seconds": map[string]any{"type": "number", "description": "超时秒数，默认 60，上限 300"},
+					"background":      map[string]any{"type": "boolean", "description": "为 true 时后台运行、立即返回 job_id（长构建/测试/dev server 用）；用 job_output 取输出、job_kill 终止"},
+				}, "command")},
+			// ── 后台任务（协议 v6）：同样只给根代理 ──
 			toolDef{Name: "job_output",
 				Description: "取后台任务的增量输出（每个作业一个读游标）。作业没结束时可以等 wait_seconds 秒再看",
 				Parameters: obj(map[string]any{
@@ -195,10 +211,10 @@ func toolDefsFor(agents bool, depth int) []toolDef {
 				}, "job_id")},
 			toolDef{Name: "job_kill",
 				Description: "终止一个后台任务（整树清退），返回尾部输出与退出码",
-				Parameters: obj(map[string]any{"job_id": str("要终止的 job_id")}, "job_id")},
+				Parameters:  obj(map[string]any{"job_id": str("要终止的 job_id")}, "job_id")},
 			toolDef{Name: "job_list",
 				Description: "列出本会话的后台任务（id / 状态 / 时长 / 输出量 / 命令首行）",
-				Parameters: obj(map[string]any{})},
+				Parameters:  obj(map[string]any{})},
 		)
 	}
 	// ── 子代理（协议 v5）：只给根代理，且只在 --agents 开启时 ──
@@ -241,7 +257,7 @@ func resolveInWorkspace(root, p string) (string, error) {
 	// ★★ 2026-11-02：符号链接 / junction 逃逸。
 	//   上面的判断是**字符串**归一（Clean），不解析链接——工作区内一个指向外面的
 	//   symlink/junction 会以「看起来在根内」的形态通过，然后真读到工作区外。
-	//   只读三件默认免 ask（main.go 的 --allow-tools 默认值）之后，这条从"理论"
+	//   只读四件默认免 ask（main.go 的 --allow-tools 默认值）之后，这条从"理论"
 	//   变成"实际"：中间没有人再拦一下了，闸必须在这里。
 	//   ★ root 自身可能就是链接（junction 到别的盘），所以两边都解析后再比。
 	//   ★ 为什么不用 filepath.EvalSymlinks：实测（2026-11-02，本机）它对 **junction**
@@ -370,7 +386,12 @@ func toolReadFile(args map[string]any, root string) toolResult {
 		}
 		text := string(data)
 		if n > readFileLimit {
-			text = text[:readFileLimit] + fmt.Sprintf("\n（截断：文件共 %d 字节，只读前 %d 字节）", st.Size(), readFileLimit)
+			// ★ 同 grep：截断点退到字符边界，否则中文/emoji 文件会以半个字符收尾。
+			text = safeCut(text, readFileLimit) +
+				fmt.Sprintf("\n（截断：文件共 %d 字节，只读前 %d 字节）", st.Size(), readFileLimit)
+		}
+		if text == "" {
+			return toolResult{OK: true, Output: "（空文件，0 字节）"}
 		}
 		return toolResult{OK: true, Output: text}
 	}
@@ -412,6 +433,10 @@ func toolReadFile(args map[string]any, root string) toolResult {
 			}
 			return toolResult{OK: false, Output: fmt.Sprintf("读取失败：%v", err)}
 		}
+	}
+	if lineNo == 0 {
+		// 空文件：老代码在这里回一个空串，模型分不清「文件是空的」与「工具坏了」。
+		return toolResult{OK: true, Output: "（空文件，0 字节；没有可读的行）"}
 	}
 	if lastIncluded == 0 && lineNo > 0 && startLine > lineNo {
 		return toolResult{OK: true, Output: fmt.Sprintf("（文件共 %d 行，start_line=%d 超出范围）", lineNo, startLine)}
@@ -638,7 +663,9 @@ func toolGrep(args map[string]any, root string) toolResult {
 			if re.MatchString(line) {
 				line = strings.TrimSpace(line)
 				if len(line) > 500 {
-					line = line[:500] + "…"
+					// ★ 按**字符**切：`line[:500]` 会把汉字/emoji 切成半个，
+					//   模型拿到的是以 U+FFFD 结尾的乱码而不是「截断了」。
+					line = safeCut(line, 500) + "…"
 				}
 				hits = append(hits, fmt.Sprintf("%s:%d: %s", rel, i+1, line))
 				if len(hits) >= grepHitLimit {
@@ -723,6 +750,15 @@ type editOp struct {
 // 供 toolEditFile、editFileDetail、askPrompt 共用，保证校验与提案预览同源。
 func parseEditOps(args map[string]any) ([]editOp, bool, error) {
 	if rawEdits, hasEdits := args["edits"]; hasEdits && rawEdits != nil {
+		// ★ 2026-11-21：两套入参同时给 = 静默取 edits。那是「二选一」契约下的
+		//   最坏默认值：模型以为单处编辑生效、执行与提案预览却各取一套，事后
+		//   没人能从结果反推它选了哪套。宁可拒一次让它自己收敛。
+		_, hasOld := args["old_string"]
+		_, hasNew := args["new_string"]
+		if hasOld || hasNew {
+			return nil, true, fmt.Errorf("edit_file 的 edits 与 old_string/new_string 二选一，不能同时传" +
+				"（同一请求里两套入参会让「执行」与「提案预览」各取一套）")
+		}
 		list, ok := rawEdits.([]any)
 		if !ok {
 			return nil, true, fmt.Errorf("edit_file 的 edits 必须是对象数组")

@@ -456,6 +456,17 @@ func (h *jobHub) toolOutput(args map[string]any) toolResult {
 	}
 }
 
+// charBoundaryBack：把 buf 的**绝对偏移** i 往回退到 UTF-8 字符起点。
+// 调用方必须持有 j.mu（要读 j.buf / j.startOff）。
+//   ★ 尾窗内容恒为 UTF-8（解码在入口，见 jobSink.Write），所以只需要看续字节；
+//     退到 startOff 为止——窗口外的东西本来就不在 buf 里。
+func (j *job) charBoundaryBack(i int64) int64 {
+	for i > j.startOff && !utf8.RuneStart(j.buf[i-j.startOff]) {
+		i--
+	}
+	return i
+}
+
 // renderLocked：调用方必须持有 j.mu。
 func (j *job) renderLocked() toolResult {
 	head := fmt.Sprintf("[%s] %s · 已运行 %s · 输出 %s",
@@ -471,12 +482,16 @@ func (j *job) renderLocked() toolResult {
 	}
 	end := j.total
 	if end > start && end-start > jobReadLimit {
-		start = end - jobReadLimit
-		// 起点**往前**退到字符边界（最多 2 字节）：后退是"多给"，前进是"丢字"。
-		for start > j.startOff && !utf8.RuneStart(j.buf[start-j.startOff]) {
-			start--
+		// 只给尾部 jobReadLimit 字节。★ 2026-11-21：这里曾 `lost += 0`（刻意的
+		// 空操作）⇒ 被跳过的中段既不再出现在后续读（readPos 已推到 total），也不
+		// 计入「已丢弃」，模型无法区分「输出就这么多」与「我只给了尾部 16KB」。
+		// 现在如实记账：起点向前退到字符边界（后退是"多给"，前进是"丢字"），
+		// 退让出来的字节算进 lost。
+		kept := j.charBoundaryBack(end - jobReadLimit)
+		if kept > start {
+			lost += kept - start
+			start = kept
 		}
-		lost += 0
 	}
 	data := ""
 	if end > start {
@@ -542,6 +557,9 @@ func (h *jobHub) toolKill(args map[string]any) toolResult {
 		if start < j.startOff {
 			start = j.startOff
 		}
+		// ★ 起点是任意字节偏移 ⇒ 第一行可能以半个汉字开头（U+FFFD），
+		//   与 renderLocked / flush 同一条纪律：切点必须落在字符边界。
+		start = j.charBoundaryBack(start)
 		tail = string(j.buf[start-j.startOff:])
 	}
 	res := fmt.Sprintf("[%s] %s · 运行 %s · 退出码 %d", statusLabel(j.status), j.id,

@@ -1,6 +1,6 @@
 ﻿package main
 
-// tools_test.go —— 只读三件的边界与上限单测（P3 规格 §4.4）。
+// tools_test.go —— 只读四件的边界与上限单测（P3 规格 §4.4）。
 //
 // 边界是这里的重点：resolveInWorkspace 是「只读 ≠ 无害」的第一道闸，
 // 逃逸路径（`..`、根外绝对路径）必须逐条判 RED，而不是靠 ask 门兜底。
@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"ecdi-fake-core/internal/wire"
 )
@@ -85,7 +86,7 @@ func makeDirLink(t *testing.T, link, target string) bool {
 
 // ── 符号链接逃逸：链接在根内、目标是根外（2026-11-02）──────────────
 //   ★ 为什么单独一条：`Filepath.Clean` 只做字符串归一，链接必须按**真实路径**
-//     判边界。只读三件默认免 ask（`--allow-tools` 默认值）之后，这里已经没有
+//     判边界。只读四件默认免 ask（`--allow-tools` 默认值）之后，这里已经没有
 //     第二道人闸兜底了。
 //   ★ Windows 上 os.Symlink 需要 SeCreateSymbolicLinkPrivilege / 开发者模式；
 //     建不出来就 SKIP 并**说出原因**（跳过不等于通过）。
@@ -659,5 +660,86 @@ func TestEditFile_MultiEditsAtomicAndDiff(t *testing.T) {
 	want := "alpha = 10\nbeta = 2\ngamma = 30\n"
 	if string(got) != want {
 		t.Fatalf("写入结果不符：\ngot:  %q\nwant: %q", string(got), want)
+	}
+}
+
+// ── 截断必须落在 UTF-8 字符边界（2026-11-21）────────────────────────
+//
+// ★ 病历：`grep` 用 `line[:500]`、`read_file` 用 `text[:readFileLimit]`，都是
+// 按**字节**切。中文/emoji 文件上模型收到的是以 U+FFFD 结尾的乱码，而不是
+// 「截断了」——同文件里 safeCut/safeTail 就是为这件事写的，只这两处漏了。
+// 判据落在**输出是不是合法 UTF-8**，不落在"有没有截断标记"（那是另一件事）。
+
+func TestGrep_CJKTruncationOnCharBoundary(t *testing.T) {
+	root := t.TempDir()
+	// 499 个 ASCII + 汉字：第 500 字节恰在一个 3 字节汉字的中间。
+	line := strings.Repeat("a", 499) + strings.Repeat("汉", 40)
+	if err := os.WriteFile(filepath.Join(root, "cjk.txt"), []byte(line+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res := executeTool("grep", map[string]any{"pattern": "^a+汉"}, root)
+	if !res.OK {
+		t.Fatalf("grep 失败：%s", res.Output)
+	}
+	if !utf8.ValidString(res.Output) {
+		t.Fatalf("grep 命中行不是合法 UTF-8（截断切在字符中间）")
+	}
+	if strings.ContainsRune(res.Output, '\uFFFD') {
+		t.Fatalf("grep 输出含 U+FFFD")
+	}
+	if !strings.Contains(res.Output, "…") {
+		t.Fatalf("超过 500 字节的命中行必须带截断标记，got %q", res.Output)
+	}
+}
+
+func TestReadFile_CJKTruncationOnCharBoundary(t *testing.T) {
+	root := t.TempDir()
+	// 40959 个 ASCII 之后接汉字 ⇒ 第 40960 字节落在一个汉字中间。
+	body := strings.Repeat("a", 40959) + strings.Repeat("汉", 200)
+	if err := os.WriteFile(filepath.Join(root, "big.txt"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res := executeTool("read_file", map[string]any{"path": "big.txt"}, root)
+	if !res.OK {
+		t.Fatalf("read_file 失败：%s", res.Output)
+	}
+	if !utf8.ValidString(res.Output) {
+		t.Fatalf("read_file 输出不是合法 UTF-8（截断切在字符中间）")
+	}
+	if strings.ContainsRune(res.Output, '\uFFFD') {
+		t.Fatalf("read_file 输出含 U+FFFD")
+	}
+	if !strings.Contains(res.Output, "截断") {
+		t.Fatalf("超限必须显式标注截断")
+	}
+}
+
+// 空文件曾经回一个**空串**——模型分不清「文件是空的」与「工具坏了」（同族纪律：
+// 静默的"什么都没有"比一句说明更糟）。
+func TestReadFile_EmptyFileSpeaks(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "empty.txt"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range []map[string]any{
+		{"path": "empty.txt"},
+		{"path": "empty.txt", "start_line": float64(3)},
+	} {
+		res := executeTool("read_file", args, root)
+		if !res.OK {
+			t.Fatalf("空文件不该是错误：%s", res.Output)
+		}
+		if strings.TrimSpace(res.Output) == "" {
+			t.Fatalf("空文件必须给出可读提示（args=%v）", args)
+		}
+	}
+	// 非空文件的 start_line 越界早就有话说（tools.go 的 lastIncluded 分支），
+	// 这里顺手钉住：别让上面那条空文件分支把它吃掉。
+	if err := os.WriteFile(filepath.Join(root, "three.txt"), []byte("a\nb\nc\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res := executeTool("read_file", map[string]any{"path": "three.txt", "start_line": float64(99)}, root)
+	if !strings.Contains(res.Output, "超出范围") {
+		t.Fatalf("start_line 越界应给出范围提示，got %q", res.Output)
 	}
 }
