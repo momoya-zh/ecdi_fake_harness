@@ -11,6 +11,7 @@
 //	ecdi-core --base-url https://…/v4 --model glm-4.6 [--key sk-…]
 //	          [--context 128000] [--allow-tools list_dir,grep]
 //	          [--workspace D:/work/project] [--quiet]
+//	ecdi-core --provider=script [--script demo|job] [--workspace D:/work/project]
 //
 // 密钥：--key 优先；缺省读环境变量 ECDI_CORE_KEY（推荐——不进命令行历史）。
 // 两者皆空 ⇒ 启动即退出（stderr 说明，不猜、不带病运行）。
@@ -33,8 +34,10 @@ import (
 )
 
 func main() {
-	baseURL := flag.String("base-url", "", "OpenAI 兼容端点根（不含 /chat/completions）；必填")
-	model := flag.String("model", "", "模型名；必填")
+	provider := flag.String("provider", llmDriverOpenAI, "模型来源驱动：openai（默认）/ script（无凭据确定性演示）")
+	scriptName := flag.String("script", "demo", "script 驱动剧本：demo（目录 + 写入 ask）/ job（真实后台作业）")
+	baseURL := flag.String("base-url", "", "OpenAI 兼容端点根（不含 /chat/completions）；openai 驱动必填")
+	model := flag.String("model", "", "模型名；openai 驱动必填，script 默认 script-demo / script-job")
 	key := flag.String("key", "", "API 密钥；缺省读环境变量 ECDI_CORE_KEY")
 	contextTokens := flag.Int("context", 0, "上下文窗口容量（token）；0 = 不发 hello.context（GUI 显示 —）")
 	maxOutput := flag.Int("max-output", 0, "请求体 max_tokens；0 = 不发（端点默认）")
@@ -81,6 +84,21 @@ func main() {
 	mcpTimeout := flag.Duration("mcp-timeout", defaultMCPCallTimeout, "单个 MCP 工具调用的默认墙钟上限（0 表示无上限）")
 	flag.Parse()
 
+	driver := strings.ToLower(strings.TrimSpace(*provider))
+	if driver != llmDriverOpenAI && driver != llmDriverScript {
+		fmt.Fprintf(os.Stderr, "[ecdi-core] 未知 --provider=%q（可用：openai / script）\n", *provider)
+		os.Exit(2)
+	}
+	scenario := ""
+	if driver == llmDriverScript {
+		normalized, err := normalizeScriptName(*scriptName)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "[ecdi-core] %v\n", err)
+			os.Exit(2)
+		}
+		scenario = normalized
+	}
+
 	normShell, err := normalizeShellMode(*shellMode)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[ecdi-core] %v\n", err)
@@ -101,7 +119,7 @@ func main() {
 	}
 	setMCPOptions(mcpRuntimeOptions{EnvMode: envMode, Respawn: *mcpRespawn})
 
-	// 密钥：参数优先，环境变量兜底；都空 = 拒绝启动（stderr 说明）。
+	// 密钥：参数优先，环境变量兜底；openai 驱动都空 = 拒绝启动（script 不需要）。
 	secret := *key
 	keySource := "flag"
 	if secret == "" {
@@ -109,14 +127,16 @@ func main() {
 		keySource = "env"
 	}
 	missing := []string{}
-	if strings.TrimSpace(*baseURL) == "" {
-		missing = append(missing, "--base-url")
-	}
-	if strings.TrimSpace(*model) == "" {
-		missing = append(missing, "--model")
-	}
-	if secret == "" {
-		missing = append(missing, "--key（或环境变量 ECDI_CORE_KEY）")
+	if driver == llmDriverOpenAI {
+		if strings.TrimSpace(*baseURL) == "" {
+			missing = append(missing, "--base-url")
+		}
+		if strings.TrimSpace(*model) == "" {
+			missing = append(missing, "--model")
+		}
+		if secret == "" {
+			missing = append(missing, "--key（或环境变量 ECDI_CORE_KEY）")
+		}
 	}
 	if len(missing) > 0 {
 		fmt.Fprintf(os.Stderr, "[ecdi-core] 缺少必填参数：%s —— 不猜测、不带病运行\n", strings.Join(missing, " / "))
@@ -140,9 +160,13 @@ func main() {
 	// 日志器持有密钥做**全局遮蔽**（wire.NewLogger：每条日志格式化后统一过一遍，
 	// 不靠「打日志时记得遮」的纪律——那种纪律迟早会在某个新日志点失效）。
 	logf := wire.NewLogger("[ecdi-core] ", *quiet, secret, *key)
-	// 凭据**在场性**日志（运营诊断用）：只记长度与来源，值由上面的遮蔽器兜底。
-	logf("credential: %s (len=%d, source=%s)",
-		map[bool]string{true: "present", false: "absent"}[secret != ""], len(secret), keySource)
+	if driver == llmDriverScript {
+		logf("provider: script (%s); credentials not required", scenario)
+	} else {
+		// 凭据**在场性**日志（运营诊断用）：只记长度与来源，值由上面的遮蔽器兜底。
+		logf("credential: %s (len=%d, source=%s)",
+			map[bool]string{true: "present", false: "absent"}[secret != ""], len(secret), keySource)
+	}
 
 	// ★ P3.6：多提供商注册表——GUI 为配置里每一家注入
 	//   ECDI_PROVIDER_<SAN>_URL / _KEY / _ID（SAN = sanitizeProviderID）。
@@ -197,14 +221,21 @@ func main() {
 	curState.Store(wire.CodeIdle)
 	go wire.ReadStdin(lines, &curState, logf)
 
-	s := newSession(
-		llmConfig{BaseURL: *baseURL, Model: *model, Key: secret,
+	if driver == llmDriverScript && strings.TrimSpace(*model) == "" {
+		*model = "script-" + scenario
+	}
+	s, err := newSession(
+		llmConfig{Driver: driver, Script: scenario, BaseURL: *baseURL, Model: *model, Key: secret,
 			ProviderID: *providerID, Context: *contextTokens, MaxOutput: *maxOutput,
 			ThinkingStyle: *thinkingStyle, ThinkingEffort: *thinkingEffort},
 		strings.Split(*allowTools, ","), providerEnv, *resumeID, *sessionID, *workspace, *globalMemory, *failSummarize,
 		agentOpts{on: *agents, maxParallel: *maxAgents, maxTurns: *agentMaxTurns, timeout: *agentTimeout},
 		*mcpConfig, *mcpTimeout,
 		lines, &curState, logf, os.Stdout)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[ecdi-core] %v\n", err)
+		os.Exit(2)
+	}
 	if err := s.run(); err != nil {
 		logf("fatal: %v", err)
 		os.Exit(1)

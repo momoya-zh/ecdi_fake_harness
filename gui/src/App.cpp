@@ -169,6 +169,12 @@ void HarnessApplication::OnTimer(const ECDI::TimerEvent& event) {
         }
     }
     ECDI::Application::OnTimer(event);   // 光标闪烁 / 动画 tick
+    if (m_owner) {
+        // ★★ 2026-11-26：新版 ECDI 的 ScrollView 滚轮走平滑滚动动画，offset 在基类
+        //   OnTimer 驱动 AnimationManager::Tick 时更新；紧随其后补一次脏检查（单次
+        //   int 比较，无变化零重绘），避免动画末帧停表后「跳到最新」按钮滞后。
+        m_owner->DirtyRefreshJumpButton();
+    }
 }
 
 // ★★ 2026-10-21：窗口拉伸 → 走我们自己的重排链。

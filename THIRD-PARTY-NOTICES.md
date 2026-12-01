@@ -39,9 +39,9 @@ FreeType 源码中另有若干自带许可的文件（均与 FTL 兼容，说明
 | 项 | 值 |
 |---|---|
 | 文件 | `third_party/ecdi/lib/ECDI.lib`（按 `.gitignore` 不入库，随交付/安装产生） |
-| 大小 | 11,975,450 字节 |
-| SHA256 | `c520834698f34e6305ed8c7b89174e06f5ebedf3cd1fee22b15702f236e13da4` |
-| 测量时间 | 2026-11-06 |
+| 大小 | 14,315,278 字节 |
+| SHA256 | `21c464b9ce516c4f153ebda18a165d927a5675c00a05a61593606cf1d9bd10e7` |
+| 测量时间 | 2026-11-26 |
 | 复核命令 | `Get-FileHash third_party\ecdi\lib\ECDI.lib -Algorithm SHA256` |
 | FreeType 来源 | ECDI 仓 `third_party/freetype/`（2.14.3，vendored，零本地改动；见其 `README.ecdi.md`） |
 

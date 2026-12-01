@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 # ============================================================
 # 全量回归验证套件：7 夹具基线 + 25 个探针 + 1 个仪器声明 + REQ-03 live A/B
-# + live 协议声明臂（2d-b，2026-11-07）+ live 设置探针（真 core，2e）+ MCP 真链路冒烟（2f）+ 协议校验
+# + live 协议声明臂（2d-b，2026-11-07）+ live 设置探针（真 core，2e）+ MCP 真链路冒烟（2f）+ script provider 冒烟（2f-b）+ 协议校验
 # ------------------------------------------------------------
 # 判据说明（本仓纪律）：
 #   * 夹具基线只看 blocks/deltas/messages —— paints/frames 会随字体与实现变化，
@@ -42,6 +42,11 @@ OUT = ROOT / ".scratch"
 MCP_SMOKE = ROOT / "tools" / "mcp-smoke" / "drive.py"
 MCP_RESULT = OUT / "mcp-smoke" / "result.json"
 MCP_SMOKE_CHECKS = 119  # 数量钉死：少一条 = 有断言被删/漏跑，不能绿（28→32：提案卡 detail；32→37：hello.mcp；37→64：HTTP/SSE 两臂；64→71：HTTP 不可达失败臂；71→83：F 臂 env minimal + 按需重启，均 2026-11-06；83→101：G 臂通知流——tools/list_changed 重拉兑现 11 条 + legacy 断流 Last-Event-ID 重连自愈 7 条，2026-11-07；101→119：九版 t:"mcp" 状态覆盖——F 重启后 +1、G① 重拉后 +1、H 臂工作区重发现 16 条（含幽灵工具调不通的行为级判据），2026-11-07）
+
+# 2026-12-01：script provider 真二进制冒烟（2f-b）。数量同样钉死。
+SCRIPT_SMOKE = ROOT / "tools" / "script-smoke" / "drive.py"
+SCRIPT_RESULT = OUT / "script-smoke" / "result.json"
+SCRIPT_SMOKE_CHECKS = 40
 
 # ============================================================
 # ★★ 2026-11-01（`TODO-06` 机制欠账）：可复核性三件套 = rc / 落盘 / 二进制指纹
@@ -588,6 +593,48 @@ def check_live_settings_probe():
     check("core thinking args", any(want in ln for ln in switched),
           f"switched={len(switched)} want={want!r} log={log_note}")
     return fail
+
+
+def check_script_smoke():
+    """2f-b：无 key script provider（真 core 进程 + 真工具/ask/job）。
+
+    §2e 已负责重建二进制；这里只消费 rc + result.json，断言数量钉死。
+    """
+    if not CORE_REAL.exists():
+        print("  SKIP: core/bin/ecdi-core.exe 不存在（2e 的 rebuild 未产出，不重复计数）")
+        return 0
+    newest = max(p.stat().st_mtime for p in (ROOT / "core").rglob("*.go"))
+    if CORE_REAL.stat().st_mtime < newest:
+        print("  FAILED: core/bin/ecdi-core.exe 比 core/*.go 旧 —— 测旧代码比不测更糟")
+        return 1
+    SCRIPT_RESULT.unlink(missing_ok=True)
+    try:
+        r = subprocess.run([sys.executable, str(SCRIPT_SMOKE), "--core", str(CORE_REAL)],
+                           cwd=ROOT, capture_output=True, text=True, timeout=120)
+    except subprocess.TimeoutExpired:
+        print("  tools/script-smoke/drive.py RED: timeout (120s)")
+        return 1
+    summary = {}
+    if SCRIPT_RESULT.exists():
+        try:
+            summary = json.loads(SCRIPT_RESULT.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            summary = {}
+    passed, failed = summary.get("passed"), summary.get("failed")
+    if r.returncode == 0 and failed == 0 and passed == SCRIPT_SMOKE_CHECKS:
+        print(f"  {'tools/script-smoke/drive.py':26s} {passed}/{SCRIPT_SMOKE_CHECKS} green  "
+              "(no-key startup; demo allow/deny; real job; MCP off)")
+        return 0
+    fails = summary.get("fails") or []
+    detail = f"{passed}/{SCRIPT_SMOKE_CHECKS} green, failed={failed}"
+    if fails:
+        detail += "  fails=" + ",".join(fails[:3])
+    if r.returncode:
+        detail += f"  rc={rc_str(r.returncode)}"
+    print(f"  {'tools/script-smoke/drive.py':26s} RED  {detail}")
+    if r.stderr:
+        print("    " + r.stderr.strip().splitlines()[-1])
+    return 1
 
 
 def check_mcp_smoke():
@@ -1361,6 +1408,9 @@ def main():
 
     print("\n== 2f. MCP 真链路冒烟 (真 core + stdio server) ==")
     fail += check_mcp_smoke()
+
+    print("\n== 2f-b. script provider 真二进制冒烟 (无 key) ==")
+    fail += check_script_smoke()
 
     print("\n== 2g. 不入断言门的仪器 (1) ==")
     for flag, why in INSTRUMENTS:

@@ -793,6 +793,13 @@ void HarnessApp::RunJumpProbe() {
         ECDI::MouseWheelEvent wheel(m_window, cx, cy, +120);
         m_application->OnEvent(wheel);
     }
+    // ★★ 2026-11-26：新版 ECDI 的 ScrollView 滚轮走平滑滚动动画（180ms EaseOut）；
+    //   探针运行在单次 tick 内，确定性推进动画管理器至终点，再触发与 OnTimer 同源的
+    //   脏检查刷新「跳到最新」按钮。
+    if (m_window) {
+        m_window->GetAnimationManager().Tick(std::chrono::milliseconds(300));
+    }
+    DirtyRefreshJumpButton();
     if (snap("after-wheel-up")) {
         JumpProbeRec& r = m_probeState.jumpProbeLog.back();
         if (r.offset >= r.maxOffset - kPinThreshold) {

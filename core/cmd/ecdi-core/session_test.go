@@ -128,12 +128,15 @@ func newTestSessionCfg(t *testing.T, cfg llmConfig, allowTools, wsRoot string) (
 	var stc atomic.Int32
 	stc.Store(wire.CodeIdle)
 
-	sess := newSession(
+	sess, err := newSession(
 		cfg,
 		strings.Split(allowTools, ","), nil, "", "s-test-1", "", "", false, agentOpts{},
 		"", 0,
 		lines, &stc,
 		func(string, ...any) {}, col)
+	if err != nil {
+		t.Fatalf("newSession: %v", err)
+	}
 	return sess, col, lines, &stc
 }
 
@@ -155,11 +158,14 @@ func newTestSessionAgents(t *testing.T, serverURL, wsRoot string, ag agentOpts) 
 	var stc atomic.Int32
 	stc.Store(wire.CodeIdle)
 
-	sess := newSession(
+	sess, err := newSession(
 		llmConfig{BaseURL: serverURL, Model: "test-model", Key: "test-key-123"},
 		[]string{"read_file", "list_dir", "grep"}, nil, "", "s-test-1", "", "", false, ag,
 		"", 0,
 		lines, &stc, func(string, ...any) {}, col)
+	if err != nil {
+		t.Fatalf("newSession: %v", err)
+	}
 	return sess, col, lines, &stc
 }
 
@@ -1207,10 +1213,13 @@ func TestMemory_LoadingAndPromptInjection(t *testing.T) {
 	var stc atomic.Int32
 	stc.Store(wire.CodeIdle)
 
-	sess := newSession(
+	sess, err := newSession(
 		llmConfig{BaseURL: "http://127.0.0.1:9", Model: "test-model", Key: "k", Context: 10000},
 		nil, nil, "", "s-test-mem-1", tmpDir, "", false, agentOpts{}, "", 0, lines, &stc,
 		func(string, ...any) {}, col)
+	if err != nil {
+		t.Fatalf("newSession: %v", err)
+	}
 	t.Cleanup(func() {
 		if sess.ctxWriter != nil {
 			_ = sess.ctxWriter.Close()
@@ -1258,10 +1267,13 @@ func TestMemory_ResumeNotice(t *testing.T) {
 	var stc atomic.Int32
 	stc.Store(wire.CodeIdle)
 
-	sess := newSession(
+	sess, err := newSession(
 		llmConfig{BaseURL: "http://127.0.0.1:9", Model: "test-model", Key: "k"},
 		nil, nil, "s-resume-1", "s-resume-1", tmpDir, "", false, agentOpts{}, "", 0, lines, &stc,
 		func(string, ...any) {}, col)
+	if err != nil {
+		t.Fatalf("newSession: %v", err)
+	}
 	t.Cleanup(func() {
 		if sess.ctxWriter != nil {
 			_ = sess.ctxWriter.Close()

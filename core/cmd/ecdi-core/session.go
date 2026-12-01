@@ -67,7 +67,7 @@ type session struct {
 	pendingWs *pendingWorkspace
 
 	// ── P3：模型与工具 ──────────────────────────────────────────
-	llm        *llmClient
+	llm        llmStreamer
 	allowTools map[string]bool // --allow-tools 豁免名单（运行者配置，非启发式）
 	history    []chatMessage   // 完整对话历史（跨轮累积；系统消息每请求现建，§4.5 切工作区即时生效）
 	lastUsage  *chatUsage      // 最近一轮 API 返回的真值 usage（§1.1 条 7：不估算）
@@ -124,8 +124,9 @@ type session struct {
 	mcp *mcpHub
 	// mcpConfigPath/mcpTimeout：启动参数存档——工作区切换要按**同一份**显式
 	// 配置与新 cwd 重发现（rebuildMCPHubForWorkspace），不能靠猜。
-	mcpConfigPath string
-	mcpTimeout    time.Duration
+	mcpConfigPath    string
+	mcpTimeout       time.Duration
+	mcpAutoDiscovery bool // script 无显式 MCP 配置时保持离线、无外部副作用
 }
 
 // pendingWorkspace = 一个已受理、尚未应答的工作区请求（与假 core 同构）。
@@ -139,14 +140,18 @@ func newSession(cfg llmConfig, allowTools []string, providerEnv map[string]llmCo
 	resumeID, sessionID, workspace, globalMemory string, failSummarize bool, ag agentOpts,
 	mcpConfig string, mcpTimeout time.Duration,
 	in <-chan wire.StampedLine, stc *atomic.Int32, log func(string, ...any),
-	outW io.Writer) *session {
+	outW io.Writer) (*session, error) {
 
+	stream, err := newLLMStreamer(cfg, log)
+	if err != nil {
+		return nil, err
+	}
 	s := &session{
 		in:              in,
 		out:             wire.NewOut(outW, false),
 		log:             log,
 		stc:             stc,
-		llm:             newLLMClient(cfg, log),
+		llm:             stream,
 		allowTools:      map[string]bool{},
 		providers:       map[string]llmConfig{},
 		ctxCapacity:     cfg.Context,
@@ -195,16 +200,19 @@ func newSession(cfg llmConfig, allowTools []string, providerEnv map[string]llmCo
 	//   把"配置坏了"与"根本没配"分开；只打 stderr 等于没发生（见 mcp.go Status）。
 	s.mcpConfigPath = mcpConfig
 	s.mcpTimeout = mcpTimeout
-	if mcpHub, err := NewMCPHub(mcpConfig, s.cwd, mcpTimeout); mcpHub != nil {
-		mcpHub.onStatusChange = s.onMCPStatusChange
-		s.mcp = mcpHub
-		if err != nil {
+	s.mcpAutoDiscovery = strings.ToLower(strings.TrimSpace(cfg.Driver)) != llmDriverScript || mcpConfig != ""
+	if s.mcpAutoDiscovery {
+		if mcpHub, err := NewMCPHub(mcpConfig, s.cwd, mcpTimeout); mcpHub != nil {
+			mcpHub.onStatusChange = s.onMCPStatusChange
+			s.mcp = mcpHub
+			if err != nil {
+				s.log("WARNING: mcp hub initialization failed: %v", err)
+			} else if len(s.mcp.ToolDefs()) > 0 {
+				s.log("mcp hub initialized: %d tools registered", len(s.mcp.ToolDefs()))
+			}
+		} else if err != nil {
 			s.log("WARNING: mcp hub initialization failed: %v", err)
-		} else if len(s.mcp.ToolDefs()) > 0 {
-			s.log("mcp hub initialized: %d tools registered", len(s.mcp.ToolDefs()))
 		}
-	} else if err != nil {
-		s.log("WARNING: mcp hub initialization failed: %v", err)
 	}
 
 	// L2 resume 处理：从 .meta.json + .jsonl 获取 lastSeq 续号与块序号，从 .context.jsonl 顺序重放历史
@@ -261,12 +269,16 @@ func newSession(cfg llmConfig, allowTools []string, providerEnv map[string]llmCo
 	}
 	s.loadMemories()
 
-	// hello（协议 §3.1）：seq 0、caps 声明 tools/ask/workspace/model；
+	// hello（协议 §3.1）：seq 0、caps 声明 tools/ask/workspace/model（script 不虚声明 model）；
 	// context 按 D1 真值纪律——运行者没声明就**不发**（GUI 显示 —），不猜。
 	// ★ v6（2026-11-05）：protocol 6（新增控制面消息 t:"job"）。版本号回答
 	//   「有哪些消息类型」，caps 回答「这一份 core 实际提供哪几组能力」——
 	//   两者并存，不互相替代。"jobs" 随后台任务实现恒声明。
-	caps := []string{"tools", "ask", "workspace", "model", "jobs"}
+	caps := []string{"tools", "ask", "workspace"}
+	if strings.ToLower(strings.TrimSpace(cfg.Driver)) != llmDriverScript {
+		caps = append(caps, "model") // script 没有真实模型列表，不向 GUI 虚声明可切换
+	}
+	caps = append(caps, "jobs")
 	if s.agents.on {
 		caps = append(caps, "agents")
 	}
@@ -338,7 +350,7 @@ func newSession(cfg llmConfig, allowTools []string, providerEnv map[string]llmCo
 		s.emit(map[string]any{"t": "block_end", "id": nid, "ok": true})
 	}
 
-	return s
+	return s, nil
 }
 
 func (s *session) loadMemories() {
@@ -680,8 +692,23 @@ func (s *session) chatLoop(turnCtx context.Context, answerCh chan wire.GuiMsg) b
 					asstReasoning.WriteString(reasoning)
 				}
 				textBlocks.onDelta(content, reasoning, turnCtx)
+			},
+			func(ev llmRetryEvent) {
+				textBlocks.resetForRetry()
+				asstReasoning.Reset()
+				var msg string
+				if ev.HadPartialOut {
+					msg = fmt.Sprintf("[网络断流（%v），已丢弃不完整输出，%s 后第 %d/%d 次重连…]",
+						ev.Err, formatRetryDelay(ev.Delay), ev.Attempt, ev.MaxRetries)
+				} else {
+					msg = fmt.Sprintf("[请求失败（%v），%s 后第 %d/%d 次重连…]",
+						ev.Err, formatRetryDelay(ev.Delay), ev.Attempt, ev.MaxRetries)
+				}
+				s.emitNotice(msg, false)
+				s.log("LLM retry %d/%d in %s (partial=%v): %v",
+					ev.Attempt, ev.MaxRetries, ev.Delay, ev.HadPartialOut, ev.Err)
 			})
-		textBlocks.closeAll(turnCtx.Err() == nil)
+		textBlocks.closeAll(err == nil && turnCtx.Err() == nil)
 		if usage != nil {
 			s.lastUsage = usage
 		}
@@ -690,7 +717,7 @@ func (s *session) chatLoop(turnCtx context.Context, answerCh chan wire.GuiMsg) b
 				s.log("turn canceled by user")
 				return true
 			}
-			// API 错误：fatal:false + state=idle，会话继续（§4.6；不自动重试）
+			// API 错误（不可重试或重试耗尽）：fatal:false + state=idle，会话继续
 			s.log("LLM error: %v", err)
 			s.emit(map[string]any{"t": "error", "fatal": false,
 				"message": fmt.Sprintf("模型请求失败：%v", err)})
@@ -1058,6 +1085,9 @@ func (s *session) emitMCPStatus() {
 // 发 system 块——「换了工作区之后 MCP 变成什么样」必须在界面上看得见；
 // 两头都从没配过 MCP 的会话则一个字都不说（没有可说的变化）。
 func (s *session) rebuildMCPHubForWorkspace() {
+	if !s.mcpAutoDiscovery {
+		return // script 离线演示：切工作区也不自动拉起第三方 server
+	}
 	oldHadEvidence := s.mcp != nil && s.mcp.Status().hasEvidence()
 	if s.mcp != nil {
 		s.mcp.Close()
@@ -1678,7 +1708,12 @@ func (s *session) generateSummary(prompt string) (string, error) {
 	cb := func(content, reasoning string) {
 		out.WriteString(content)
 	}
-	_, _, err := s.llm.Stream(ctx, reqMsgs, nil, cb)
+	onRetry := func(ev llmRetryEvent) {
+		out.Reset()
+		s.log("summary LLM retry %d/%d in %s (partial=%v): %v",
+			ev.Attempt, ev.MaxRetries, ev.Delay, ev.HadPartialOut, ev.Err)
+	}
+	_, _, err := s.llm.Stream(ctx, reqMsgs, nil, cb, onRetry)
 	if err != nil {
 		return "", err
 	}
@@ -1784,6 +1819,13 @@ func (b *streamBlocks) closeText(ok bool) {
 func (b *streamBlocks) closeAll(ok bool) {
 	b.closeReasoning(ok)
 	b.closeText(ok)
+}
+
+// resetForRetry：流中途断开准备重发时，先以 ok:false 收尾尚未关闭的残块（守 I1），
+// 再清空已累积的 assistantText，确保重发分配新块 id 且不把残缺正文拼进历史。
+func (b *streamBlocks) resetForRetry() {
+	b.closeAll(false)
+	b.assistantText.Reset()
 }
 
 // ── 请求消息组装 ────────────────────────────────────────────────
@@ -1946,7 +1988,13 @@ func (s *session) handleModelSwitch(msg wire.GuiMsg, arrived wire.State) {
 	pc.Context = s.ctxCapacity
 	pc.MaxOutput = s.maxOutput
 	s.providers[msg.Provider] = pc
-	s.llm = newLLMClient(pc, s.log)
+	stream, err := newLLMStreamer(pc, s.log)
+	if err != nil {
+		ack["message"] = err.Error()
+		s.emit(ack)
+		return
+	}
+	s.llm = stream
 
 	// 换模型 = 换 tokenizer + 换分母：折叠档位重新按新窗口评估，
 	// 估算锚点立即失效（折叠可逆是选 B 的核心理由：切到大窗口能再用回原文）。

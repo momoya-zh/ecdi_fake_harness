@@ -4,8 +4,8 @@
 > P3 = 协议与 GUI 两侧已就绪的契约，第一次接上**真模型 + 真工具执行**。
 > ★ P3 **是主线而非可选收尾**——本项目要的是「一个能真用的 agent GUI」，
 > 见 [`positioning.md`](positioning.md) §2 / §6；假 core **原样保留**为回归仪器（§1.2）。
-> 状态：**v1.4 P3.6 已实施**（2026-10-25；v1.1–v1.3 见 §8；v1.4 = §9——协议 v4 多提供商
-> 模型热切换 + usage.context + 容量挡位 + 设置面板/检查器改版）。
+> 状态：**v1.5 已实施**（2026-12-01；v1.4 = P3.6 多提供商模型热切换；v1.5 = §4.1.1
+> 无凭据 `--provider=script`：同一 agent loop 下的确定性真工具/ask/job 演示）。
 
 ---
 
@@ -34,6 +34,7 @@
 | 5 | **ask 门首次在真实路径承重**：真实工具调用默认先过 `ask`（§4.3）；**2026-11-02 起只读四件默认免 ask**（`--allow-tools` 默认值 = `read_file,list_dir,find_files,grep`，运行者可整体改写，空值 = 恢复全 ask）；写/执行工具不进名单 |
 | 6 | **workspace 真消费**：`hello.caps = ["tools","ask","workspace"]`；收到 `workspace` 请求 → 校验目录存在 → `os.Chdir` → 按协议 §3.9 规范化回显。GUI 侧工作区功能自此有真实对端 |
 | 7 | **真值纪律**：`usage` 的 `turn/input/output` 全部取 API 返回的真值；`hello.context` 默认**不发**（分母未知 ⇒ GUI 显示 `—`），可 `--context N` 显式声明；`block_end.tokens` **不发**（流式 per-block token 不可得，估算 = 编造读数，协议 §3.5 明令禁止） |
+| 8 | **无凭据 script provider**（2026-12-01，§4.1.1）：`--provider=script` 用确定性本地剧本替换模型来源，但真工具执行、ask、job、history、resume 全部复用 `session.chatLoop`；不是 GUI 回放，也不伪造工具结果或 usage |
 
 ### 1.2 不做（显式排除）
 
@@ -42,7 +43,7 @@
 | 写工具 / shell 执行 | 第二批。2026-11-05 起 `run_command` 走**内置 L1 沙盒**（Job Object + 受限令牌，fail-closed；非 Windows 退守进程组）。L2 物理隔离仍由运行者保证（`positioning.md` §4.3） |
 | MCP host | P4。README「下一步」：没有 core，host 没有可授予的对象 |
 | 多会话 / resume / 重连 | 协议 `session` 字段已留，实现推后 |
-| 自动重试 | 网络断 / API 错 → `error(fatal:false)` 显式可见，重试由用户重新 `prompt`。静默重试会把「网络慢」伪装成「模型停顿」，污染读数 |
+| 自动重试 | 网络断 / API 错 → `error(fatal:false)` 显式可见，重试由用户重新 `prompt`。静默重试会把「网络慢」伪装成「模型停顿」，污染读数。（★ 2026-11-30 修订：改为**显式可见的自动重连**——最多重试 5 次，逐步退避 1/2/4/8/16/24s，流内 60s 无数据判超时；每次重连发 `system` 块明示进度，中途断流先以 `ok:false` 收尾残块并丢弃再重发，耗尽后仍发 `error(fatal:false)`） |
 | 长会话上下文管理（截断/摘要） | 第一版 messages 全量携带；成本与规模问题登记观察（§7） |
 | **任何对 ECDI 框架 / GUI 的修改** | 铁律。GUI 侧协议实现已全就绪（§2 B2），预期**零改动**；实施撞墙才登记 REQ |
 | **真 core 读数混入回归基线** | `positioning.md` §1.2：`ReplaySource` 的读数是契约，真 core 的读数**天然浮动**（网络、模型、调度）——两者**不得**进同一份基线（验收 A8 落盘时显式标注） |
@@ -70,7 +71,10 @@
 | `core/internal/wire/` | **公共帧层**（从假 core 下沉，唯一真相源）：JSONL 帧读写、信封（`t`/`seq`/`ts`）、seq 分配器、stderr 日志器（含**密钥遮蔽**）、协议常量（消息类型 / caps / 状态名）。★ 下沉后假 core 改为引用，行为逐位不变（A2 把门） |
 | `core/cmd/ecdi-core/main.go` | 真 core 入口：flags（§4.1）、stdin 行读循环、`bye`/EOF 收尾 |
 | `core/cmd/ecdi-core/session.go` | agent loop + 状态机（idle/running/waiting/cancelled/error，与协议 §6 同形；I3 自守：`ask` 后、`answer` 前不发任何消息） |
-| `core/cmd/ecdi-core/llm.go` | OpenAI 兼容客户端：SSE 解析、delta 聚合（文本 / `reasoning_content` / `tool_calls` 按 index）、usage 提取、http 请求级 cancel（§4.6） |
+| `core/cmd/ecdi-core/llm.go` | `llmStreamer` 契约与工厂；OpenAI 兼容客户端：SSE 解析、delta 聚合（文本 / `reasoning_content` / `tool_calls` 按 index）、usage 提取、http 请求级 cancel（§4.6） |
+| `core/cmd/ecdi-core/script_llm.go` | 无凭据确定性剧本：只实现模型流，工具仍由真 session 执行；`demo` / `job` 两个内置场景，`usage=nil` |
+| `core/cmd/ecdi-core/script_llm_test.go` | script 单测 + session E2E：真文件 allow/deny、取消、真实 job、MCP 默认关闭 |
+| `tools/script-smoke/drive.py` | 真二进制无 key 冒烟：启动校验、协议 seq/block/job 不变量、真工具与 ask；接在 `regress.py` §2f-b |
 | `core/cmd/ecdi-core/tools.go` | 只读四件 + 写入/执行三件（2026-11-04）+ 作业控制三件（2026-11-05，只给根代理）：参数校验（workspace 根解析 + 越界拒绝）、执行、结果截断（§4.4 / §4.4.1）；子进程创建标志在 `proc_windows.go` |
 | `core/go.mod` | 不变（module `ecdi-fake-core`；改名推后，避免一次实施两个动作） |
 | `core/bin/ecdi-core.exe` | 构建产物（`go build -o bin/ecdi-core.exe ./cmd/ecdi-core`；`/core/bin/` 已 gitignore） |
@@ -83,9 +87,11 @@
 ### 4.1 flags
 
 ```
---base-url string    OpenAI 兼容端点根（如 https://open.bigmodel.cn/api/paas/v4）；必填
---model string       模型名（如 glm-4.6）；必填
---key string         API 密钥；缺省读环境变量 ECDI_CORE_KEY；两者皆空 → 启动即退出（stderr 说明）
+--provider string    模型来源驱动：openai（默认）/ script（无凭据确定性演示）
+--script string       script 剧本：demo（目录 + 写入 ask）/ job（真实后台作业）；默认 demo
+--base-url string    OpenAI 兼容端点根（如 https://open.bigmodel.cn/api/paas/v4）；openai 驱动必填
+--model string       模型名（如 glm-4.6）；openai 驱动必填，script 默认 script-demo / script-job
+--key string         API 密钥；缺省读环境变量 ECDI_CORE_KEY；openai 驱动两者皆空 → 启动即退出（stderr 说明）
 --context int        上下文窗口容量（token）；0 = 不发 hello.context（GUI 显示 —）
 --allow-tools string 逗号分隔的免 ask 工具名单；默认 "read_file,list_dir,find_files,grep"（只读四件）；`--allow-tools=` 空值 = 全部 ask
 --workspace string   初始工作区；缺省 = 进程 cwd（与假 core 同形，stderr 记 initial workspace）
@@ -93,6 +99,23 @@
 ```
 
 ★ **密钥卫生**：密钥**绝不**进入 stderr 日志、摘要、转录或 `bye.reason`（日志器在 wire 层统一遮蔽）；`--key` 出现在进程命令行属可接受的第一版形态（本机单用户场景），环境变量是推荐路径（A9 把门）。
+
+### 4.1.1 script provider（2026-12-01）
+
+```cmd
+core\bin\ecdi-core.exe --provider=script --workspace=.
+core\bin\ecdi-core.exe --provider=script --script=job --workspace=.
+```
+
+- `--provider=script` 时不要求 `--base-url` / `--model` / `--key`，模型名回落为 `script-demo` 或 `script-job`；
+  默认 `--provider=openai` 的必填校验与 HTTP 行为不变。
+- 剧本只实现 `llmStreamer.Stream`：根据最后一条 user 之后的消息决定下一步，返回真工具调用或最终文本。
+  它不执行工具、不生成伪结果、不持有第二份会话状态，因此多轮与 resume 仍由真 core 历史决定。
+- `demo`：`list_dir` → `write_file(.ecdi/script-demo.txt)` → 最终回答；写入必须过 ask，deny 后文件不得出现。
+- `job`：`run_command(background=true)` → 从真实启动结果取得 job id → 两次 `job_output` → `job_list` → 最终回答。
+- `tools == nil` 的摘要/收敛请求只返回文本，绝不发工具调用；script 不产生 `usage`，继续遵守 D1 真值纪律。
+- script 且未显式传 `--mcp-config` 时关闭 MCP 自动发现；切工作区也不自动拉起第三方 server，保证离线演示无外部副作用。
+- 显式 `--mcp-config` 仍走现有 MCP 链；该组合不是默认演示验收面。
 
 ### 4.2 一轮对话的消息流（协议 v3 全契约）
 

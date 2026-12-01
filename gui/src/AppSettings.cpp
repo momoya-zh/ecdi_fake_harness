@@ -954,7 +954,13 @@ void HarnessApp::SetModelPopupOpen(bool open) {
     //   `onClosed` 是框架给的唯一同步出口：在 `HideOverlay` 摘树之后、析构之前回调。
     //   ★ 只清状态、不回调 `CloseModelPopup()`——那会再进 `HideOverlay`，
     //     而此时 entry 已被 erase（返回 false，无害但绕）；清状态是唯一必要动作。
-    options.onClosed = [this] {
+    //   ★★ 2026-11-26：新版 ECDI 默认启用浮层关闭动画（OverlayOptions::animate=true），
+    //     `HideOverlay` 播完淡出后才异步回调 `onClosed`。按 `thisPopup` 指针守卫：
+    //     若期间已重建/新开弹窗（如 `RebuildUi` 切主题），旧弹窗的延迟 `onClosed` 不得
+    //     误清新弹窗的模型位与句柄。
+    ECDI::Widget* const thisPopup = pop.get();
+    options.onClosed = [this, thisPopup] {
+        if (m_hud.modelPopup != thisPopup) return;
         m_modelPopupOpen = false;
         m_hud.modelPopup = nullptr;
         m_hud.modelPopupList = nullptr;
@@ -1720,7 +1726,9 @@ void HarnessApp::SetThinkingPopupOpen(bool open) {
     options.layer = ECDI::OverlayLayer::Normal;
     options.lightDismiss = ECDI::LightDismissPolicy::PassThrough;
     options.exemptWidget = m_hud.thinkingChip;
-    options.onClosed = [this] {
+    ECDI::Widget* const thisPopup = pop.get();
+    options.onClosed = [this, thisPopup] {
+        if (m_hud.thinkingPopup != thisPopup) return;
         m_thinkingPopupOpen = false;
         m_hud.thinkingPopup = nullptr;
         m_hud.thinkingPopupList = nullptr;

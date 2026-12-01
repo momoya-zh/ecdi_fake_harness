@@ -1,0 +1,207 @@
+{
+  "passed": 40,
+  "failed": 0,
+  "fails": [],
+  "checks": [
+    {
+      "check": "startup-unknown-provider",
+      "ok": true,
+      "detail": "[ecdi-core] 未知 --provider=\"unknown\"（可用：openai / script）\n"
+    },
+    {
+      "check": "startup-unknown-script",
+      "ok": true,
+      "detail": "[ecdi-core] 未知 --script=\"unknown\"（可用：demo / job）\n"
+    },
+    {
+      "check": "startup-openai-required",
+      "ok": true,
+      "detail": "[ecdi-core] 缺少必填参数：--base-url / --model / --key（或环境变量 ECDI_CORE_KEY） —— 不猜测、不带病运行\n"
+    },
+    {
+      "check": "demo-allow-hello",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "demo-allow-mcp-off",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "demo-allow-ask",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "demo-allow-idle",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "demo-allow-real-write",
+      "ok": true,
+      "detail": "exists=True choice=allow"
+    },
+    {
+      "check": "demo-allow-content",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "demo-allow-exit",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "demo-allow-seq-continuous",
+      "ok": true,
+      "detail": "messages=40"
+    },
+    {
+      "check": "demo-allow-block-pairs",
+      "ok": true,
+      "detail": "starts=10 ends=10"
+    },
+    {
+      "check": "demo-allow-tool-result-refs",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "demo-allow-job-order",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "demo-allow-no-usage",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "demo-allow-mcp-silent",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "demo-deny-hello",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "demo-deny-mcp-off",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "demo-deny-ask",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "demo-deny-idle",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "demo-deny-real-write",
+      "ok": true,
+      "detail": "exists=False choice=deny"
+    },
+    {
+      "check": "demo-deny-exit",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "demo-deny-seq-continuous",
+      "ok": true,
+      "detail": "messages=39"
+    },
+    {
+      "check": "demo-deny-block-pairs",
+      "ok": true,
+      "detail": "starts=10 ends=10"
+    },
+    {
+      "check": "demo-deny-tool-result-refs",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "demo-deny-job-order",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "demo-deny-no-usage",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "demo-deny-mcp-silent",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "job-hello",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "job-ask",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "job-end-id",
+      "ok": true,
+      "detail": "{'t': 'job', 'seq': 58, 'ts': '2026-12-01T06:24:50.992Z', 'id': 'j1', 'phase': 'end', 'status': 'exited', 'exitCode': 0, 'durationMs': 2571}"
+    },
+    {
+      "check": "job-exit",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "job-seq-continuous",
+      "ok": true,
+      "detail": "messages=59"
+    },
+    {
+      "check": "job-block-pairs",
+      "ok": true,
+      "detail": "starts=15 ends=15"
+    },
+    {
+      "check": "job-tool-result-refs",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "job-job-order",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "job-all-phases",
+      "ok": true,
+      "detail": "['end', 'output', 'start']"
+    },
+    {
+      "check": "job-call-sequence",
+      "ok": true,
+      "detail": "['run_command', 'job_output', 'job_output', 'job_list']"
+    },
+    {
+      "check": "job-actual-id",
+      "ok": true,
+      "detail": "['j1', 'j1']"
+    },
+    {
+      "check": "job-no-usage",
+      "ok": true,
+      "detail": ""
+    }
+  ]
+}

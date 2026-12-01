@@ -603,6 +603,9 @@ void HarnessApp::RunOverlayProbe() {
         //     （旧的确实被收回，没多出一套）。
         ECDI::Widget* const oldPopup = m_hud.modelPopup;
         RebuildUi();
+        // ★★ 2026-11-26：新版 ECDI 浮层关闭带淡出动画，确定性推进至动画结束，
+        //   同时验证：① 旧浮层真正脱树；② 旧浮层延迟触发的 `onClosed` 不会误清新建弹窗。
+        m_window->GetAnimationManager().Tick(std::chrono::milliseconds(300));
         //   ★ 为什么**不用** `overlayNodes()` 判「旧的没留下」：下拉进的是 Normal **层**，
         //     不是浮层根的直接孩子 ⇒ 孩子数对它完全无感（多一套也读 3）。
         //     `popup` 相那条 `kLayerCount + mountedManaged()` 只证明"没有直接挂浮层根"。
@@ -630,6 +633,7 @@ void HarnessApp::RunOverlayProbe() {
         // 点外面。★ 坐标选客户区左上角 (2,2)：顶栏最左侧是纯显示 Label，
         //   点它不会触发任何回调（也不会拖窗——合成事件不经过平台层）。
         SynthesizeClickAt(2, 2);
+        m_window->GetAnimationManager().Tick(std::chrono::milliseconds(300));
         expect("popup-dismiss", {{!m_modelPopupOpen,
                                   "clicking outside did not close the model popup "
                                   "(LightDismiss PassThrough)"},
@@ -695,6 +699,7 @@ void HarnessApp::RunOverlayProbe() {
         //   旧的父指针已断（确实被收回，没有两套同屏）。缺 ⓪b 时第二条必红。
         ECDI::Widget* const oldPopup = m_hud.thinkingPopup;
         RebuildUi();
+        m_window->GetAnimationManager().Tick(std::chrono::milliseconds(300));
         trackedPopup = m_hud.thinkingPopup;   // 重建后是新控件；旧指针此处起不再使用
         expect("thinking-rebuild",
                {{m_thinkingPopupOpen,
@@ -716,6 +721,7 @@ void HarnessApp::RunOverlayProbe() {
         //   `trackedPopup` —— 关完句柄就空、帧末析构，snap 追父链就是 UAF 读。
         trackedPopup = nullptr;
         SynthesizeClickAt(2, 2);
+        m_window->GetAnimationManager().Tick(std::chrono::milliseconds(300));
         expect("thinking-dismiss",
                {{!m_thinkingPopupOpen,
                  "clicking outside did not close the thinking popup "

@@ -56,10 +56,10 @@ void PaintProbe::DrawRoundedRect(const Rect& rect, float cornerRadius,
     m_inner->DrawRoundedRect(rect, cornerRadius, color);
 }
 
-void PaintProbe::DrawImage(const Rect& dest, const Image& image) {
+void PaintProbe::DrawImage(const Rect& dest, const Image& image, const Color& color) {
     ++m_images;
     OnCommand();
-    m_inner->DrawImage(dest, image);
+    m_inner->DrawImage(dest, image, color);
 }
 
 void PaintProbe::PushClip(const Rect& rect) {

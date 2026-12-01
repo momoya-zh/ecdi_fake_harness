@@ -163,7 +163,7 @@ func (s *session) runDelegation(turnCtx context.Context, d *delegation) {
 	d.started = true
 	s.emit(map[string]any{"t": "agent", "id": d.agentID, "phase": "start",
 		"name": d.name, "parent_call": d.callID, "depth": 1, "task": d.task,
-		"model": s.llm.cfg.Model})
+		"model": s.llm.Model()})
 
 	sub := &subagent{sess: s, id: d.agentID, parentCall: d.callID, task: d.task}
 	startedAt := time.Now()
@@ -254,7 +254,24 @@ func (a *subagent) loop(ctx context.Context) (summary string, turns, inTok, outT
 
 		blk := &streamBlocks{sess: a.sess, agentID: a.id, parentID: a.parentCall}
 		calls, usage, err := a.sess.llm.Stream(ctx, msgs, tools,
-			func(content, reasoning string) { blk.onDelta(content, reasoning, ctx) })
+			func(content, reasoning string) { blk.onDelta(content, reasoning, ctx) },
+			func(ev llmRetryEvent) {
+				blk.resetForRetry()
+				nid := a.sess.nextBlockID()
+				var msg string
+				if ev.HadPartialOut {
+					msg = fmt.Sprintf("[网络断流（%v），已丢弃不完整输出，%s 后第 %d/%d 次重连…]",
+						ev.Err, formatRetryDelay(ev.Delay), ev.Attempt, ev.MaxRetries)
+				} else {
+					msg = fmt.Sprintf("[请求失败（%v），%s 后第 %d/%d 次重连…]",
+						ev.Err, formatRetryDelay(ev.Delay), ev.Attempt, ev.MaxRetries)
+				}
+				a.sess.emitBlock(map[string]any{"t": "block_start", "id": nid, "kind": "system", "text": msg},
+					a.id, a.parentCall)
+				a.sess.emit(map[string]any{"t": "block_end", "id": nid, "ok": false})
+				a.sess.log("subagent %s LLM retry %d/%d in %s (partial=%v): %v",
+					a.id, ev.Attempt, ev.MaxRetries, ev.Delay, ev.HadPartialOut, ev.Err)
+			})
 		blk.closeAll(err == nil && ctx.Err() == nil)
 
 		if usage != nil {

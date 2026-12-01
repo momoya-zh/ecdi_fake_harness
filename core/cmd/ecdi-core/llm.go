@@ -20,15 +20,46 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
+
+const (
+	llmDriverOpenAI = "openai"
+	llmDriverScript = "script"
+
+	llmDefaultMaxRetries     = 5
+	llmDefaultIdleTimeout    = 60 * time.Second
+	llmDefaultRequestTimeout = 600 * time.Second
+
+	llmDialTimeout           = 15 * time.Second
+	llmTCPKeepAlive          = 30 * time.Second
+	llmTLSHandshakeTimeout   = 15 * time.Second
+	llmResponseHeaderTimeout = 60 * time.Second
+	llmIdleConnTimeout       = 90 * time.Second
+	llmMaxRetryAfter         = 30 * time.Second
+)
+
+var llmDefaultRetryBackoffs = []time.Duration{
+	1 * time.Second,
+	2 * time.Second,
+	4 * time.Second,
+	8 * time.Second,
+	16 * time.Second,
+	24 * time.Second,
+}
 
 // llmConfig = 端点参数（P3 规格 §4.1；不绑定厂商）。
 // ★ v4（P3.6）：ProviderID/Context/MaxOutput 支持热切换——`model` 消息
 //   （协议 §4）在轮间整体替换这份配置；Context 是 usage 分母（§3.7 按轮覆盖）。
 type llmConfig struct {
+	Driver         string // openai（默认）/ script；ProviderID 是身份，不是驱动类型
+	Script         string // script 驱动：demo / job
 	BaseURL        string // 如 https://open.bigmodel.cn/api/paas/v4（不含 /chat/completions）
 	Model          string
 	Key            string
@@ -39,26 +70,71 @@ type llmConfig struct {
 	ThinkingEffort string // 思考开关或强度：off / on / low / medium / high / 自定义；空 = 不发
 }
 
+// llmStreamer = 模型来源的唯一契约。HTTP 与 script 都必须走同一套 agent loop；
+// 不为演示另建 session，避免工具执行、ask、持久化和 job 出现第二套语义。
+type llmStreamer interface {
+	Stream(ctx context.Context, msgs []chatMessage, tools []toolDef,
+		onDelta func(content, reasoning string), onRetry func(llmRetryEvent)) (calls []aggregatedCall, usage *chatUsage, err error)
+	Model() string
+}
+
 type llmClient struct {
 	cfg llmConfig
 	hc  *http.Client
 	log func(string, ...any)
+
+	maxRetries     int
+	retryBackoffs  []time.Duration
+	idleTimeout    time.Duration
+	requestTimeout time.Duration
+	retryWait      func(ctx context.Context, d time.Duration) error // nil = time.NewTimer
 }
 
 func newLLMClient(cfg llmConfig, log func(string, ...any)) *llmClient {
+	var tr *http.Transport
+	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
+		tr = base.Clone()
+	} else {
+		tr = &http.Transport{
+			Proxy:             http.ProxyFromEnvironment,
+			ForceAttemptHTTP2: true,
+		}
+	}
+	// 整体不设 http.Client.Timeout（流式生成可持续数分钟）；传输层给拨号、
+	// TCP KeepAlive、TLS 握手、首字节与空闲连接回收的合理上界。
+	tr.DialContext = (&net.Dialer{
+		Timeout:   llmDialTimeout,
+		KeepAlive: llmTCPKeepAlive,
+	}).DialContext
+	tr.TLSHandshakeTimeout = llmTLSHandshakeTimeout
+	tr.ResponseHeaderTimeout = llmResponseHeaderTimeout
+	tr.IdleConnTimeout = llmIdleConnTimeout
+
 	return &llmClient{
 		cfg: cfg,
-		// 整体不设 Timeout（流式生成可持续数分钟）；传输层给连接/首字节的
-		// 合理上界。请求级 deadline 由 Stream 的 ctx 负责（含用户 cancel）。
 		hc: &http.Client{
-			Transport: &http.Transport{
-				ResponseHeaderTimeout: 60 * time.Second,
-				TLSHandshakeTimeout:   10 * time.Second,
-			},
+			Transport: tr,
 		},
-		log: log,
+		log:            log,
+		maxRetries:     llmDefaultMaxRetries,
+		retryBackoffs:  llmDefaultRetryBackoffs,
+		idleTimeout:    llmDefaultIdleTimeout,
+		requestTimeout: llmDefaultRequestTimeout,
 	}
 }
+
+func newLLMStreamer(cfg llmConfig, log func(string, ...any)) (llmStreamer, error) {
+	switch strings.ToLower(strings.TrimSpace(cfg.Driver)) {
+	case "", llmDriverOpenAI:
+		return newLLMClient(cfg, log), nil
+	case llmDriverScript:
+		return newScriptLLM(cfg)
+	default:
+		return nil, fmt.Errorf("未知 LLM provider %q（可用：openai / script）", cfg.Driver)
+	}
+}
+
+func (c *llmClient) Model() string { return c.cfg.Model }
 
 // ── 请求侧类型 ──────────────────────────────────────────────────
 
@@ -122,13 +198,221 @@ type aggregatedCall struct {
 	Arguments string
 }
 
+type llmRetryEvent struct {
+	Attempt       int
+	MaxRetries    int
+	Delay         time.Duration
+	Err           error
+	HadPartialOut bool
+}
+
+type llmHTTPError struct {
+	statusCode int
+	status     string
+	body       string
+	retryAfter time.Duration
+}
+
+func (e *llmHTTPError) Error() string {
+	return fmt.Sprintf("API 返回 %s: %s", e.status, e.body)
+}
+
+func (e *llmHTTPError) retryable() bool {
+	switch e.statusCode {
+	case http.StatusRequestTimeout,
+		http.StatusTooManyRequests,
+		http.StatusInternalServerError,
+		http.StatusBadGateway,
+		http.StatusServiceUnavailable,
+		http.StatusGatewayTimeout:
+		return true
+	default:
+		return e.statusCode >= 520 && e.statusCode <= 529
+	}
+}
+
+type streamIdleTimeoutError struct {
+	timeout time.Duration
+}
+
+func (e *streamIdleTimeoutError) Error() string {
+	return fmt.Sprintf("流内超时（%s 无数据）", formatRetryDelay(e.timeout))
+}
+
+type attemptTimeoutError struct {
+	timeout time.Duration
+}
+
+func (e *attemptTimeoutError) Error() string {
+	return fmt.Sprintf("请求超时（%s 无进展）", formatRetryDelay(e.timeout))
+}
+
+func formatRetryDelay(d time.Duration) string {
+	if d >= time.Second && d%time.Second == 0 {
+		return fmt.Sprintf("%ds", int(d/time.Second))
+	}
+	return d.String()
+}
+
+func parseRetryAfter(val string) time.Duration {
+	val = strings.TrimSpace(val)
+	if val == "" {
+		return 0
+	}
+	secs, err := strconv.Atoi(val)
+	if err != nil || secs <= 0 {
+		return 0
+	}
+	d := time.Duration(secs) * time.Second
+	if d > llmMaxRetryAfter {
+		return llmMaxRetryAfter
+	}
+	return d
+}
+
+func isRetryableLLMError(err error) (bool, time.Duration) {
+	if err == nil {
+		return false, 0
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, bufio.ErrTooLong) {
+		return false, 0
+	}
+	var idleErr *streamIdleTimeoutError
+	if errors.As(err, &idleErr) {
+		return true, 0
+	}
+	var attemptErr *attemptTimeoutError
+	if errors.As(err, &attemptErr) {
+		return true, 0
+	}
+	var httpErr *llmHTTPError
+	if errors.As(err, &httpErr) {
+		return httpErr.retryable(), httpErr.retryAfter
+	}
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		if errors.Is(urlErr.Err, context.Canceled) {
+			return false, 0
+		}
+		var netErr net.Error
+		if errors.As(urlErr.Err, &netErr) {
+			return true, 0
+		}
+		if errors.Is(urlErr.Err, io.EOF) || errors.Is(urlErr.Err, io.ErrUnexpectedEOF) {
+			return true, 0
+		}
+		var opErr *net.OpError
+		if errors.As(urlErr.Err, &opErr) {
+			return true, 0
+		}
+		return false, 0
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true, 0
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return true, 0
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) {
+		return true, 0
+	}
+	if strings.HasPrefix(err.Error(), "读取流中断: ") {
+		return true, 0
+	}
+	return false, 0
+}
+
+type idleTimeoutReader struct {
+	rc       io.ReadCloser
+	timeout  time.Duration
+	onIdle   func()
+	timedOut atomic.Bool
+}
+
+func (r *idleTimeoutReader) Read(p []byte) (int, error) {
+	if r.timeout <= 0 {
+		return r.rc.Read(p)
+	}
+	var done atomic.Bool
+	t := time.AfterFunc(r.timeout, func() {
+		if done.CompareAndSwap(false, true) {
+			r.timedOut.Store(true)
+			if r.onIdle != nil {
+				r.onIdle()
+			}
+		}
+	})
+	n, err := r.rc.Read(p)
+	if done.CompareAndSwap(false, true) {
+		t.Stop()
+	}
+	if r.timedOut.Load() && err != nil {
+		return n, &streamIdleTimeoutError{timeout: r.timeout}
+	}
+	return n, err
+}
+
+func (c *llmClient) effMaxRetries() int {
+	if c.maxRetries < 0 {
+		return 0
+	}
+	return c.maxRetries
+}
+
+func (c *llmClient) effIdleTimeout() time.Duration {
+	if c.idleTimeout <= 0 {
+		return 0
+	}
+	return c.idleTimeout
+}
+
+func (c *llmClient) effRequestTimeout() time.Duration {
+	if c.requestTimeout <= 0 {
+		return llmDefaultRequestTimeout
+	}
+	return c.requestTimeout
+}
+
+func (c *llmClient) backoffFor(attempt int) time.Duration {
+	backoffs := c.retryBackoffs
+	if len(backoffs) == 0 {
+		backoffs = llmDefaultRetryBackoffs
+	}
+	if attempt < 0 {
+		attempt = 0
+	}
+	if attempt >= len(backoffs) {
+		return backoffs[len(backoffs)-1]
+	}
+	return backoffs[attempt]
+}
+
+func (c *llmClient) waitRetry(ctx context.Context, d time.Duration) error {
+	if c.retryWait != nil {
+		return c.retryWait(ctx, d)
+	}
+	if d <= 0 {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
 // Stream：一轮 LLM 请求（可能含工具调用）。onDelta 在收到正文/思维链增量时被调
-// （两参可为空串；空串不调）。返回聚合后的工具调用列表与 usage。
+// （两参可为空串；空串不调）。遇到可重试的网络/服务端错误时按指数退避自动重连，
+// 每次重试前触发 onRetry 回调让调用方清理残块并向用户展示可见提示。
 //
-// ctx 取消 = 用户 cancel / 超时：立刻中断 SSE 读并返回 ctx.Err()
-// （调用方据此把块收尾、状态回 idle——协议 §4.6）。
+// ctx 取消 = 用户 cancel / 外部超时：立刻中断 SSE 读并返回 ctx.Err()，不重试。
 func (c *llmClient) Stream(ctx context.Context, msgs []chatMessage, tools []toolDef,
-	onDelta func(content, reasoning string)) (calls []aggregatedCall, usage *chatUsage, err error) {
+	onDelta func(content, reasoning string), onRetry func(llmRetryEvent)) (calls []aggregatedCall, usage *chatUsage, err error) {
 
 	body := map[string]any{
 		"model":    c.cfg.Model,
@@ -157,15 +441,55 @@ func (c *llmClient) Stream(ctx context.Context, msgs []chatMessage, tools []tool
 		return nil, nil, fmt.Errorf("编码请求失败: %w", err)
 	}
 
+	urlStr := strings.TrimRight(c.cfg.BaseURL, "/") + "/chat/completions"
+	maxRetries := c.effMaxRetries()
+
+	for attempt := 0; ; attempt++ {
+		calls, usage, hadPartial, err := c.streamOnce(ctx, urlStr, payload, onDelta)
+		if err == nil {
+			return calls, usage, nil
+		}
+		if ctx.Err() != nil {
+			return nil, usage, ctx.Err()
+		}
+		retryable, retryAfter := isRetryableLLMError(err)
+		if !retryable || attempt >= maxRetries {
+			if attempt > 0 && retryable {
+				return nil, usage, fmt.Errorf("已重试 %d 次仍失败：%w", attempt, err)
+			}
+			return nil, usage, err
+		}
+		delay := c.backoffFor(attempt)
+		if retryAfter > delay {
+			delay = retryAfter
+		}
+		if onRetry != nil {
+			onRetry(llmRetryEvent{
+				Attempt:       attempt + 1,
+				MaxRetries:    maxRetries,
+				Delay:         delay,
+				Err:           err,
+				HadPartialOut: hadPartial,
+			})
+		}
+		if werr := c.waitRetry(ctx, delay); werr != nil {
+			return nil, nil, werr
+		}
+	}
+}
+
+func (c *llmClient) streamOnce(ctx context.Context, urlStr string, payload []byte,
+	onDelta func(content, reasoning string)) (calls []aggregatedCall, usage *chatUsage, hadPartial bool, err error) {
+
 	// 请求级 deadline：流挂着不动（服务端断流不发 FIN）时兜底。
 	// 10 分钟足够覆盖长思维链；用户 cancel 随时能提前打断。
-	reqCtx, cancel := context.WithTimeout(ctx, 600*time.Second)
-	defer cancel()
+	reqTimeout := c.effRequestTimeout()
+	attemptCtx, cancelAttempt := context.WithTimeout(ctx, reqTimeout)
+	defer cancelAttempt()
 
-	url := strings.TrimRight(c.cfg.BaseURL, "/") + "/chat/completions"
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, url, bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(attemptCtx, http.MethodPost, urlStr, bytes.NewReader(payload))
 	if err != nil {
-		return nil, nil, fmt.Errorf("构造请求失败: %w", err)
+		return nil, nil, false, fmt.Errorf("构造请求失败: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+c.cfg.Key)
@@ -174,30 +498,44 @@ func (c *llmClient) Stream(ctx context.Context, msgs []chatMessage, tools []tool
 	if err != nil {
 		// cancel 与超时在这里都表现为 Do 出错；区分开，GUI 的提示才有意义。
 		if ctx.Err() != nil {
-			return nil, nil, ctx.Err() // 用户主动取消
+			return nil, nil, false, ctx.Err() // 用户主动取消
 		}
-		if reqCtx.Err() == context.DeadlineExceeded {
-			return nil, nil, errors.New("请求超时（600s 无进展）")
+		if attemptCtx.Err() == context.DeadlineExceeded {
+			return nil, nil, false, &attemptTimeoutError{timeout: reqTimeout}
 		}
-		return nil, nil, fmt.Errorf("请求失败: %w", err)
+		return nil, nil, false, fmt.Errorf("请求失败: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
 		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-		return nil, nil, fmt.Errorf("API 返回 %s: %s", resp.Status, strings.TrimSpace(string(snippet)))
+		return nil, nil, false, &llmHTTPError{
+			statusCode: resp.StatusCode,
+			status:     resp.Status,
+			body:       strings.TrimSpace(string(snippet)),
+			retryAfter: parseRetryAfter(resp.Header.Get("Retry-After")),
+		}
 	}
 
 	// ── SSE 解析 ────────────────────────────────────────────────
 	// 每个事件一行 `data: {json}`；`data: [DONE]` 结束。空行是事件分隔，
 	// 跳过即可——我们按行解析，不维护多行事件缓冲（OpenAI 兼容流不折行）。
+	idleReader := &idleTimeoutReader{
+		rc:      resp.Body,
+		timeout: c.effIdleTimeout(),
+		onIdle: func() {
+			cancelAttempt()
+			_ = resp.Body.Close()
+		},
+	}
+
 	agg := map[int]*aggregatedCall{} // tool_calls 按 index 聚合
 	order := []int{}                 // index 首现顺序（保证返回列表稳定）
-	sc := bufio.NewScanner(resp.Body)
+	sc := bufio.NewScanner(idleReader)
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	for sc.Scan() {
 		if ctx.Err() != nil {
-			return nil, usage, ctx.Err()
+			return nil, usage, hadPartial, ctx.Err()
 		}
 		line := strings.TrimSpace(sc.Text())
 		if !strings.HasPrefix(line, "data:") {
@@ -224,7 +562,13 @@ func (c *llmClient) Stream(ctx context.Context, msgs []chatMessage, tools []tool
 			reasoning = d.ReasoningAlt
 		}
 		if d.Content != "" || reasoning != "" {
-			onDelta(d.Content, reasoning)
+			hadPartial = true
+			if onDelta != nil {
+				onDelta(d.Content, reasoning)
+			}
+		}
+		if len(d.ToolCalls) > 0 {
+			hadPartial = true
 		}
 		for _, tc := range d.ToolCalls {
 			a, ok := agg[tc.Index]
@@ -249,14 +593,20 @@ func (c *llmClient) Stream(ctx context.Context, msgs []chatMessage, tools []tool
 	}
 	if err := sc.Err(); err != nil {
 		if ctx.Err() != nil {
-			return nil, usage, ctx.Err()
+			return nil, usage, hadPartial, ctx.Err()
 		}
-		return nil, usage, fmt.Errorf("读取流中断: %w", err)
+		if idleReader.timedOut.Load() {
+			return nil, usage, hadPartial, &streamIdleTimeoutError{timeout: c.effIdleTimeout()}
+		}
+		if attemptCtx.Err() == context.DeadlineExceeded {
+			return nil, usage, hadPartial, &attemptTimeoutError{timeout: reqTimeout}
+		}
+		return nil, usage, hadPartial, fmt.Errorf("读取流中断: %w", err)
 	}
 	for _, i := range order {
 		calls = append(calls, *agg[i])
 	}
-	return calls, usage, nil
+	return calls, usage, hadPartial, nil
 }
 
 // streamChunk = SSE data 行的解析目标（只取需要的字段）。
