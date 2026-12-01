@@ -38,6 +38,11 @@ FIXTURES = [
     "protocol/fixtures/markdown/blocks-session.jsonl",
 ]
 
+REQUIRED_DOCS = [
+    "LICENSE",
+    "THIRD-PARTY-NOTICES.md",
+]
+
 BINARIES = [
     ("harness_gui.exe", ["gui/build/harness_gui.exe",
                          "gui/cmake-build-release-visual-studio/Release/harness_gui.exe",
@@ -47,7 +52,7 @@ BINARIES = [
 ]
 
 # 固定 zip 内时间戳 ⇒ 同样的输入打出同样的包（可复核）。
-FIXED_TIME = (2026, 11, 10, 0, 0, 0)
+FIXED_TIME = (2026, 12, 1, 0, 0, 0)
 
 RUNTIME_DLLS = re.compile(rb"(VCRUNTIME140(?:_1)?|MSVCP140|MSVCR\d+)\.dll")
 
@@ -84,13 +89,19 @@ def build_run_txt(version):
         "  一个 Go 写的 agent runtime（工具循环 / 权限门 / 子代理 / 后台作业 / MCP host）\r\n"
         "  + 一个用 ECDI 画的 Windows 桌面客户端。两者只说一种带版本号的 JSONL 协议。\r\n"
         "\r\n"
-        "  harness_gui.exe  桌面客户端（需要 VC++ 2015-2022 运行库）\r\n"
-        "  ecdi-core.exe    真 agent core（要 API key 才跑得动模型）\r\n"
-        "  fake-core.exe    脚本化假 core（不调模型，专给回放/回归用）\r\n"
-        "  fixtures\\        几份现成的会话流，直接喂给 GUI 就能看\r\n"
+        "  harness_gui.exe         桌面客户端（需要 VC++ 2015-2022 运行库）\r\n"
+        "  ecdi-core.exe           真 agent core（支持 --provider=script 零凭据试跑，或接 API key）\r\n"
+        "  fake-core.exe           脚本化假 core（不调模型，专给回放/回归用）\r\n"
+        "  fixtures\\               几份现成的会话流，直接喂给 GUI 就能看\r\n"
+        "  LICENSE                 MIT 许可证\r\n"
+        "  THIRD-PARTY-NOTICES.md  随 harness_gui.exe 同目录分发的第三方许可声明（FreeType FTL / ECDI MIT）\r\n"
         "\r\n"
         "最快看一眼（不需要 key、不需要联网）\r\n"
         "  harness_gui.exe --replay fixtures\\demo-session.jsonl --instant --auto-close 8000\r\n"
+        "\r\n"
+        "零凭据跑真 agent 循环（真工具 + ask 权限门 + 后台作业，不需要 key）\r\n"
+        "  harness_gui.exe --core ecdi-core.exe --core-args \"--provider=script --workspace=.\"\r\n"
+        "  harness_gui.exe --core ecdi-core.exe --core-args \"--provider=script --script=job --workspace=.\"\r\n"
         "\r\n"
         "带一个假 core 走真子进程\r\n"
         "  harness_gui.exe --core fake-core.exe --core-args --speed=0.2 --auto-prompt \"hello\"\r\n"
@@ -135,7 +146,16 @@ def main():
     for f in absent_fixtures:
         print("  MISS fixture        %s" % f)
 
-    if missing or absent_fixtures:
+    absent_docs = []
+    for doc in REQUIRED_DOCS:
+        doc_path = os.path.join(ROOT, doc.replace("/", os.sep))
+        if os.path.isfile(doc_path):
+            print("  OK   %-15s %s" % (doc, doc))
+        else:
+            absent_docs.append(doc)
+            print("  MISS %-15s 期望在仓库根目录 %s" % (doc, doc))
+
+    if missing or absent_fixtures or absent_docs:
         print("\n缺件，不打包。构建命令（在仓库根目录、已进入 MSVC 环境时）：")
         for name, where in missing:
             if name == "harness_gui.exe":
@@ -181,10 +201,11 @@ def main():
         f.write(build_run_txt(args.version))
     files.append(("RUN.txt", run_txt))
 
-    lic = os.path.join(ROOT, "LICENSE")
-    if os.path.isfile(lic):
-        shutil.copy2(lic, os.path.join(stage, "LICENSE"))
-        files.append(("LICENSE", os.path.join(stage, "LICENSE")))
+    for doc in REQUIRED_DOCS:
+        src = os.path.join(ROOT, doc.replace("/", os.sep))
+        dst = os.path.join(stage, doc)
+        shutil.copy2(src, dst)
+        files.append((doc, dst))
 
     sums = []
     for name, path in files:
@@ -208,7 +229,7 @@ def main():
     print("  sha256 %s" % sha256(zpath))
     print("\n  上传是**对外动作**，脚本不代劳。命令见 docs/release-v0.1.0.md。")
     print("  上传前先自己解压跑一次：")
-    print("    cd %s && %s && %s --replay fixtures\\demo-session.jsonl --instant --auto-close 8000"
+    print("    cd %s\\%s && %s --replay fixtures\\demo-session.jsonl --instant --auto-close 8000"
           % (args.out, pkg, "harness_gui.exe"))
     return 0
 
