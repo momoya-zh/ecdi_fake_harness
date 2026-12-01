@@ -37,8 +37,11 @@
 #include "ECDI/Widget/RingProgressBar.h"
 #include "ECDI/Widget/ScrollView.h"
 #include "ECDI/Widget/TextBox.h"
+#include "ECDI/Window/Window.h"
 
 #include <algorithm>
+#include <cmath>
+#include <cstring>
 #include <memory>
 #include <string>
 #include <utility>
@@ -745,12 +748,51 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildSettingsSheet() {
             cap->SetFont(harness::SansFont(harness::kFontSmall));
             cap->SetSize(500, 20);
             content->AddChild(std::move(cap));
-            auto row = std::make_unique<ECDI::Panel>();
-            // ★ 26（输入框/挡位钮）+ 6×2 padding ⇒ 38；原 26 会让按钮下沿被裁。
-            // ★ 宽 500 而非 520：520 = sv 宽时视口被垂直条吃掉 8px ⇒ 恒出一条
-            //   横向滚动条（把 API Key 输入框压掉半行）。留 20px 给它。
-            row->SetSize(500, 38);
-            row->SetLayout(std::make_unique<ECDI::HorizontalLayout>(6, false, 6));
+
+            // ★ 按实际文案宽度量测挡位按钮宽（原写死 56px 会把 `reasoning_effort` /
+            //   `enable_thinking` 截成半截，也让 `1000000` / `medium` 紧贴边缘）。
+            //   行宽 500（扣除左右 padding 6×2 = 可用 488）；单行放得下就同行排，
+            //   放不下（高 DPI / 字体变宽 / 后续长选项）自动拆到下一行，永不裁字也不出横滚条。
+            static constexpr int kRowW = 500;
+            static constexpr int kRowH = 38;       // 26（输入框/挡位钮）+ 6×2 padding
+            static constexpr int kRowPad = 6;
+            static constexpr int kRowGap = 6;
+            static constexpr int kRowInnerW = kRowW - 2 * kRowPad;
+            static constexpr int kBoxW = 120;
+            static constexpr int kBtnMinW = 56;
+            static constexpr int kBtnPadX = 16;    // 左右各 8px 留白
+            const ECDI::Font btnFont = harness::SansFont(harness::kFontSmall);
+
+            std::vector<int> btnWidths;
+            btnWidths.reserve(presets.size());
+            int presetsTotalW = 0;
+            for (const char* p : presets) {
+                int textW = static_cast<int>(std::strlen(p)) * 8;
+                if (m_window) {
+                    textW = static_cast<int>(std::ceil(
+                        m_window->GetTextMeasurer().MeasureText(btnFont, p).width));
+                }
+                const int bw = std::max(kBtnMinW, textW + kBtnPadX);
+                btnWidths.push_back(bw);
+                presetsTotalW += bw;
+            }
+            if (!btnWidths.empty()) {
+                presetsTotalW += static_cast<int>(btnWidths.size() - 1) * kRowGap;
+            }
+
+            const bool singleRow =
+                btnWidths.empty() || (kBoxW + kRowGap + presetsTotalW <= kRowInnerW);
+
+            auto makeRow = [] {
+                auto r = std::make_unique<ECDI::Panel>();
+                // ★ 宽 500 而非 520：520 = sv 宽时视口被垂直条吃掉 8px ⇒ 恒出一条
+                //   横向滚动条（把 API Key 输入框压掉半行）。留 20px 给它。
+                r->SetSize(kRowW, kRowH);
+                r->SetLayout(std::make_unique<ECDI::HorizontalLayout>(kRowGap, false, kRowPad));
+                return r;
+            };
+
+            auto row = makeRow();
             auto box = std::make_unique<ECDI::TextBox>();
             *slot = box.get();
             (*slot)->SetSingleLine(true);
@@ -762,12 +804,13 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildSettingsSheet() {
                 .borderWidth = 1.0f,
                 .borderColor = kLine,   // ★ 同上一处：恒显描边色缺了 ⇒ drawBorder 恒 false
                 .verticalAlign = ECDI::VerticalAlignment::Center});   // ★ REQ-14（Phase 37）
-            (*slot)->SetSize(120, 26);
+            (*slot)->SetSize(singleRow ? kBoxW : kRowInnerW, 26);
             row->AddChild(std::move(box));
-            for (const char* p : presets) {
+
+            auto makePresetBtn = [this, &btnFont, target = *slot](const char* p, int bw) {
                 auto b = std::make_unique<ECDI::Button>(p);
                 b->SetTextColor(kDarkInk);
-                b->SetFont(harness::SansFont(harness::kFontSmall));
+                b->SetFont(btnFont);
                 b->SetStyle(ECDI::ButtonStyleOverride{
                     .background = kPanel2,
                     .border = kLine,
@@ -775,14 +818,37 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildSettingsSheet() {
                     .cornerRadius = kRadiusBtn,
                     .pressedBackground = kToolHeaderPressed,
                     .hoverBackground = kToolHeaderHover});
-                b->SetSize(56, 26);
-                ECDI::TextBox* target = *slot;
+                b->SetSize(bw, 26);
                 b->SetOnClick([this, target, text = std::string(p)] {
                     if (target) target->SetText(text);
                 });
-                row->AddChild(std::move(b));
+                return b;
+            };
+
+            if (singleRow) {
+                size_t idx = 0;
+                for (const char* p : presets) {
+                    row->AddChild(makePresetBtn(p, btnWidths[idx++]));
+                }
+                content->AddChild(std::move(row));
+            } else {
+                content->AddChild(std::move(row));
+                auto btnRow = makeRow();
+                int usedW = 0;
+                size_t idx = 0;
+                for (const char* p : presets) {
+                    const int bw = btnWidths[idx++];
+                    const int addW = (usedW > 0 ? kRowGap : 0) + bw;
+                    if (usedW > 0 && usedW + addW > kRowInnerW) {
+                        content->AddChild(std::move(btnRow));
+                        btnRow = makeRow();
+                        usedW = 0;
+                    }
+                    btnRow->AddChild(makePresetBtn(p, bw));
+                    usedW += (usedW > 0 ? kRowGap : 0) + bw;
+                }
+                content->AddChild(std::move(btnRow));
             }
-            content->AddChild(std::move(row));
         };
 
         // ── ★★ 2026-10-25 修复（实测反馈「上面空一大片」）─────────────
