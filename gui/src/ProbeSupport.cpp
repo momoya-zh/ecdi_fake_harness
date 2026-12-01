@@ -11,6 +11,7 @@
 #include "Credentials.h"
 #include "AppInternal.h"
 #include "ThemeUsing.h"
+#include "UiKit.h"
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -42,6 +43,7 @@
 #include "ECDI/Platform/PlatformWindow.h"
 #include "ECDI/Theme/PanelStyle.h"
 #include "ECDI/Widget/Button.h"
+#include "ECDI/Widget/CollapsiblePanel.h"
 #include "ECDI/Widget/Label.h"
 #include "ECDI/Widget/ScrollBar.h"
 #include "ECDI/Widget/ScrollView.h"
@@ -115,19 +117,97 @@ void CollectLiveWidgets(ECDI::Widget* w, std::unordered_set<const ECDI::Widget*>
     for (size_t i = 0; i < w->GetChildCount(); ++i) CollectLiveWidgets(w->GetChildAt(i), out);
 }
 
-int g_deadRowRefs = 0;   // 命中次数：只在 stderr 上报，不进门、不进 JSON
+size_t g_deadRowRefs = 0;   // 命中次数：不进正常摘要；>0 时 WriteSummary 输出 deadWidgetRefs 触发门禁
 
 bool RowAlive(const std::unordered_set<const ECDI::Widget*>& live,
               const ECDI::Widget* p, const char* field, const char* rowId) {
     if (!p || live.count(p) != 0) return true;
     ++g_deadRowRefs;
-    std::fprintf(stderr, "[snapshot] DEAD row ref: field=%s row=%s ptr=%p (total %d)\n",
+    std::fprintf(stderr, "[snapshot] DEAD row ref: field=%s row=%s ptr=%p (total %zu)\n",
                  field, rowId ? rowId : "?", static_cast<const void*>(p), g_deadRowRefs);
     std::fflush(stderr);
     return false;
 }
 
 }  // namespace
+
+size_t HarnessApp::DeadRowRefCount() {
+    return g_deadRowRefs;
+}
+
+void HarnessApp::ResetDeadRowRefCount() {
+    g_deadRowRefs = 0;
+}
+
+size_t HarnessApp::VerifyWidgetInvariants() const {
+    if (!m_window || !m_content || !m_sess) return 0;
+    std::unordered_set<const ECDI::Widget*> liveContent;
+    CollectLiveWidgets(m_content, liveContent);
+    std::unordered_set<const ECDI::Widget*> liveRoot;
+    CollectLiveWidgets(&m_window->GetRootWidget(), liveRoot);
+
+    size_t bad = 0;
+    auto checkContent = [&](const ECDI::Widget* p, const char* field, const char* rowId) {
+        if (!RowAlive(liveContent, p, field, rowId)) ++bad;
+    };
+    auto checkRoot = [&](const ECDI::Widget* p, const char* field, const char* rowId) {
+        if (!RowAlive(liveRoot, p, field, rowId)) ++bad;
+    };
+
+    for (const RowRec& r : m_sess->rows) {
+        const char* rowId = !r.askId.empty() ? r.askId.c_str()
+                          : (!r.blockId.empty() ? r.blockId.c_str() : "");
+        checkContent(r.panel, "panel", rowId);
+        checkContent(r.gutter, "gutter", rowId);
+        checkContent(r.label, "label", rowId);
+        checkContent(r.headerBtn, "headerBtn", rowId);
+        checkContent(r.spinner, "spinner", rowId);
+        checkContent(r.body, "body", rowId);
+        checkContent(r.allowBtn, "allowBtn", rowId);
+        checkContent(r.denyBtn, "denyBtn", rowId);
+        checkContent(r.copyBtn, "copyBtn", rowId);
+        checkContent(r.conclusion, "conclusion", rowId);
+        for (const ECDI::Widget* w : r.segments) checkContent(w, "segment", rowId);
+        for (const auto& ch : r.streamChunks) checkContent(ch.widget, "streamChunk", rowId);
+        checkContent(r.proposal.sv, "proposal.sv", rowId);
+        for (const ECDI::Label* lbl : r.proposal.lines) checkContent(lbl, "proposal.line", rowId);
+        for (const auto& t : r.tables) {
+            checkContent(t.sv, "table.sv", rowId);
+            checkContent(t.card, "table.card", rowId);
+            checkContent(t.headerBar, "table.headerBar", rowId);
+            checkContent(t.headerLine, "table.headerLine", rowId);
+            for (const ECDI::Label* h : t.headerLabels) checkContent(h, "table.header", rowId);
+            for (const auto& crow : t.cellLabels) {
+                for (const ECDI::Label* c : crow) checkContent(c, "table.cell", rowId);
+            }
+            for (const ECDI::Panel* z : t.zebra) checkContent(z, "table.zebra", rowId);
+            for (const ECDI::Panel* rl : t.rowLines) checkContent(rl, "table.rowLine", rowId);
+            for (const ECDI::Panel* cl : t.colLines) checkContent(cl, "table.colLine", rowId);
+        }
+    }
+
+    for (const PendingPromptView& view : m_pendingPromptViews) {
+        checkContent(view.row.panel, "pending.panel", view.clientId.c_str());
+    }
+    for (const AgentTabBtn& tab : m_agentTabBtns) {
+        checkRoot(tab.btn, "agentTab.btn", tab.agentId.c_str());
+        checkRoot(tab.label, "agentTab.label", tab.agentId.c_str());
+        checkRoot(tab.closeBtn, "agentTab.closeBtn", tab.agentId.c_str());
+    }
+    for (size_t i = 0; i < m_sessions.size(); ++i) {
+        const Session* s = m_sessions[i].get();
+        if (!s || s == m_sess) continue;
+        if (!s->rows.empty() || !s->blockRows.empty()) {
+            ++g_deadRowRefs;
+            ++bad;
+            std::fprintf(stderr,
+                         "[invariant] INACTIVE session %zu retains rows=%zu blockRows=%zu\n",
+                         i, s->rows.size(), s->blockRows.size());
+            std::fflush(stderr);
+        }
+    }
+    return bad;
+}
 
 std::vector<std::string> HarnessApp::SnapshotRows() const {
     std::vector<std::string> out;

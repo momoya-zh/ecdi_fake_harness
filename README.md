@@ -29,7 +29,7 @@ explicit "message lost" reporting on gaps.
 That protocol is also what makes the whole thing testable without a model: a **scripted fake
 core** drives the same client, so every UI behaviour has a deterministic regression fixture.
 **Every behavioural claim below is backed by a probe (with a negative control wherever one is
-possible), a machine-readable reading under `evals/`, or both** — 39 probes, 22 fixtures, 159 round-level readings.
+possible), a machine-readable reading under `evals/`, or both** — 39 probes, 22 fixtures, 160 round-level readings.
 
 **Honest limits.** The GUI needs a self-built ECDI install prefix (ECDI is *not* vendored, by
 design: `find_package(ECDI CONFIG REQUIRED)`), so building *the client* takes more than five
@@ -58,7 +58,7 @@ hostile——「什么都没触发」算失败，不算是通过。
   MCP 状态面 · 富内容（markdown 块级 + 行内强调）· 文件导入暂存 · 会话持久化与恢复 ·
   双主题运行期整树重建。**39 个探针进门**（门里分 designed-red / skipped-* / INSTRUMENT / UNEXPECTED 四类，
   关键判据都配负对照）。
-- **契约**：`PROTOCOL.md` **v6**（I1–I14）+ `validate.py` + **22 份**夹具；`evals/` **159 份**轮级读数。
+- **契约**：`PROTOCOL.md` **v6**（I1–I14）+ `validate.py` + **22 份**夹具；`evals/` **160 份**轮级读数。
 
 逐项读数与依据见 **§当前状态**；机器向的逐轮进度在 `status.txt`。
 
@@ -109,9 +109,9 @@ MCP / 沙盒早已收口——它滞后了三周没人回收，成了本仓库�
 | `protocol/` | **唯一契约**。`PROTOCOL.md`（**v6**）+ `fixtures/`（**22 份**夹具）+ `validate.py`（**可执行规格**）+ 3 个确定性生成器 |
 | `gui/` | 独立 CMake 工程 `harness_gui`——外部消费 ECDI。**71 个源文件 / 35,373 行**（`App.cpp` 拆分后按主题分文件） |
 | `core/` | `cmd/ecdi-core` = **真 core**（**9,817 行**）+ `internal/{wire,memory,contextlog}`；根目录 `main.go`/`script.go`/`session.go` = **假 core**（**1,005 行**） |
-| `evals/` | 机器可读评估读数（JSON，**159 份**）——评估产出的唯一落点（口径见 §当前状态） |
+| `evals/` | 机器可读评估读数（JSON，**160 份**）——评估产出的唯一落点（口径见 §当前状态） |
 | `docs/` | **定位与信任模型**（`positioning.md`）· P1 / P1.5 / P3 规格 · **能力需求账本** · P4 可用性计划 · `variant-c-ecdi-mapping.md` · 各专项方案（MCP / 子代理 / 作业 / 持久化 / 富内容）· GUI 原型（单文件 HTML） |
-| `tools/` | `precommit-check.py`（BOM / 行尾 / 夹具校验，已接入 git hook）· `regress.py`（全量回归门）· `mcp-smoke/`（真链路 MCP 冒烟：调用级断言，八臂（A–H），含 Streamable HTTP 与 legacy SSE，已进 `regress.py` §2f） |
+| `tools/` | `precommit-check.py`（BOM / 行尾 / 夹具校验，已接入 git hook）· `regress.py`（全量回归门）· `mcp-smoke/`（真链路 MCP 冒烟：调用级断言，八臂（A–H），含 Streamable HTTP 与 legacy SSE，已进 `regress.py` §2f）· `agent-eval/`（16 任务端到端质量读数矩阵 + 5 条负对照变异体，已进 `regress.py` §2f-c）· `symbolize-crash.py`（MSVC `.map` 崩溃符号化工具） |
 
 ## 交付物在哪
 
@@ -122,6 +122,7 @@ MCP / 沙盒早已收口——它滞后了三周没人回收，成了本仓库�
 | **评估读数**（机器可读 JSON） | `evals/`（口径见 §当前状态）· 工作读数在 `.scratch/`（gitignored） |
 | **协议契约** | `protocol/PROTOCOL.md`（v6） |
 | **agent core 规格** | `docs/P3-real-core-spec.md`（含 ask 授权模型 §4.4、多提供商 §9） |
+| **agent 质量读数矩阵** | `docs/agent-quality-eval.md` + `tools/agent-eval/`（16 任务 × 5 负对照变异体） |
 | **预编译包（不想装 MSVC / ECDI 时）** | `docs/release-v0.1.0.md` + `tools/make-dist.py`（打包、体检、sha256；上传由人执行） |
 | 阶段规格 | `docs/P1-gui-implementation-spec.md` · `docs/P1.5-child-process-spec.md` · `docs/P4-gui-usability-plan.md` |
 | 专项方案 | `docs/mcp-host-plan.md` · `docs/subagent-v5-plan.md` · `docs/background-job-plan.md` · `docs/l1-sandbox-plan.md` · `docs/rich-content-plan.md` |
@@ -489,7 +490,7 @@ python tools/regress.py     # 夹具结构基线 + 39 个探针 + live 各臂（
 | `README.md` · `status.txt` · `core/*.go` | `.gitattributes` · `.gitignore` · `LICENSE` · `core/go.mod` |
 | `docs/positioning.md` · `docs/P1-gui-implementation-spec.md` · `docs/P1.5-child-process-spec.md` · `docs/prototype/*.html`（**8 个中 5 个**） | `docs/ecdi-capability-requests.md` · `docs/variant-c-ecdi-mapping.md` · `docs/P4-gui-usability-plan.md` · `docs/session-persistence-plan.md` · `docs/prototype/harness-hifi-variant-a.html` · `docs/prototype/gui-v4-ux-mockup.html` · `docs/prototype/session-restore-mockup.html` |
 | `gui/src/` 的 19 个文件：`ChildSource.*` · `CountingPanel.*` · `Json.*` · `MeasureProbe.*` · `MessageSource.h` · `PaintProbe.*` · `PromptBar.h` · `ProtocolWriter.*` · `ReplaySource.*` · `Transcript.*` · `UiKit.h` | `gui/src/` 的 6 个文件：`App.cpp` · `App.h` · `PromptBar.cpp` · `Theme.h` · `ThemedCaptionBar.h` · `main.cpp` |
-| `protocol/PROTOCOL.md` · `protocol/validate.py` | 三个 `gen_*.py` · **全部 `*.jsonl`**（22 份夹具）· 全部 `evals/*.json`（159 份） |
+| `protocol/PROTOCOL.md` · `protocol/validate.py` | 三个 `gen_*.py` · **全部 `*.jsonl`**（22 份夹具）· 全部 `evals/*.json`（160 份） |
 
 ★ **2026-10-24 复核订正两处**（原表面描述与 `HEAD` 不符）：① 三个 `gen_*.py` **无** BOM（原表把它们列在 BOM 侧）；
 ② `docs/prototype/` 现有 **6** 份 HTML（原表写「5 个中 4 个」）。其余逐文件重验一致。
@@ -582,18 +583,17 @@ I4（`seq` 缺口）/ I8（未知 `kind`）**显式提示** ·
 |---|---|
 | **演示物料**（GIF / 三张截图 / 在线 demo） | ⬜ **未上线**。仓库里 0 张图；`.scratch/` 有 20+ 张实拍（`agents_inspector.png` / `crossmon/*.png`）但被 gitignore 挡住。★ 这是外部读者最难自行补上的一格 |
 | **零凭据演示路径** | ✅ **已落地（2026-12-01）**：`ecdi-core --provider=script`；`demo` / `job` 走真工具、ask 与后台作业，不是回放。见 `docs/P3-real-core-spec.md` §4.1.1 |
-| **agent 质量读数** | ⬜ 现在全是**机制**读数（探针正反对照），没有**任务成功率**这类端到端质量读数。样本 12–20 个任务 + 每任务可判定验收（文件真写了？命令真跑了？ask 拒绝后真没执行？）+ 明示成本 |
-| 连续归属竖线 | 📋 已声明未做：ECDI 的 `Widget::Paint` 对每个控件发 `PushClip`，子控件越界不可见——连续轨道须把竖线**提到画布层**（另批） |
-| 代理卡定位高亮 | 📋 点击能定位到行，但不高亮 |
-| MCP OAuth 动态注册 / `notifications/progress` | 📋 未做：真 MCP server 跑几十秒的「卡住感」要靠进度往返，另批 |
-| TODO-06 门自身可信度 | 📋 `regress.py` live 分支判据仍含 `out.exists()`（写盘后崩也绿）；拿到 PDB 后把 F1/F2 调用链落到源行——**归属定不了之前不开新功能** |
+| **agent 质量读数** | ⏳ **框架与校准已落地（2026-12-01）**：16 任务 × 机器可判定验收矩阵（`tools/agent-eval/drive.py`、`docs/agent-quality-eval.md`）+ 5 条负对照变异体已进 `regress.py` §2f-c（`evals/agent-eval-calibration.json`）；**真模型端到端基线读数**待接真实 API Key 跑 `--mode=live` |
+| 连续归属竖线 / 代理卡定位高亮 | ✅ **已补齐（`280e3e5`）**：画布层连续归属轨道 + 点击展开定位高亮 + 窄短最小窗自适应 |
+| MCP OAuth 动态注册 / `notifications/progress` | ❌ **OAuth 动态注册：刻意不做（2026-12-01 拍板）**——静态 `headers` + stdio 桥接器已覆盖实际需求，且浏览器跳转受 `REQ-19-B` 阻塞；📋 **`notifications/progress`**：未做（长耗时 MCP 调用进度往返 + GUI 进度面，另批） |
+| TODO-06 门自身可信度 | ✅ **已收口（2026-12-01，账本 v5.27）**：`regress.py` 退出码门已闭合（`13adfa8`）；已修 4 处 `RowRec`/会话/HUD 非拥有指针生命周期缺陷（`BindCollapsible`/ask 代数守卫、`SwitchToSession` 旧行清空、`RebuildUi`/`Run` 句柄归零、`BuildSessionRow` 身份查表），补齐 `VerifyWidgetInvariants` + `deadWidgetRefs` 硬门、`tools/symbolize-crash.py` `.map` 符号化与 `HARNESS_PDB` 开关，并在 Release + 独立 ASAN（含 `verbosity=1` 阳性对照）双构建验证清零 |
 | 字重 / 视觉层级 | `REQ-10` 已闭合；剩余（半透明文本等）受 `REQ-11` 影响（ECDI `#71`，**登记推后**，零消费者） |
 
 ### `evals/` 的口径（**已拍板 2026-11-07：② 全部读数**）
 
 `evals/` 是评估数据的**唯一落点**：每轮工作收口时，把当轮的正/负对照读数（机器可读 JSON，
 **轮级**粒度）从 `.scratch/` 归档进来；中间调试件（`_b3_*`、`_asan_*` 这类）不进。
-**现状（2026-12-01 实测）**：`ls evals/*.json | wc -l` = **159** 份。10-24 以来各轮已按轮归档 **68 份**
+**现状（2026-12-01 实测）**：`ls evals/*.json | wc -l` = **160** 份。10-24 以来各轮已按轮归档 **68 份**
 （84 → 152，2026-11-07）：App.cpp 拆分 before/after 全套含四阶段指纹（`split-*`）·
 10-26 的 25 探针进门横评（`probes25-*`）· P4 逐相位基线链 + G 尖峰可选中 A/B 对 + H 模型浮窗（`p4-*`）·
 P3.6 设置探针 live/replay 双臂（`p36-*`）· #71 换库 GL 回放（`lib71-*`）· 会话持久化（`session-persist-*`）·
@@ -611,10 +611,9 @@ MCP 可见性与 HTTP/SSE 正/负 + death-race 牙齿对（`mcp-*`）· P4 J（`
    messages=43 / seqGaps=0 / violations=0`、退出码 0）。**上传 Release 仍未做**——那是对外动作，等用户。
 2. ~~**零凭据演示路径**：`--provider=script`。~~ **已落地（2026-12-01）**：复用真 agent loop，
    不复用假 core 的伪工具结果；真二进制冒烟 40/40 进门。
-3. **agent 质量读数**：12–20 任务 × 可判定验收的矩阵（不是只报成功率）。
-4. **TODO-06 门可信度**：`out.exists()` → 源行调用链（见上表）。
-5. 功能侧：`notifications/progress` 的 token 往返 + GUI 进度面、OAuth 动态注册
-   （~~连续归属竖线、代理卡定位高亮~~已补齐：画布层连续归属轨道 + 点击展开定位高亮 + 窄短最小窗自适应）。
+3. **agent 质量读数**：16 任务 × 可判定验收矩阵 + 5 负对照变异体已进门（`tools/agent-eval/`，mock 校准绿）；**剩余**：接真 API Key 跑一轮 `--mode=live` 归档真模型质量基线。
+4. ~~**TODO-06 门可信度**：`out.exists()` → 源行调用链 + `RowRec` 非拥有指针失效纪律。~~ **已收口（2026-12-01，账本 v5.27）**：`regress.py` 退出码门 + `deadWidgetRefs` 活树不变量硬门 + 4 处非拥有指针生命周期修复 + `.map` 符号化与 ASAN 双构建验证。
+5. 功能侧：`notifications/progress` 的 token 往返 + GUI 进度面（OAuth 动态注册已明确不做；~~连续归属竖线、代理卡定位高亮~~已补齐）。
 
 ★ **P3（真 agent core）是主线，不是可选收尾**——见 `docs/positioning.md` §2 / §6。
 ★ 命名说明：仓库名里的 `fake` 是历史产物（它出生时只有假 core）。改名会带来链接重定向与

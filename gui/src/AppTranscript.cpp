@@ -614,13 +614,48 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildBlockRow(const Block& block, RowR
 //     `TimelineEntry::Kind::Ask`）。带着一个"假装需要"的形参，就没法让 ask 行走同一条
 //     绑定路径，结果必然是"另写一份 lambda"= 第二份切换实现（不写回模型、不设
 //     `m_relayoutPulse` ⇒ 展开了行高不跟、重建即回退）。
-void HarnessApp::BindCollapsible(RowRec& stored) {
+void HarnessApp::ClearSessionView(Session& s) {
+    s.rows.clear();
+    s.blockRows.clear();
+    s.dirtyTextRows.clear();
+    ++s.rowGeneration;
+}
+
+HarnessApp::RowRec* HarnessApp::FindRowByGeneration(size_t rowIdx, uint64_t rowGen) {
+    if (!m_sess || m_sess->rowGeneration != rowGen || rowIdx >= m_sess->rows.size()) {
+        return nullptr;
+    }
+    return &m_sess->rows[rowIdx];
+}
+
+void HarnessApp::BindCollapsible(size_t rowIdx) {
+    if (!m_sess || rowIdx >= m_sess->rows.size()) return;
+    RowRec& stored = m_sess->rows[rowIdx];
     if (!stored.headerBtn) return;
+    const uint64_t rowGen = m_sess->rowGeneration;
     const bool reasoning = stored.reasoning;
-    stored.headerBtn->SetOnClick([this, &stored, reasoning] {
+    stored.headerBtn->SetOnClick([this, rowIdx, rowGen, reasoning] {
         if (m_options.rowModeList) return;   // 固定行高模式：展开体被后续行覆盖，v1 禁用
-        ToggleRow(stored, reasoning);
+        RowRec* r = FindRowByGeneration(rowIdx, rowGen);
+        if (!r) return;
+        ToggleRow(*r, reasoning);
     });
+}
+
+void HarnessApp::BindAskButtons(size_t rowIdx) {
+    if (!m_sess || rowIdx >= m_sess->rows.size()) return;
+    RowRec& stored = m_sess->rows[rowIdx];
+    const uint64_t rowGen = m_sess->rowGeneration;
+    if (stored.allowBtn) {
+        stored.allowBtn->SetOnClick([this, rowIdx, rowGen] {
+            if (RowRec* r = FindRowByGeneration(rowIdx, rowGen)) MarkAnswered(*r, "allow");
+        });
+    }
+    if (stored.denyBtn) {
+        stored.denyBtn->SetOnClick([this, rowIdx, rowGen] {
+            if (RowRec* r = FindRowByGeneration(rowIdx, rowGen)) MarkAnswered(*r, "deny");
+        });
+    }
 }
 
 // 展开/收起一行（**点击路径与探针共用的唯一入口**）。
@@ -726,7 +761,7 @@ void HarnessApp::CreateBlockRow(const Block& block) {
         m_probeState.reasoningTitleStreaming = stored.headerBtn->GetText();
     }
     // 只有可折叠行需要绑回调（普通气泡/未知 kind 无展开体）
-    if (stored.body && stored.headerBtn) BindCollapsible(stored);
+    if (stored.body && stored.headerBtn) BindCollapsible(m_sess->rows.size() - 1);
 }
 
 // 视图 → 模型：把 `rows` 上的临场状态（展开/已答）写回 `timeline`。
@@ -763,7 +798,7 @@ void HarnessApp::MaterializeOne(size_t idx, const TimelineEntry& entry) {
             RowRec& stored = m_sess->rows.back();
             stored.expanded = entry.expanded;
             if (stored.body && stored.headerBtn) {
-                BindCollapsible(stored);
+                BindCollapsible(m_sess->rows.size() - 1);
                 // ★ 展开态要真的落到控件上（`expanded` 标志只影响行高计算，
                 //   折叠体的内容可见性由控件自己管）
                 if (entry.expanded) stored.body->SetExpanded(true);
@@ -775,16 +810,16 @@ void HarnessApp::MaterializeOne(size_t idx, const TimelineEntry& entry) {
             auto panel = BuildAskRow(entry, rec);
             AddRow(std::move(panel), rec, entry.id, idx);
             if (m_sess->rows.empty()) return;
+            const size_t rowIdx = m_sess->rows.size() - 1;
             RowRec& stored = m_sess->rows.back();
             stored.expanded = entry.expanded;   // 与 Block 行同款：展开态只认模型
-            stored.allowBtn->SetOnClick([this, &stored] { MarkAnswered(stored, "allow"); });
-            stored.denyBtn->SetOnClick([this, &stored] { MarkAnswered(stored, "deny"); });
+            BindAskButtons(rowIdx);
             // ★★ 2026-10-27：折叠头绑定走与建行期**同一个入口**——否则重建出来的
             //   权限门点了没反应（外观一样、行为没了，是最难发现的一类重建缺陷）。
             //   `SetExpanded` 是幂等的（`BuildAskRow` 已按 `entry.expanded` 建过），
             //   这里再下发一次只是把"折叠体呈现"与"行高计算用的标志"钉在同一处。
             if (stored.body && stored.headerBtn) {
-                BindCollapsible(stored);
+                BindCollapsible(rowIdx);
                 stored.body->SetExpanded(entry.expanded);
             }
             // ★ 已答状态**静默回填**：只置灰、不重发 answer（否则重建 = 重放一次决策，
@@ -844,9 +879,7 @@ void HarnessApp::RebuildTranscriptView(const std::vector<std::string>* orderOver
 
     const int keepScroll = m_scroll ? m_scroll->GetScrollOffsetY() : 0;
 
-    m_sess->rows.clear();
-    m_sess->blockRows.clear();
-    m_sess->dirtyTextRows.clear();
+    ClearSessionView(*m_sess);
     if (m_content) {
         while (m_content->GetChildCount() > 0) {
             m_content->RemoveChild(m_content->GetChildAt(0));
@@ -870,7 +903,7 @@ void HarnessApp::RebuildTranscriptView(const std::vector<std::string>* orderOver
             AddRow(std::move(panel), rec, block->id, kNoTimeline);
             if (m_sess->rows.empty()) continue;
             RowRec& stored = m_sess->rows.back();
-            if (stored.body && stored.headerBtn) BindCollapsible(stored);
+            if (stored.body && stored.headerBtn) BindCollapsible(m_sess->rows.size() - 1);
         }
     }
     MaterializePendingPrompts();
@@ -1599,13 +1632,13 @@ void HarnessApp::CreateAskRow(const json::Value& msg) {
     auto panel = BuildAskRow(m_sess->timeline.back(), rec);
     AddRow(std::move(panel), rec, entry.id, m_sess->timeline.size() - 1);
 
+    const size_t rowIdx = m_sess->rows.size() - 1;
     RowRec& stored = m_sess->rows.back();
-    stored.allowBtn->SetOnClick([this, &stored] { MarkAnswered(stored, "allow"); });
-    stored.denyBtn->SetOnClick([this, &stored] { MarkAnswered(stored, "deny"); });
+    BindAskButtons(rowIdx);
     // ★★ 2026-10-27：折叠头与工具卡/思维链走**同一条**绑定路径（`BindCollapsible`
     //   → `ToggleRow`）。若在这里另写一份 lambda，就成了第二份"切换实现"——
     //   它不会写回模型、不会设 `m_relayoutPulse`，表现为"展开了但行高没变、重建即回退"。
-    if (stored.body && stored.headerBtn) BindCollapsible(stored);
+    if (stored.body && stored.headerBtn) BindCollapsible(rowIdx);
 
     if (!m_options.autoAnswer.empty()) {
         MarkAnswered(stored, m_options.autoAnswer);   // 无人值守：立即回答（协议 §8.3）

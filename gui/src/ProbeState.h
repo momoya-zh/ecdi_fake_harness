@@ -81,6 +81,7 @@ struct ProbeState {
     std::vector<RebuildProbeRec> rebuildProbeLog;
 
     std::vector<std::string> rebuildProbeBefore;
+    uint64_t rebuildOldGen = 0;          // 负对照：重建后旧代数必须被 FindRowByGeneration 拒绝
     size_t rebuildNoticeCount = 0;       // 模型里记下的通知行数（承重性证据）
     int rebuildScrollBefore = 0;         // 重建前的滚动偏移（判"有没有跳回顶部"）
 

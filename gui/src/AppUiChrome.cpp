@@ -139,6 +139,25 @@ void HarnessApp::BuildUi(ECDI::Window& window) {
 //   计数器，一次主题切换就把"重绘 22 次"变成"重绘 3 次"，评估基线当场失效。
 //   `CountingPanel::SeedCounters` 就是为此存在（它不做例外式的"永不重建"——
 //   那会让判据退化成"除了那棵树都行"）。
+void HarnessApp::InvalidateViewHandles() {
+    for (auto& s : m_sessions) {
+        if (s) ClearSessionView(*s);
+    }
+    m_pendingPromptViews.clear();
+    m_agentTabBtns.clear();
+    m_renderedAgentBannerId.clear();
+    m_hud = Hud{};
+    m_counting = nullptr;
+    m_scroll = nullptr;
+    m_content = nullptr;
+    m_caption = nullptr;
+    m_promptBar = nullptr;
+    m_usageBarIn = nullptr;
+    m_usageBarOut = nullptr;
+    m_ctxRing = nullptr;
+    m_replayBar = nullptr;
+}
+
 void HarnessApp::RebuildUi() {
     if (!m_window) return;
 
@@ -205,6 +224,7 @@ void HarnessApp::RebuildUi() {
     //     `RemoveChild` 不会命中「派发中摘自己」那条路径。
     UnmountSettingsOverlay();
     UnmountPreviewOverlay();
+    InvalidateViewHandles();
     ECDI::Widget& root = m_window->GetRootWidget();
     while (root.GetChildCount() > 0) {
         root.RemoveChild(root.GetChildAt(0));

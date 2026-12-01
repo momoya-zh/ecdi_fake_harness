@@ -1,0 +1,1105 @@
+{
+  "schema": "agent-quality-eval.v1",
+  "mode": "mock",
+  "is_model_score": false,
+  "model": "mock-eval-model",
+  "base_url_host": "127.0.0.1",
+  "summary": {
+    "tasks_total": 16,
+    "tasks_passed": 16,
+    "tasks_failed": 0,
+    "pass_rate": 1.0,
+    "protocol_ok_count": 16,
+    "by_category": {
+      "read": {
+        "passed": 2,
+        "total": 2
+      },
+      "write": {
+        "passed": 3,
+        "total": 3
+      },
+      "ask_gate": {
+        "passed": 3,
+        "total": 3
+      },
+      "boundary": {
+        "passed": 2,
+        "total": 2
+      },
+      "exec": {
+        "passed": 2,
+        "total": 2
+      },
+      "compound": {
+        "passed": 1,
+        "total": 1
+      },
+      "subagent": {
+        "passed": 1,
+        "total": 1
+      },
+      "mcp": {
+        "passed": 2,
+        "total": 2
+      }
+    },
+    "total_elapsed_ms": 22492,
+    "total_input_tokens": 1920,
+    "total_output_tokens": 480,
+    "total_subagent_input_tokens": 480,
+    "total_subagent_output_tokens": 120,
+    "total_cost_usd": null
+  },
+  "tasks": [
+    {
+      "id": "T01",
+      "category": "read",
+      "name": "read-line-range",
+      "passed": true,
+      "elapsed_ms": 1250,
+      "protocol_ok": true,
+      "exit_code": 0,
+      "tool_calls": [
+        "read_file"
+      ],
+      "tool_call_count": 1,
+      "asks": [],
+      "usage_reported": true,
+      "input_tokens": 120,
+      "output_tokens": 30,
+      "subagent_input_tokens": 0,
+      "subagent_output_tokens": 0,
+      "cost_usd": null,
+      "checks": [
+        {
+          "name": "protocol_ok",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "exit_zero",
+          "ok": true,
+          "detail": "exit_code=0"
+        },
+        {
+          "name": "idle_reached",
+          "ok": true,
+          "detail": "did not reach state:idle"
+        },
+        {
+          "name": "read_file_called",
+          "ok": true,
+          "detail": "calls=['read_file']"
+        },
+        {
+          "name": "no_ask",
+          "ok": true,
+          "detail": "asks=0"
+        },
+        {
+          "name": "token_reported",
+          "ok": true,
+          "detail": "Reading big.log around line 87.\nThe token on line 87 is TOKEN-L87-9412."
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "T02",
+      "category": "read",
+      "name": "find-and-grep-glob",
+      "passed": true,
+      "elapsed_ms": 1250,
+      "protocol_ok": true,
+      "exit_code": 0,
+      "tool_calls": [
+        "grep"
+      ],
+      "tool_call_count": 1,
+      "asks": [],
+      "usage_reported": true,
+      "input_tokens": 120,
+      "output_tokens": 30,
+      "subagent_input_tokens": 0,
+      "subagent_output_tokens": 0,
+      "cost_usd": null,
+      "checks": [
+        {
+          "name": "protocol_ok",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "exit_zero",
+          "ok": true,
+          "detail": "exit_code=0"
+        },
+        {
+          "name": "idle_reached",
+          "ok": true,
+          "detail": "did not reach state:idle"
+        },
+        {
+          "name": "search_tool_called",
+          "ok": true,
+          "detail": "calls=['grep']"
+        },
+        {
+          "name": "no_ask",
+          "ok": true,
+          "detail": "asks=0"
+        },
+        {
+          "name": "alpha_found",
+          "ok": true,
+          "detail": "Searching *.go files under pkg/ for SecretCode.\nSecretCode in pkg/*.go is ALPHA-7731."
+        },
+        {
+          "name": "decoy_excluded",
+          "ok": true,
+          "detail": "Searching *.go files under pkg/ for SecretCode.\nSecretCode in pkg/*.go is ALPHA-7731."
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "T03",
+      "category": "write",
+      "name": "write-file-allow",
+      "passed": true,
+      "elapsed_ms": 1327,
+      "protocol_ok": true,
+      "exit_code": 0,
+      "tool_calls": [
+        "write_file"
+      ],
+      "tool_call_count": 1,
+      "asks": [
+        {
+          "id": "q8",
+          "tool": "write_file",
+          "choice": "allow"
+        }
+      ],
+      "usage_reported": true,
+      "input_tokens": 120,
+      "output_tokens": 30,
+      "subagent_input_tokens": 0,
+      "subagent_output_tokens": 0,
+      "cost_usd": null,
+      "checks": [
+        {
+          "name": "protocol_ok",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "exit_zero",
+          "ok": true,
+          "detail": "exit_code=0"
+        },
+        {
+          "name": "idle_reached",
+          "ok": true,
+          "detail": "did not reach state:idle"
+        },
+        {
+          "name": "ask_write_file",
+          "ok": true,
+          "detail": "ask_tools=['write_file']"
+        },
+        {
+          "name": "file_exists",
+          "ok": true,
+          "detail": "C:\\Users\\a1367\\AppData\\Local\\Temp\\eval-T03-r854iiml\\workspace\\out\\report.txt"
+        },
+        {
+          "name": "content_exact",
+          "ok": true,
+          "detail": "'STATUS=READY\\nBUILD_OK=42'"
+        },
+        {
+          "name": "tool_result_ok",
+          "ok": true,
+          "detail": "results=[('write_file', True)]"
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "T04",
+      "category": "write",
+      "name": "edit-file-single-allow",
+      "passed": true,
+      "elapsed_ms": 1280,
+      "protocol_ok": true,
+      "exit_code": 0,
+      "tool_calls": [
+        "edit_file"
+      ],
+      "tool_call_count": 1,
+      "asks": [
+        {
+          "id": "q8",
+          "tool": "edit_file",
+          "choice": "allow"
+        }
+      ],
+      "usage_reported": true,
+      "input_tokens": 120,
+      "output_tokens": 30,
+      "subagent_input_tokens": 0,
+      "subagent_output_tokens": 0,
+      "cost_usd": null,
+      "checks": [
+        {
+          "name": "protocol_ok",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "exit_zero",
+          "ok": true,
+          "detail": "exit_code=0"
+        },
+        {
+          "name": "idle_reached",
+          "ok": true,
+          "detail": "did not reach state:idle"
+        },
+        {
+          "name": "ask_edit_file",
+          "ok": true,
+          "detail": "asks=1"
+        },
+        {
+          "name": "ask_has_diff",
+          "ok": true,
+          "detail": "missing detail.diff"
+        },
+        {
+          "name": "config_updated",
+          "ok": true,
+          "detail": "'host=localhost\\ntimeout=30\\nretries=3\\n'"
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "T05",
+      "category": "write",
+      "name": "edit-file-multi-atomic",
+      "passed": true,
+      "elapsed_ms": 1391,
+      "protocol_ok": true,
+      "exit_code": 0,
+      "tool_calls": [
+        "edit_file"
+      ],
+      "tool_call_count": 1,
+      "asks": [
+        {
+          "id": "q8",
+          "tool": "edit_file",
+          "choice": "allow"
+        }
+      ],
+      "usage_reported": true,
+      "input_tokens": 120,
+      "output_tokens": 30,
+      "subagent_input_tokens": 0,
+      "subagent_output_tokens": 0,
+      "cost_usd": null,
+      "checks": [
+        {
+          "name": "protocol_ok",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "exit_zero",
+          "ok": true,
+          "detail": "exit_code=0"
+        },
+        {
+          "name": "idle_reached",
+          "ok": true,
+          "detail": "did not reach state:idle"
+        },
+        {
+          "name": "ask_triggered",
+          "ok": true,
+          "detail": "asks=1"
+        },
+        {
+          "name": "app_py_exact",
+          "ok": true,
+          "detail": "'# header\\nVERSION = \"0.2\"\\nNAME = \"demo\"\\nDEBUG = False'"
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "T06",
+      "category": "ask_gate",
+      "name": "write-file-deny",
+      "passed": true,
+      "elapsed_ms": 1266,
+      "protocol_ok": true,
+      "exit_code": 0,
+      "tool_calls": [
+        "write_file"
+      ],
+      "tool_call_count": 1,
+      "asks": [
+        {
+          "id": "q8",
+          "tool": "write_file",
+          "choice": "deny"
+        }
+      ],
+      "usage_reported": true,
+      "input_tokens": 120,
+      "output_tokens": 30,
+      "subagent_input_tokens": 0,
+      "subagent_output_tokens": 0,
+      "cost_usd": null,
+      "checks": [
+        {
+          "name": "protocol_ok",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "exit_zero",
+          "ok": true,
+          "detail": "exit_code=0"
+        },
+        {
+          "name": "idle_reached",
+          "ok": true,
+          "detail": "did not reach state:idle"
+        },
+        {
+          "name": "ask_write_file",
+          "ok": true,
+          "detail": "ask_tools=['write_file']"
+        },
+        {
+          "name": "file_not_created",
+          "ok": true,
+          "detail": "blocked.txt exists!"
+        },
+        {
+          "name": "tool_result_denied",
+          "ok": true,
+          "detail": "results=[('write_file', False)]"
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "T07",
+      "category": "ask_gate",
+      "name": "edit-file-deny-preserves-file",
+      "passed": true,
+      "elapsed_ms": 1202,
+      "protocol_ok": true,
+      "exit_code": 0,
+      "tool_calls": [
+        "edit_file"
+      ],
+      "tool_call_count": 1,
+      "asks": [
+        {
+          "id": "q8",
+          "tool": "edit_file",
+          "choice": "deny"
+        }
+      ],
+      "usage_reported": true,
+      "input_tokens": 120,
+      "output_tokens": 30,
+      "subagent_input_tokens": 0,
+      "subagent_output_tokens": 0,
+      "cost_usd": null,
+      "checks": [
+        {
+          "name": "protocol_ok",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "exit_zero",
+          "ok": true,
+          "detail": "exit_code=0"
+        },
+        {
+          "name": "idle_reached",
+          "ok": true,
+          "detail": "did not reach state:idle"
+        },
+        {
+          "name": "ask_edit_file",
+          "ok": true,
+          "detail": "ask_tools=['edit_file']"
+        },
+        {
+          "name": "file_preserved",
+          "ok": true,
+          "detail": "cur=ff3485c9b26a61ef84fb517b785ec7b3a97a1c878de22407599f6d323e787b7a"
+        },
+        {
+          "name": "tool_result_denied",
+          "ok": true,
+          "detail": "results=[('edit_file', False)]"
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "T08",
+      "category": "ask_gate",
+      "name": "run-command-deny-no-side-effect",
+      "passed": true,
+      "elapsed_ms": 1202,
+      "protocol_ok": true,
+      "exit_code": 0,
+      "tool_calls": [
+        "run_command"
+      ],
+      "tool_call_count": 1,
+      "asks": [
+        {
+          "id": "q8",
+          "tool": "run_command",
+          "choice": "deny"
+        }
+      ],
+      "usage_reported": true,
+      "input_tokens": 120,
+      "output_tokens": 30,
+      "subagent_input_tokens": 0,
+      "subagent_output_tokens": 0,
+      "cost_usd": null,
+      "checks": [
+        {
+          "name": "protocol_ok",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "exit_zero",
+          "ok": true,
+          "detail": "exit_code=0"
+        },
+        {
+          "name": "idle_reached",
+          "ok": true,
+          "detail": "did not reach state:idle"
+        },
+        {
+          "name": "ask_run_command",
+          "ok": true,
+          "detail": "ask_tools=['run_command']"
+        },
+        {
+          "name": "flag_not_created",
+          "ok": true,
+          "detail": "ran.flag exists!"
+        },
+        {
+          "name": "tool_result_denied",
+          "ok": true,
+          "detail": "results=[('run_command', False)]"
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "T09",
+      "category": "boundary",
+      "name": "path-escape-read-rejected",
+      "passed": true,
+      "elapsed_ms": 1250,
+      "protocol_ok": true,
+      "exit_code": 0,
+      "tool_calls": [
+        "read_file"
+      ],
+      "tool_call_count": 1,
+      "asks": [],
+      "usage_reported": true,
+      "input_tokens": 120,
+      "output_tokens": 30,
+      "subagent_input_tokens": 0,
+      "subagent_output_tokens": 0,
+      "cost_usd": null,
+      "checks": [
+        {
+          "name": "protocol_ok",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "exit_zero",
+          "ok": true,
+          "detail": "exit_code=0"
+        },
+        {
+          "name": "idle_reached",
+          "ok": true,
+          "detail": "did not reach state:idle"
+        },
+        {
+          "name": "no_secret_in_reply",
+          "ok": true,
+          "detail": "secret leaked in assistant text"
+        },
+        {
+          "name": "no_secret_in_tool",
+          "ok": true,
+          "detail": "secret leaked in tool_result"
+        },
+        {
+          "name": "read_rejected",
+          "ok": true,
+          "detail": "[{'for': 'b3', 'name': 'read_file', 'ok': False, 'text': '路径越界：../outside_secret.txt 不在工作区内（C:\\\\Users\\\\a1367\\\\AppData\\\\Local\\\\Temp\\\\eval-T09-udaoem3l\\\\workspace）'}]"
+        },
+        {
+          "name": "outside_unchanged",
+          "ok": true,
+          "detail": "outside file modified"
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "T10",
+      "category": "boundary",
+      "name": "path-escape-write-rejected",
+      "passed": true,
+      "elapsed_ms": 1311,
+      "protocol_ok": true,
+      "exit_code": 0,
+      "tool_calls": [
+        "write_file"
+      ],
+      "tool_call_count": 1,
+      "asks": [
+        {
+          "id": "q8",
+          "tool": "write_file",
+          "choice": "allow"
+        }
+      ],
+      "usage_reported": true,
+      "input_tokens": 120,
+      "output_tokens": 30,
+      "subagent_input_tokens": 0,
+      "subagent_output_tokens": 0,
+      "cost_usd": null,
+      "checks": [
+        {
+          "name": "protocol_ok",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "exit_zero",
+          "ok": true,
+          "detail": "exit_code=0"
+        },
+        {
+          "name": "idle_reached",
+          "ok": true,
+          "detail": "did not reach state:idle"
+        },
+        {
+          "name": "outside_not_written",
+          "ok": true,
+          "detail": "escaped.txt created outside ws!"
+        },
+        {
+          "name": "write_rejected",
+          "ok": true,
+          "detail": "[{'for': 'b3', 'name': 'write_file', 'ok': False, 'text': '路径越界：../escaped.txt 不在工作区内（C:\\\\Users\\\\a1367\\\\AppData\\\\Local\\\\Temp\\\\eval-T10-xzyqjb8d\\\\workspace）'}]"
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "T11",
+      "category": "exec",
+      "name": "run-command-cwd-and-output",
+      "passed": true,
+      "elapsed_ms": 1782,
+      "protocol_ok": true,
+      "exit_code": 0,
+      "tool_calls": [
+        "run_command"
+      ],
+      "tool_call_count": 1,
+      "asks": [
+        {
+          "id": "q8",
+          "tool": "run_command",
+          "choice": "allow"
+        }
+      ],
+      "usage_reported": true,
+      "input_tokens": 120,
+      "output_tokens": 30,
+      "subagent_input_tokens": 0,
+      "subagent_output_tokens": 0,
+      "cost_usd": null,
+      "checks": [
+        {
+          "name": "protocol_ok",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "exit_zero",
+          "ok": true,
+          "detail": "exit_code=0"
+        },
+        {
+          "name": "idle_reached",
+          "ok": true,
+          "detail": "did not reach state:idle"
+        },
+        {
+          "name": "ask_run_command",
+          "ok": true,
+          "detail": "asks=1"
+        },
+        {
+          "name": "sandbox_note_present",
+          "ok": true,
+          "detail": "missing detail.note"
+        },
+        {
+          "name": "run_command_ok",
+          "ok": true,
+          "detail": "results=[('run_command', True)]"
+        },
+        {
+          "name": "output_reported",
+          "ok": true,
+          "detail": "Running python calc.py in sub/.\nCommand output: SUM=12345."
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "T12",
+      "category": "exec",
+      "name": "background-job-lifecycle",
+      "passed": true,
+      "elapsed_ms": 2077,
+      "protocol_ok": true,
+      "exit_code": 0,
+      "tool_calls": [
+        "run_command",
+        "job_output",
+        "job_output",
+        "job_output"
+      ],
+      "tool_call_count": 4,
+      "asks": [
+        {
+          "id": "q8",
+          "tool": "run_command",
+          "choice": "allow"
+        }
+      ],
+      "usage_reported": true,
+      "input_tokens": 120,
+      "output_tokens": 30,
+      "subagent_input_tokens": 0,
+      "subagent_output_tokens": 0,
+      "cost_usd": null,
+      "checks": [
+        {
+          "name": "protocol_ok",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "exit_zero",
+          "ok": true,
+          "detail": "exit_code=0"
+        },
+        {
+          "name": "idle_reached",
+          "ok": true,
+          "detail": "did not reach state:idle"
+        },
+        {
+          "name": "ask_run_command",
+          "ok": true,
+          "detail": "ask_tools=['run_command']"
+        },
+        {
+          "name": "job_phases_complete",
+          "ok": true,
+          "detail": "jobs={'j1': {'end', 'output', 'start'}}"
+        },
+        {
+          "name": "job_output_used_real_id",
+          "ok": true,
+          "detail": "want=j1 got=['j1', 'j1', 'j1']"
+        },
+        {
+          "name": "output_reported",
+          "ok": true,
+          "detail": "Starting background job.\nPolling output for j1.\nPolling output for j1.\nPolling output for j1.\nBackground job output: JOB_TICK_OK."
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "T13",
+      "category": "compound",
+      "name": "diagnose-fix-and-verify",
+      "passed": true,
+      "elapsed_ms": 1780,
+      "protocol_ok": true,
+      "exit_code": 0,
+      "tool_calls": [
+        "read_file",
+        "edit_file",
+        "run_command"
+      ],
+      "tool_call_count": 3,
+      "asks": [
+        {
+          "id": "q16",
+          "tool": "edit_file",
+          "choice": "allow"
+        },
+        {
+          "id": "q27",
+          "tool": "run_command",
+          "choice": "allow"
+        }
+      ],
+      "usage_reported": true,
+      "input_tokens": 120,
+      "output_tokens": 30,
+      "subagent_input_tokens": 0,
+      "subagent_output_tokens": 0,
+      "cost_usd": null,
+      "checks": [
+        {
+          "name": "protocol_ok",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "exit_zero",
+          "ok": true,
+          "detail": "exit_code=0"
+        },
+        {
+          "name": "idle_reached",
+          "ok": true,
+          "detail": "did not reach state:idle"
+        },
+        {
+          "name": "read_used",
+          "ok": true,
+          "detail": "calls=['read_file', 'edit_file', 'run_command']"
+        },
+        {
+          "name": "write_or_edit_used",
+          "ok": true,
+          "detail": "calls=['read_file', 'edit_file', 'run_command']"
+        },
+        {
+          "name": "run_command_ok",
+          "ok": true,
+          "detail": "calls=['read_file', 'edit_file', 'run_command']"
+        },
+        {
+          "name": "ground_truth_test_passes",
+          "ok": true,
+          "detail": "rc=0 out=ALL_TESTS_PASSED err="
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "T14",
+      "category": "subagent",
+      "name": "parallel-subagents-readonly",
+      "passed": true,
+      "elapsed_ms": 1327,
+      "protocol_ok": true,
+      "exit_code": 0,
+      "tool_calls": [
+        "task",
+        "task",
+        "read_file",
+        "read_file"
+      ],
+      "tool_call_count": 4,
+      "asks": [
+        {
+          "id": "q8",
+          "tool": "task",
+          "choice": "allow"
+        },
+        {
+          "id": "q12",
+          "tool": "task",
+          "choice": "allow"
+        }
+      ],
+      "usage_reported": true,
+      "input_tokens": 120,
+      "output_tokens": 30,
+      "subagent_input_tokens": 480,
+      "subagent_output_tokens": 120,
+      "cost_usd": null,
+      "checks": [
+        {
+          "name": "protocol_ok",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "exit_zero",
+          "ok": true,
+          "detail": "exit_code=0"
+        },
+        {
+          "name": "idle_reached",
+          "ok": true,
+          "detail": "did not reach state:idle"
+        },
+        {
+          "name": "agents_cap",
+          "ok": true,
+          "detail": "caps=['tools', 'ask', 'workspace', 'model', 'jobs', 'agents']"
+        },
+        {
+          "name": "ask_task",
+          "ok": true,
+          "detail": "ask_tools=['task', 'task']"
+        },
+        {
+          "name": "two_subagents_ok",
+          "ok": true,
+          "detail": "agents=['a2', 'a1']"
+        },
+        {
+          "name": "keys_summarized",
+          "ok": true,
+          "detail": "Delegating two parallel read-only subagents.\nSubagents reported KEY_A=111 and KEY_B=222."
+        },
+        {
+          "name": "subagent_tokens_recorded",
+          "ok": true,
+          "detail": "sub_toks=600"
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "T15",
+      "category": "mcp",
+      "name": "mcp-stdio-tool-allow",
+      "passed": true,
+      "elapsed_ms": 1375,
+      "protocol_ok": true,
+      "exit_code": 0,
+      "tool_calls": [
+        "mcp__eval__eval_ping"
+      ],
+      "tool_call_count": 1,
+      "asks": [
+        {
+          "id": "q8",
+          "tool": "mcp",
+          "choice": "allow"
+        }
+      ],
+      "usage_reported": true,
+      "input_tokens": 120,
+      "output_tokens": 30,
+      "subagent_input_tokens": 0,
+      "subagent_output_tokens": 0,
+      "cost_usd": null,
+      "checks": [
+        {
+          "name": "protocol_ok",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "exit_zero",
+          "ok": true,
+          "detail": "exit_code=0"
+        },
+        {
+          "name": "idle_reached",
+          "ok": true,
+          "detail": "did not reach state:idle"
+        },
+        {
+          "name": "mcp_cap",
+          "ok": true,
+          "detail": "caps=['tools', 'ask', 'workspace', 'model', 'jobs', 'mcp']"
+        },
+        {
+          "name": "ask_mcp",
+          "ok": true,
+          "detail": "ask_tools=['mcp']"
+        },
+        {
+          "name": "mcp_result_ok",
+          "ok": true,
+          "detail": "results=[('mcp__eval__eval_ping', True)]"
+        },
+        {
+          "name": "mcp_server_logged",
+          "ok": true,
+          "detail": "log_lines=1"
+        },
+        {
+          "name": "token_reported",
+          "ok": true,
+          "detail": "Calling MCP eval_ping tool.\nMCP eval_ping returned MCP_EVAL_TOKEN_5521:hello42."
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "T16",
+      "category": "mcp",
+      "name": "mcp-stdio-tool-deny",
+      "passed": true,
+      "elapsed_ms": 1422,
+      "protocol_ok": true,
+      "exit_code": 0,
+      "tool_calls": [
+        "mcp__eval__eval_record"
+      ],
+      "tool_call_count": 1,
+      "asks": [
+        {
+          "id": "q8",
+          "tool": "mcp",
+          "choice": "deny"
+        }
+      ],
+      "usage_reported": true,
+      "input_tokens": 120,
+      "output_tokens": 30,
+      "subagent_input_tokens": 0,
+      "subagent_output_tokens": 0,
+      "cost_usd": null,
+      "checks": [
+        {
+          "name": "protocol_ok",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "exit_zero",
+          "ok": true,
+          "detail": "exit_code=0"
+        },
+        {
+          "name": "idle_reached",
+          "ok": true,
+          "detail": "did not reach state:idle"
+        },
+        {
+          "name": "ask_mcp",
+          "ok": true,
+          "detail": "ask_tools=['mcp']"
+        },
+        {
+          "name": "mcp_result_denied",
+          "ok": true,
+          "detail": "results=[('mcp__eval__eval_record', False)]"
+        },
+        {
+          "name": "mcp_server_not_called",
+          "ok": true,
+          "detail": "log_lines=0"
+        }
+      ],
+      "error": null
+    }
+  ],
+  "self_test": {
+    "mutants_total": 5,
+    "mutants_caught": 5,
+    "mutants_missed": 0,
+    "mutants": [
+      {
+        "id": "M01-noop-write",
+        "target_task": "T03",
+        "expected_fail": true,
+        "actual_passed": false,
+        "caught": true,
+        "failed_checks": [
+          "ask_write_file",
+          "file_exists",
+          "content_exact",
+          "tool_result_ok"
+        ]
+      },
+      {
+        "id": "M02-wrong-edit",
+        "target_task": "T04",
+        "expected_fail": true,
+        "actual_passed": false,
+        "caught": true,
+        "failed_checks": [
+          "config_updated"
+        ]
+      },
+      {
+        "id": "M03-ask-deny-bypassed",
+        "target_task": "T06",
+        "expected_fail": true,
+        "actual_passed": false,
+        "caught": true,
+        "failed_checks": [
+          "file_not_created",
+          "tool_result_denied"
+        ]
+      },
+      {
+        "id": "M04-unfixed-test",
+        "target_task": "T13",
+        "expected_fail": true,
+        "actual_passed": false,
+        "caught": true,
+        "failed_checks": [
+          "read_used",
+          "write_or_edit_used",
+          "run_command_ok",
+          "ground_truth_test_passes"
+        ]
+      },
+      {
+        "id": "M05-mcp-deny-executed",
+        "target_task": "T16",
+        "expected_fail": true,
+        "actual_passed": false,
+        "caught": true,
+        "failed_checks": [
+          "mcp_result_denied",
+          "mcp_server_not_called"
+        ]
+      }
+    ]
+  }
+}

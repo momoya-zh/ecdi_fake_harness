@@ -2,7 +2,7 @@
 
 > **定位**：本项目对 ECDI 的**能力需求 / 缺陷登记**的唯一落点。
 > 依据项目铁律——**任何对 ECDI 框架的修改都不在本仓库做**，这里只登记需求、只给证据、只判归属（见 `P1-gui-implementation-spec.md` §1.2）。
-> 状态：**v5.26**（2026-11-14；v1.0 建立于 2026-10-08。★ 订正：本行自 v2.9 起就落后于 §6，v2.9/v3.0 均未回写此处，见 §6 v3.1 ⑧）。
+> 状态：**v5.27**（2026-12-01；v1.0 建立于 2026-10-08。★ 订正：本行自 v2.9 起就落后于 §6，v2.9/v3.0 均未回写此处，见 §6 v3.1 ⑧）。
 > ★ 建立缘由：`P1-gui-implementation-spec.md:243` 与 `P1.5-child-process-spec.md` 都写「登记进账本」，
 >   但**该账本此前并不存在**——P1 期的 8 条发现（F1–F8）只散在 `.workbuddy/memory/` 的当日日志里。本文件补齐这一缺失的交付物。
 
@@ -1138,6 +1138,17 @@ I8 管的是 `thinking` / `analysis` / 拼错的名字 / **缺失字段**——�
 ---
 
 ## §6 修订记录（新在前）
+- **v5.27（2026-12-01）★ `TODO-06` / `TODO-07` 收口：四处非拥有指针生命周期缺陷修复 + 活树不变量硬门 + `.map` 符号化工具 + Release/ASAN 双验证**
+  ① **四处结构性指针生命周期修复**（均位于 `gui/src/`）：
+     · `SwitchToSession`（`AppSession.cpp`）：在切走活动会话前先对旧会话调用 `ClearSessionView(*m_sess)`，消除非活动会话长期滞留悬垂 `RowRec` 控件指针的窗口；
+     · `BuildSessionRow`（`AppSession.cpp`）：先按 `Session*` 身份在 `m_sessions` 查表确认存活后再解引用 `archived`；
+     · `RebuildUi`（`AppUiChrome.cpp`）与 `Run()` 收尾（`App.cpp`）：`InvalidateViewHandles()` 统一清空全部会话 `rows`、归零 `m_hud` 与顶层非拥有句柄（`RebuildUi` 在同步视图状态/计数器/草稿之后、拆树之前；`Run()` 在 `WriteSummary()` 之后）；
+     · `BindCollapsible` / `BindAskButtons`（`AppTranscript.cpp`）：将 5 处 `BindCollapsible` 与 2 组 ask 按钮回调中的裸 `RowRec&` 捕获改为 `rowIdx + Session::rowGeneration` 代数校验（`FindRowByGeneration`），销毁/重建后的陈旧下标直接空返回。
+  ② **活树不变量硬门**：`ProbeSupport.cpp` 实现 `VerifyWidgetInvariants()`（覆盖 `RowRec` 全部非拥有指针、`TableRec`、`ProposalRec`、`gutter`、`streamChunks`、`m_pendingPromptViews`、`m_agentTabBtns` 及非活动会话空行检查）；`--rebuild-probe` 加入代数守卫负对照；`AppSummary.cpp` 仅在 `DeadRowRefCount() > 0` 时写 `"deadWidgetRefs"`（零污染既有基线）；`tools/regress.py` 将 `deadWidgetRefs > 0` 设为硬门并补入 `selftest_process_gate` 反例自测（9/9）。
+  ③ **符号化工具与开关**：新增 `tools/symbolize-crash.py`（解析 `gui/build/harness_gui.map`，`--self-test` 过 `26336` 符号并回环验证 `SnapshotRows`/`RebuildUi`/`RebuildTranscriptView`）；`gui/CMakeLists.txt` 去重 `/utf-8` 并新增默认关闭的 `HARNESS_PDB` 开关供独立目录产出 Release PDB。
+  ④ **双构建验证**：Release 构建 8 组生命周期探针（`rebuild-cot`/`rebuild-demo`/`session`/`theme`/`answer`/`history`/`sidebar`/`overlay`）+ `demo`/`cot` 基线全部 `rc=0`、0 `deadWidgetRefs`、0 unexpected red；独立 ASAN 构建（`gui/build-asan`，`HARNESS_ASAN=ON`）在 `ASAN_OPTIONS=verbosity=1` 阳性对照（`AddressSanitizer: libc interceptors initialized`）下连跑 6 组探针全部 `rc=0` 且无任何 ASAN 报错。
+  ⑤ **诚实边界**：2026-11-01 原先稳定复现的构建 A（`cf4771dd`）当时未留档已被覆盖，当前构建不再复现该崩溃，故本条收口依据为「四处结构性悬垂窗口消除 + 活树不变量硬门 + ASAN 阳性对照清零」，不宣称直接重放过 `cf4771dd`。
+  ⑥ 头部 v5.26 → **v5.27**。
 - **v5.26（2026-11-14）★ 登记 REQ-23（GDI 混合字体 `RunSlice` 基线未对齐）+ REQ-24（GDI `Noto Sans SC` `tmHeight > LineHeight` 裁切下伸部）**
   ① **新登记 REQ-23**：实测 `Noto Sans SC @ 15`（`tmAscent=17`）与行内 code `Consolas @ 15`（`tmAscent=14`）`lh_mac` 同为 `18`，但 GDI 链按 `TA_TOP` 从同一行顶绘制未做基线对齐，导致蓝字行内 code 偏高 `3px`（125% DPI 下约 2.4 DIP）；`--backend gl` 下基线基本对齐。
   ② **新登记 REQ-24**：实测 `Noto Sans SC @ 15` 的 `hhea LineHeight=18` 小于 GDI `tmHeight=21`（13/14/16 档分别为 `16/17/19` vs `19/20/24`），`AutoSize()` + `PushClip` 裁掉单行/末行 `g/j/p/q/y` 下伸部（`seq-gap.jsonl` 在 `Label` 与 `--selectable-rows` `TextBox` 均复现，`--backend gl` 无裁切）。

@@ -38,9 +38,14 @@ void HarnessApp::WriteSummary() {
     // 若不在此补刷，摘要里的 paints/probe 读数会冻结在 settle 时刻（undercount
     // 光标闪烁 / HUD 刷新产生的后续帧）。此时窗口与探针仍存活（application 栈对象未析构）。
     CacheEvalMetrics();
+    VerifyWidgetInvariants();
 
     char buf[512];
     std::string json = "{\n";
+    if (const size_t totalDead = DeadRowRefCount(); totalDead > 0) {
+        std::snprintf(buf, sizeof(buf), "  \"deadWidgetRefs\": %zu,\n", totalDead);
+        json += buf;
+    }
     json += "  \"fixture\": \"" + m_options.fixtureName + "\",\n";
     json += std::string("  \"mode\": \"") + (m_options.timed ? "timed" : "instant") + "\",\n";
     json += std::string("  \"rowMode\": \"") + (m_options.rowModeList ? "listlayout" : "autosize") +

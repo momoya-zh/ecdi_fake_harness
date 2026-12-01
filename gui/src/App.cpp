@@ -508,6 +508,7 @@ void QueryWorkAreaPx(int& outW, int& outH) {
 }  // namespace
 
 int HarnessApp::Run() {
+    ResetDeadRowRefCount();
     // ★ 0d：会话创建失败时 m_sess 为**空指针**（构造失败不再 push 坏会话），
     //   故先判空再解引用。
     if (!m_sess || !m_sess->source) {
@@ -747,6 +748,9 @@ int HarnessApp::Run() {
         std::string saveErr;
         m_appConfig.Save(saveErr);
     }
+    HideTooltip();
+    InvalidateViewHandles();
+    m_window = nullptr;
     m_application = nullptr;
     return code;
 }

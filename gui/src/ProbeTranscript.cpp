@@ -283,16 +283,27 @@ void HarnessApp::RunRebuildProbe() {
                 m_scroll->SetContentOffset(0, m_scroll->GetMaxOffsetY() / 3);
             }
             m_probeState.rebuildScrollBefore = m_scroll ? m_scroll->GetScrollOffsetY() : 0;
+            m_probeState.rebuildOldGen = m_sess->rowGeneration;
             m_probeState.rebuildProbeBefore = SnapshotRows();
             m_probeState.rebuildProbeStep = 1;
             m_probeState.rebuildProbeNextAt = now + settle;
             return;
         }
         case 1: {
-            // ② forward：照 `timeline` 重建 ⇒ 判据 A == B（必须全等）
+            // ② forward：照 `timeline` 重建 ⇒ 判据 A == B（必须全等）+ 活树不变量 + 代数守卫负对照
             RebuildTranscriptView();
-            m_probeState.rebuildProbeLog.push_back(
-                CompareRows("forward", m_probeState.rebuildProbeBefore, SnapshotRows(), false));
+            RebuildProbeRec rec = CompareRows("forward", m_probeState.rebuildProbeBefore, SnapshotRows(), false);
+            const size_t invBad = VerifyWidgetInvariants();
+            const bool genChanged = (m_sess->rowGeneration != m_probeState.rebuildOldGen);
+            const bool staleRejected = (FindRowByGeneration(0, m_probeState.rebuildOldGen) == nullptr);
+            if (invBad > 0 || !genChanged || !staleRejected) {
+                ++rec.mismatches;
+                if (!rec.firstDivergence.empty()) rec.firstDivergence += "; ";
+                if (invBad > 0) rec.firstDivergence += "invBad=" + std::to_string(invBad);
+                if (!genChanged) rec.firstDivergence += " genUnchanged";
+                if (!staleRejected) rec.firstDivergence += " staleGenAccepted";
+            }
+            m_probeState.rebuildProbeLog.push_back(std::move(rec));
             m_probeState.rebuildProbeStep = 2;
             m_probeState.rebuildProbeNextAt = now + settle;
             return;

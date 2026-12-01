@@ -66,7 +66,6 @@ if(MSVC)
     #     而不是给发布构建灌调试信息。
     #   ★ 另一个实测坑：`/MAPINFO:LINES` 在本机 link 19.51 上 `LNK1117`（选项语法错），
     #     加了就链不过 ⇒ 行号只能走 PDB，而 PDB 又会掩盖缺陷 ⇒ 这条线暂时放弃。
-    target_compile_options(harness_gui PRIVATE /utf-8)
     target_link_options(harness_gui PRIVATE /MAP)
 endif()
 
@@ -93,6 +92,12 @@ if(MSVC AND HARNESS_ASAN)
     target_compile_definitions(harness_gui PRIVATE _DISABLE_STL_ANNOTATION)
     # /DEBUG 只为让 ASAN 报告能落到 函数名+行号（它会警告 LNK4302 让你加）。
     target_link_options(harness_gui PRIVATE /fsanitize=address /DEBUG)
+endif()
+
+option(HARNESS_PDB "独立构建目录产出 Release PDB（源行符号化用；勿用于默认回归门）" OFF)
+if(MSVC AND HARNESS_PDB AND NOT HARNESS_ASAN)
+    target_compile_options(harness_gui PRIVATE /Zi)
+    target_link_options(harness_gui PRIVATE /DEBUG)
 endif()
 
 # ★★ 多配置生成器下的 Debug 守卫（见文件顶部注释）。

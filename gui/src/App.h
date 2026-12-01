@@ -851,6 +851,7 @@ private:
         std::deque<RowRec> rows;
         std::map<std::string, size_t> blockRows;  // block id → rows 下标（delta 流式追加用）
         std::vector<size_t> dirtyTextRows;        // Live/delta pending text sync row indices
+        uint64_t rowGeneration = 0;               // 每次清空/重建 rows 递增，防回调持有陈旧下标
 
         // ★★ 协议 v6（2026-11-05）：后台作业。三张表各司其职：
         //   jobsByCall：run_command 的 tool_call 块 id → 作业视图（卡片挂在这张工具卡上）；
@@ -1171,7 +1172,11 @@ private:
     //   ★★ 2026-10-27：形参从 `(const Block&, RowRec&)` 收成 `(RowRec&)`——
     //     `Block` 那一版只被 `(void)` 掉，而权限门行没有 Block（来自
     //     `TimelineEntry::Kind::Ask`），带着它就没法让 ask 行走同一条绑定路径。
-    void BindCollapsible(RowRec& stored);
+    void ClearSessionView(Session& s);
+    void InvalidateViewHandles();
+    RowRec* FindRowByGeneration(size_t rowIdx, uint64_t rowGen);
+    void BindCollapsible(size_t rowIdx);
+    void BindAskButtons(size_t rowIdx);
     // 展开/收起一行的**唯一入口**（点击与探针共用）。
     //   ★ 为什么抽出来：0c 的重建探针要造"已展开"的前置状态，而它不能合成点击
     //     （要造状态的行可能在视口外、HitTest 命不中）；若探针自己再写一遍
@@ -1931,6 +1936,9 @@ private:
     void RunRebuildProbe();
     // 把当前 `rows` 压成可比较的行快照（探针 A/B 两侧共用**同一个**量具）
     std::vector<std::string> SnapshotRows() const;
+    size_t VerifyWidgetInvariants() const;
+    static size_t DeadRowRefCount();
+    static void ResetDeadRowRefCount();
     // 两侧快照逐字段比对（`before` 为准；长度差也计入 mismatches）
     RebuildProbeRec CompareRows(const char* phase,
                                 const std::vector<std::string>& before,

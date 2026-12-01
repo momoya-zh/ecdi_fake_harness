@@ -592,4 +592,5 @@ tool_result 行；全部改动在 core（`mcp_runtime.go` / `mcp.go` / `mcp_stdi
 - 服务**死亡**本身仍不改快照：`noteDead` 不动 `Services`——死者保留在卡上，死亡通告
   走 system 块（「卡片把死服务改成红行」需要存活位进协议，本期不做）。
 - respawn 上限计数、每次 respawn 的次数不进快照（通知走 system 块）。
-- OAuth 动态注册、`notifications/progress` token 往返 + GUI 进度面仍未做（另批）。
+- OAuth 动态注册：**刻意不做（2026-12-01 拍板）**——静态 `headers` + stdio 桥接器（如 `mcp-remote`）已覆盖实际需求，且浏览器授权跳转受 `REQ-19-B` 阻塞，不再列为开放待办。
+- `notifications/progress` token 往返 + GUI 进度面仍未做（另批）。

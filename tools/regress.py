@@ -48,6 +48,12 @@ SCRIPT_SMOKE = ROOT / "tools" / "script-smoke" / "drive.py"
 SCRIPT_RESULT = OUT / "script-smoke" / "result.json"
 SCRIPT_SMOKE_CHECKS = 40
 
+# 2026-12-01：agent 质量读数矩阵校准 + 负对照自检（2f-c）。数量同样钉死。
+AGENT_EVAL = ROOT / "tools" / "agent-eval" / "drive.py"
+AGENT_EVAL_RESULT = OUT / "agent-eval" / "result.json"
+AGENT_EVAL_TASKS = 16
+AGENT_EVAL_MUTANTS = 5
+
 # ============================================================
 # ★★ 2026-11-01（`TODO-06` 机制欠账）：可复核性三件套 = rc / 落盘 / 二进制指纹
 # ------------------------------------------------------------
@@ -155,6 +161,9 @@ def run_gui_summary(label, args, out, timeout=180, runner=None):
         return None, f"SUMMARY UNPARSABLE: {e}"
     if not isinstance(doc, dict):
         return None, "SUMMARY ROOT IS NOT AN OBJECT"
+    dead_refs = int(doc.get("deadWidgetRefs") or 0)
+    if dead_refs > 0:
+        return None, f"DEAD WIDGET REFS: {dead_refs}"
     return doc, ""
 
 
@@ -174,6 +183,7 @@ def selftest_process_gate():
             # name, rc, JSON payload, timeout, 是否应返回 doc, 错误串前缀
             ("normal", 0, '{"ok":true}', False, True, ""),
             ("valid-json-then-crash", 0xC0000005, '{"ok":true}', False, False, "PROCESS EXIT"),
+            ("dead-widget-refs", 0, '{"blocks":8,"deadWidgetRefs":1}', False, False, "DEAD WIDGET REFS"),
             ("nonzero-without-json", 1, None, False, False, "PROCESS EXIT"),
             ("zero-without-json", 0, None, False, False, "FAILED TO PRODUCE OUTPUT"),
             ("nonzero-before-bad-json", 1, '{bad', False, False, "PROCESS EXIT"),
@@ -632,6 +642,65 @@ def check_script_smoke():
     if r.returncode:
         detail += f"  rc={rc_str(r.returncode)}"
     print(f"  {'tools/script-smoke/drive.py':26s} RED  {detail}")
+    if r.stderr:
+        print("    " + r.stderr.strip().splitlines()[-1])
+    return 1
+
+
+def check_agent_eval():
+    """2f-c：agent 质量读数矩阵校准 + 5 条负对照自检（无 key）。
+
+    §2e 已负责重建二进制；这里消费 rc + result.json，16 任务与 5 变异体数量钉死。
+    """
+    if not CORE_REAL.exists():
+        print("  SKIP: core/bin/ecdi-core.exe 不存在（2e 的 rebuild 未产出，不重复计数）")
+        return 0
+    newest = max(p.stat().st_mtime for p in (ROOT / "core").rglob("*.go"))
+    if CORE_REAL.stat().st_mtime < newest:
+        print("  FAILED: core/bin/ecdi-core.exe 比 core/*.go 旧 —— 测旧代码比不测更糟")
+        return 1
+    AGENT_EVAL_RESULT.unlink(missing_ok=True)
+    try:
+        r = subprocess.run(
+            [sys.executable, str(AGENT_EVAL), "--mode=mock", "--self-test",
+             "--core", str(CORE_REAL), "--out", str(AGENT_EVAL_RESULT)],
+            cwd=ROOT, capture_output=True, text=True, timeout=180,
+        )
+    except subprocess.TimeoutExpired:
+        print("  tools/agent-eval/drive.py RED: timeout (180s)")
+        return 1
+    report = {}
+    if AGENT_EVAL_RESULT.exists():
+        try:
+            report = json.loads(AGENT_EVAL_RESULT.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            report = {}
+    summary = report.get("summary") or {}
+    st = report.get("self_test") or {}
+    t_total = summary.get("tasks_total")
+    t_pass = summary.get("tasks_passed")
+    t_fail = summary.get("tasks_failed")
+    m_total = st.get("mutants_total")
+    m_caught = st.get("mutants_caught")
+    m_missed = st.get("mutants_missed")
+    if (
+        r.returncode == 0
+        and t_total == AGENT_EVAL_TASKS
+        and t_pass == AGENT_EVAL_TASKS
+        and t_fail == 0
+        and m_total == AGENT_EVAL_MUTANTS
+        and m_caught == AGENT_EVAL_MUTANTS
+        and m_missed == 0
+    ):
+        print(f"  {'tools/agent-eval/drive.py':26s} {t_pass}/{AGENT_EVAL_TASKS} tasks + "
+              f"{m_caught}/{AGENT_EVAL_MUTANTS} mutants green  "
+              "(mock calibration; read/write/ask/boundary/exec/compound/subagent/mcp)")
+        return 0
+    detail = (f"tasks={t_pass}/{t_total} (fail={t_fail}) "
+              f"mutants={m_caught}/{m_total} (missed={m_missed})")
+    if r.returncode:
+        detail += f"  rc={rc_str(r.returncode)}"
+    print(f"  {'tools/agent-eval/drive.py':26s} RED  {detail}")
     if r.stderr:
         print("    " + r.stderr.strip().splitlines()[-1])
     return 1
@@ -1411,6 +1480,9 @@ def main():
 
     print("\n== 2f-b. script provider 真二进制冒烟 (无 key) ==")
     fail += check_script_smoke()
+
+    print("\n== 2f-c. agent 质量矩阵校准 + 负对照自检 (无 key) ==")
+    fail += check_agent_eval()
 
     print("\n== 2g. 不入断言门的仪器 (1) ==")
     for flag, why in INSTRUMENTS:

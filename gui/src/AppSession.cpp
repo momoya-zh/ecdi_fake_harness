@@ -578,6 +578,11 @@ void HarnessApp::SwitchToSession(size_t index) {
     if (m_sess && m_sess->journalPromoted) {
         SyncSessionMeta(*m_sess);
     }
+    // ★★ TODO-06/07：切走前清空旧会话的视图行与句柄——后续 RebuildTranscriptView 会拆掉
+    //    m_content 子树，若不清掉旧会话的 rows，非活动会话就会长期滞留悬垂控件指针。
+    if (m_sess) {
+        ClearSessionView(*m_sess);
+    }
 
     // ② 切换活动指针。m_sess 是全部 200+ 处调用点的"当前会话"锚，
     //    改这一个指针，OnReplayTick/RefreshHud/… 立即指向新会话。
@@ -773,17 +778,17 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildSessionRow(size_t index, bool act
         row->AddChild(std::move(del));
     }
 
-    // 整行点击 = 切到该会话（非归档）或恢复（归档）。同样按身份解析下标。
+    // 整行点击 = 切到该会话（非归档）或恢复（归档）。先按身份查表再解引用，避免删除后悬垂读。
     row->SetOnClick([this, session] {
-        if (session->archived) {
-            for (size_t i = 0; i < m_sessions.size(); ++i) {
-                if (m_sessions[i].get() == session) {
+        for (size_t i = 0; i < m_sessions.size(); ++i) {
+            if (m_sessions[i].get() == session) {
+                if (m_sessions[i]->archived) {
                     RestoreSessionAt(i);
-                    break;
+                } else {
+                    SwitchToSession(i);
                 }
+                break;
             }
-        } else {
-            SwitchToSessionByPtr(session);
         }
     });
     return row;
