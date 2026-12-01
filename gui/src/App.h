@@ -170,6 +170,9 @@ public:
     //     注释写"两侧严格相等"、算式却不是——这类"算式与注释不符"只能靠探针抓。
     //   现在按**行宽**居中，左右恒等（占满档 18/18，封顶档两侧相等）。
     [[nodiscard]] int TranscriptCanvasX() const;
+    // ★★ 2026-12-02（Composer 单行化 + 版心对齐）：把版心宽下发给 Composer。
+    //   `Relayout` 开头调；`PromptBar::SetMaxCardWidth` 带同值守卫 ⇒ 重复调用零成本。
+    void SyncComposerWidth();
     // ★★ P4 Phase E：tooltip 单例浮层。ShowTooltipFor 记锚点 + 起 400ms 定时器
     //   （kTooltipTimer 到点才显示——TipButton::OnMouseEnter 调）；leave/点击
     //   即 HideTooltip。

@@ -1,12 +1,17 @@
 package main
 
 import (
+	"bufio"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -526,5 +531,146 @@ func TestSubagent_MidStreamRetryDiscardsPartialBlock(t *testing.T) {
 	secondReq := string(recorded[1])
 	if !strings.Contains(secondReq, "子代理干净结论") || strings.Contains(secondReq, "子代理残缺") {
 		t.Fatalf("根代理收到的子代理结果包含残缺文本: %s", secondReq)
+	}
+}
+
+func TestLLMRetry_IsRetryableHTTP2Errors(t *testing.T) {
+	retryableCases := []error{
+		&url.Error{Op: "Post", URL: "https://api.deepseek.com/chat/completions", Err: errors.New("connection error: PROTOCOL_ERROR")},
+		&url.Error{Op: "Post", URL: "https://api.deepseek.com/chat/completions", Err: errors.New("stream error: stream ID 1; INTERNAL_ERROR")},
+		&url.Error{Op: "Post", URL: "https://api.deepseek.com/chat/completions", Err: errors.New("http2: server sent GOAWAY and closed the connection; LastStreamID=1, ErrCode=NO_ERROR")},
+		fmt.Errorf("请求失败: %w", &url.Error{Op: "Post", URL: "https://api.deepseek.com/chat/completions", Err: errors.New("connection error: PROTOCOL_ERROR")}),
+		fmt.Errorf("读取流中断: %w", errors.New("stream error: stream ID 3; PROTOCOL_ERROR")),
+	}
+	for _, err := range retryableCases {
+		if !isHTTP2TransportError(err) {
+			t.Errorf("isHTTP2TransportError(%v) = false，期望 true", err)
+		}
+		if ok, _ := isRetryableLLMError(err); !ok {
+			t.Errorf("isRetryableLLMError(%v) = false，期望 true", err)
+		}
+	}
+
+	nonH2Cases := []error{
+		context.Canceled,
+		context.DeadlineExceeded,
+		&llmHTTPError{statusCode: 401, status: "401 Unauthorized", body: "PROTOCOL_ERROR in body"},
+		&url.Error{Op: "Post", URL: "https://api.deepseek.com/chat/completions", Err: errors.New("tls: failed to verify certificate")},
+		&url.Error{Op: "Post", URL: "https://api.deepseek.com/chat/completions", Err: context.Canceled},
+	}
+	for _, err := range nonH2Cases {
+		if isHTTP2TransportError(err) {
+			t.Errorf("isHTTP2TransportError(%v) = true，期望 false", err)
+		}
+	}
+}
+
+func TestLLM_HTTP2ProtocolErrorAutoDowngradeToHTTP1(t *testing.T) {
+	// 借 httptest.NewTLSServer 生成本地自签证书后立即关闭，用同一张证书起自定义 TLS 监听器，
+	// 精确复现「服务端/杀软代理在 HTTP/2 SETTINGS 帧之前先发 WINDOW_UPDATE → PROTOCOL_ERROR」场景。
+	certSrv := httptest.NewTLSServer(http.NotFoundHandler())
+	serverCert := certSrv.TLS.Certificates[0]
+	caCert := certSrv.Certificate()
+	certSrv.Close()
+
+	pool := x509.NewCertPool()
+	pool.AddCert(caCert)
+
+	rawLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen 失败: %v", err)
+	}
+	tlsLn := tls.NewListener(rawLn, &tls.Config{
+		Certificates: []tls.Certificate{serverCert},
+		NextProtos:   []string{"h2", "http/1.1"},
+	})
+	t.Cleanup(func() { _ = tlsLn.Close() })
+
+	var h2Conns, h1Conns atomic.Int32
+	go func() {
+		for {
+			conn, err := tlsLn.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				tc := c.(*tls.Conn)
+				if err := tc.Handshake(); err != nil {
+					return
+				}
+				if tc.ConnectionState().NegotiatedProtocol == "h2" {
+					h2Conns.Add(1)
+					// 读客户端 HTTP/2 preface，然后不发 SETTINGS 直接回 WINDOW_UPDATE（精确复现卡巴斯基 HTTPS 扫描 bug）
+					preface := make([]byte, 24)
+					_, _ = io.ReadFull(tc, preface)
+					winUpdate := []byte{
+						0x00, 0x00, 0x04, // Length = 4
+						0x08,             // Type = WINDOW_UPDATE
+						0x00,             // Flags = 0
+						0x00, 0x00, 0x00, 0x01, // Stream ID = 1
+						0x00, 0x00, 0x1a, 0xe5, // Increment = 6885
+					}
+					_, _ = tc.Write(winUpdate)
+					_, _ = io.Copy(io.Discard, io.LimitReader(tc, 1024))
+					return
+				}
+
+				h1Conns.Add(1)
+				br := bufio.NewReader(tc)
+				req, err := http.ReadRequest(br)
+				if err != nil {
+					return
+				}
+				_, _ = io.Copy(io.Discard, req.Body)
+				_ = req.Body.Close()
+				body := fmt.Sprintf("data: %s\n\ndata: [DONE]\n\n", deltaChunk("降级成功", "", ""))
+				resp := fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
+				_, _ = io.WriteString(tc, resp)
+			}(conn)
+		}
+	}()
+
+	c := newLLMClient(llmConfig{
+		BaseURL: "https://" + rawLn.Addr().String(),
+		Model:   "deepseek-chat",
+		Key:     " test-key ",
+	}, t.Logf)
+	c.hc.Transport.(*http.Transport).TLSClientConfig = &tls.Config{RootCAs: pool}
+	var waitCalls atomic.Int32
+	c.retryWait = func(ctx context.Context, d time.Duration) error {
+		waitCalls.Add(1)
+		return nil
+	}
+
+	// 第 1 次请求：默认走 HTTP/2 撞 PROTOCOL_ERROR 后立即无感降级到 HTTP/1.1 成功
+	var out1 strings.Builder
+	_, _, err = c.Stream(context.Background(), []chatMessage{{Role: "user", Content: "hi"}}, nil,
+		func(content, reasoning string) { out1.WriteString(content) }, nil)
+	if err != nil {
+		t.Fatalf("第 1 次请求降级 HTTP/1.1 应成功，却报错: %v", err)
+	}
+	if out1.String() != "降级成功" {
+		t.Fatalf("第 1 次响应内容不符: got %q", out1.String())
+	}
+	if h2Conns.Load() != 1 || h1Conns.Load() != 1 {
+		t.Fatalf("第 1 次连接统计异常: h2=%d h1=%d（期望 h2=1, h1=1）", h2Conns.Load(), h1Conns.Load())
+	}
+	if waitCalls.Load() != 0 {
+		t.Fatalf("协议降级应立即重试，不应触发退避等待: waitCalls=%d", waitCalls.Load())
+	}
+
+	// 第 2 次请求：已记住降级状态，直接走 HTTP/1.1，不再碰 HTTP/2
+	var out2 strings.Builder
+	_, _, err = c.Stream(context.Background(), []chatMessage{{Role: "user", Content: "hi again"}}, nil,
+		func(content, reasoning string) { out2.WriteString(content) }, nil)
+	if err != nil {
+		t.Fatalf("第 2 次请求应直接走 HTTP/1.1 成功，却报错: %v", err)
+	}
+	if out2.String() != "降级成功" {
+		t.Fatalf("第 2 次响应内容不符: got %q", out2.String())
+	}
+	if h2Conns.Load() != 1 || h1Conns.Load() != 2 {
+		t.Fatalf("第 2 次连接统计异常: h2=%d h1=%d（期望 h2=1, h1=2）", h2Conns.Load(), h1Conns.Load())
 	}
 }

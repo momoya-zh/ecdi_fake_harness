@@ -106,6 +106,20 @@ int HarnessApp::TranscriptLayoutWidth() const {
     return std::min(avail, std::clamp(avail * 72 / 100, kTranscriptWMin, kTranscriptWMax));
 }
 
+// ★★ 2026-12-02（Composer 单行化 + 版心对齐）：把「版心」这一把尺子交给 Composer。
+//   ★ 为什么需要单独一个函数：卡片宽度原来只有一把尺子（栏宽 − 24），而正文有
+//     另一把（`TranscriptLayoutWidth()` 的分级模型）⇒ 窄窗口下两边侥幸接近，
+//     窗口一宽 Composer 就横撑出去（1400 窗：正文 728 居中、卡片 940），
+//     这就是用户那句「撑满中栏」的根因——**不是卡片太宽，是卡片没有和正文同宽**。
+//   ★ 为什么放在 `Relayout` 开头而不是 `SyncResponsiveColumns` 里：版心宽读的是
+//     `m_scroll->GetWidth()`，只有父容器 Arrange 完才准；`Relayout` 的全部调用点
+//     都满足这个前提（见 `ToggleInspector` 的「先 Arrange 再 Relayout」纪律）。
+//   ★ 同值守卫在 `PromptBar::SetMaxCardWidth` 里 ⇒ 重复调用不产生重排/重绘。
+void HarnessApp::SyncComposerWidth() {
+    if (!m_promptBar) return;
+    m_promptBar->SetMaxCardWidth(TranscriptLayoutWidth());
+}
+
 // ★★ 2026-10-27：版心左偏移的唯一计算口（声明注释见 App.h）。
 //   ★ 为什么"只放右侧"不行：检视栏收起后视口比版心宽 230，若把余量全丢给右边，
 //     正文就贴着侧栏、右侧空一大口——**观感是布局坏了，不是留白**（实测反馈）。
@@ -169,6 +183,7 @@ void HarnessApp::SyncTurnCopyButtons() {
 }
 
 void HarnessApp::Relayout() {
+    SyncComposerWidth();
     SyncTurnCopyButtons();
     // 版心宽 = min(可视带宽, 最大阅读宽)。两种行模式共用同一个数，
     // 免得「list 模式满宽、autosize 版本心宽」这种只在某个模式下露出来的不一致。
@@ -1229,6 +1244,18 @@ void HarnessApp::SyncResponsiveColumns(bool allowListRebuild) {
     }
     if (m_hud.thinkingChip) {
         UpdateThinkingChip();
+        // ★★ 2026-12-02（chip 回顶栏）：顶栏在最小窗口（880）下放不下两个 chip，
+        //   实测：固定件 816 + 2 chip 250 + 间隔 110 + 内边距 16 = 1192 ⇒ 溢出 312px。
+        //   取舍：**模型**是高频切换（无可替代），**思考**在设置面板每个模型都有
+        //   独立字段（`settingsThinkingStyle`/`Effort`）⇒ 窄窗口让思考 chip 让位，
+        //   1000px 以上恢复。这不是「藏功能」，是同一功能的两个入口留了宽的那个。
+        const bool wantThinkingChip = (rootW >= 1000);
+        if (m_hud.thinkingChip->IsVisible() != wantThinkingChip) {
+            m_hud.thinkingChip->SetVisible(wantThinkingChip);
+            // ★ 只改可见性不会重排顶栏——旧的 X 留在原地，溢出探测（`--resize-probe`
+            //   的 min-size 相）会读到主题钮停在 889 > 880 的旧坐标上。必须显式 Arrange。
+            if (ECDI::Widget* bar = m_hud.thinkingChip->GetParent()) bar->Arrange();
+        }
     }
 
     // 2) 左右栏宽度按中栏保底宽（444px）响应式让位，绝不覆写 m_sidebarWidth / m_inspectorWidth。
@@ -1326,6 +1353,9 @@ void HarnessApp::SyncResponsiveColumns(bool allowListRebuild) {
             m_historyDirty = true;
         }
     }
+    // ★★ 2026-12-02：主区 Arrange 之后 `m_scroll` 才有新宽度 ⇒ 版心宽此时才可读。
+    //   Composer / 停靠 ask 条的卡片宽都跟着它（见 `SyncComposerWidth`）。
+    SyncComposerWidth();
 }
 
 void HarnessApp::SetDevMode(bool dev) {

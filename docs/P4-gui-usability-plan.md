@@ -249,3 +249,42 @@ m_devMode = m_options.devMode || !m_options.firstRun || m_options.HasAnyProbe();
 - 拖拽调宽（sidebar/inspector 硬编码宽度本次不动）、面板折叠状态持久化扩展到 live 会话（sidecar 现语义别扩）
 - 内嵌编辑器、改动行高亮、diff 结构化渲染（v5 议题）
 - 「改主意」重发 answer（协议一次决）
+
+---
+
+## 15. Phase K —— Composer 单行化 + 版心对齐（★ 2026-12-02，用户点名的两条抱怨）
+
+**抱怨原文**：「输入框太靠下」+「撑满中栏太难看」。实测（1120×760 基线）确认是**两个独立机制**：
+
+| 现象 | 根因 | 落点 |
+|---|---|---|
+| 撑满中栏 | 转录早有版心模型（`TranscriptLayoutWidth()`：窄窗占满 / 中段 72% / 宽屏钉 1080 + 左右平分），Composer 卡片是 `GetWidth() − 24`，从不认版心。1400 宽时正文行 728（居中 x=118）而卡片 940 | ① |
+| 太靠下 / 笨重 | 卡片两行：输入行 33 + 按钮行 28 + 内边距 = 77，栏底只留 4px ⇒ 贴死在底栏上 | ② |
+
+### 15.1 落地形态
+
+```
+[会话头 76]                                  模型 chip · 思考 chip ⇢ 已回顶栏
+[转录视口 stretch]
+[        ┌──────────────────────────────┐        ]  ← 卡宽 = min(栏宽−24, 版心宽)，居中
+[        │ 输入框(1..N 行)   ＋ 停止 发送 │        ]
+[        └──────────────────────────────┘        ]
+[            Enter 发送 · Shift+Enter 换行          ]  ← 提示行出卡片，12.5px 灰字
+                     ↑ 卡片下沿离栏底 36
+```
+
+- 卡片几何**收成一处** `PromptBar::CardRect()`（`OnPaint` 与 `LayoutChildren` 共用；此前两份坐标各写一遍，加宽度上限必漂移）。
+- 高度预算恒等式（`SyncInputHeight`）：`barH = 4 + chipArea + max(inputH,28) + 36` —— 单行 85、双行 103，**与改前逐位相同**，所以 `--grow/--import` 的读数形态不变。
+- 按钮进输入行、**底对齐**（原型 `gui-v4-ux-mockup.html` 的 `align-items:flex-end`）；输入折行长高时按钮贴文字底部。
+- PromptBar 面板底色取消（透明无边）——卡片自己浮在内容底上，通栏色带是「撑满」观感的一半。
+- 模型 / 思考 chip 回**顶栏**（`BuildTopBar`），排在主题钮左边；`UpdateModelChip/UpdateThinkingChip` 的重排目标从 `m_promptBar` 改为顶栏 `Arrange()`；顶栏在最小窗（880）放不下两枚 ⇒ `SyncResponsiveColumns` 里 `rootW < 1000` 隐藏思考 chip（改思考走设置面板，路径不断）。
+
+### 15.2 连带改的**决定**（不是修 bug，别当回归看）
+
+- `RepositionModelPopup/RepositionThinkingPopup`：chip 到顶部后弹窗只能**向下**展开；模型弹窗横向改**右缘对齐**（左对齐会被右边界 clamp 到 772，与 chip 左缘 792 差 20px）。
+- `--overlay-probe` 的三条几何判据随之翻转（「弹窗底 ≤ chip 顶」→「弹窗顶 ≥ chip 底」+ 右缘对齐）。**这是决定变更，注释里写明理由**，不能悄悄改判据凑绿。
+- `--grow-probe` 的压住判据换形：旧判据「每个兄弟的 Y ≥ 输入框底边」是两行卡片的形状，按钮并排后会恒红；新判据守 ① 提示行仍在卡片下方 ② 按钮与输入框矩形不相交。
+
+### 15.3 判据
+
+`--grow / --import / --resize / --overlay / --model / --valign / --mode` 全绿（`ctx-denominator` 为 live 专用 designed-red），外加肉眼一条：1120 窗口下卡片与正文左缘对齐、宽窗口下卡片不再顶到检视栏。

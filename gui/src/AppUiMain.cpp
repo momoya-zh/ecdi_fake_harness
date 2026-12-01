@@ -1386,8 +1386,13 @@ void HarnessApp::LayoutDockedAskBar() {
                          : (m_counting ? m_counting->GetWidth() : 600);
     constexpr int padX = 12;
     constexpr int cardH = 54;
-    const int cardW = std::max(260, barW - 2 * padX);
-    m_hud.dockedAskCard->SetPosition(padX, 0);
+    // ★★ 2026-12-02：与 Composer 同一口径（版心宽），否则卡片收窄后这条仍满宽，
+    //   「composer 窄了、ask 条还宽一截」比原来更扎眼。取整口径：宽 = min(栏宽−24, 版心宽)，
+    //   并在栏内居中（不是左下角贴 12）——两张卡左缘因此对齐。
+    const int availW = std::max(0, barW - 2 * padX);
+    const int cardW = std::max(260, std::min(availW, TranscriptLayoutWidth()));
+    const int cardX = std::max(0, (barW - cardW) / 2);
+    m_hud.dockedAskCard->SetPosition(cardX, 0);
     m_hud.dockedAskCard->SetSize(cardW, cardH);
 
     constexpr int btnH = 28;
@@ -1429,6 +1434,11 @@ void HarnessApp::BuildComposer() {
     auto composer = std::make_unique<PromptBar>();
     m_promptBar = composer.get();
     composer->SetSize(600, 92);
+    // ★★ 2026-12-02（单行卡片）：模型 / 思考 chip **迁回顶栏右侧**。
+    //   它们此前（2026-11-18「Codex 风格」）住在输入卡片左下角，代价是卡片必须有
+    //   第二行——而那是「输入框又高又笨、贴死在窗口底边」的直接来源。
+    //   用户要的是单行卡片 ⇒ 二选一，chip 让位。见 BuildTopBar 里的落点与
+    //   `RepositionModelPopup()` 的「向下展开」改写。
     composer->SetOnSend([this](const std::string& text) {
         if (!SendPrompt(text)) return;
         if (m_promptBar && m_promptBar->input()) {
@@ -1459,44 +1469,6 @@ void HarnessApp::BuildComposer() {
     composer->SetOnImportTip(
         [this](uikit::TipButton* tb) { ShowTooltipFor(tb, tb->tip()); },
         [this](uikit::TipButton*) { HideTooltip(); });
-    // ★ 2026-11-18（Codex 风格）：模型 chip 住进输入卡片左下角（原在顶栏）。
-    //   句柄仍存 `m_hud.modelChip`，数据/点击/Ctrl+M/弹窗锚点全部沿用。
-    {
-        auto modelChip = std::make_unique<uikit::TipButton>(
-            "— ﹀", "模型切换（Ctrl+M）——仅 idle 发出，运行中自动排队",
-            [this](uikit::TipButton* b) { ShowTooltipFor(b, b->tip()); },
-            [this](uikit::TipButton*) { HideTooltip(); });
-        m_hud.modelChip = modelChip.get();
-        modelChip->SetTextColor(kDarkMuted);
-        modelChip->SetFont(harness::SansFont(harness::kFontSmall));
-        modelChip->SetStyle(ECDI::ButtonStyleOverride{
-            .background = ECDI::Color(0, 0, 0, 0),   // 幽灵按钮：无底无框，悬停才显形
-            .borderWidth = 0.0f,
-            .cornerRadius = 11.0f,
-            .pressedBackground = kToolHeaderPressed,
-            .hoverBackground = kToolHeaderHover});
-        modelChip->SetSize((m_window && m_window->GetRootWidget().GetWidth() < 960) ? 130 : 150, 22);
-        modelChip->SetOnClick([this] { SetModelPopupOpen(!m_modelPopupOpen); });
-        composer->AdoptModelChip(std::move(modelChip));
-    }
-    {
-        auto thinkingChip = std::make_unique<uikit::TipButton>(
-            "思考: 默认 \xEF\xB9\x80", "思考开关 / 强度设置（按模型配置发送）",
-            [this](uikit::TipButton* b) { ShowTooltipFor(b, b->tip()); },
-            [this](uikit::TipButton*) { HideTooltip(); });
-        m_hud.thinkingChip = thinkingChip.get();
-        thinkingChip->SetTextColor(kDarkMuted);
-        thinkingChip->SetFont(harness::SansFont(harness::kFontSmall));
-        thinkingChip->SetStyle(ECDI::ButtonStyleOverride{
-            .background = ECDI::Color(0, 0, 0, 0),
-            .borderWidth = 0.0f,
-            .cornerRadius = 11.0f,
-            .pressedBackground = kToolHeaderPressed,
-            .hoverBackground = kToolHeaderHover});
-        thinkingChip->SetSize(84, 22);
-        thinkingChip->SetOnClick([this] { SetThinkingPopupOpen(!m_thinkingPopupOpen); });
-        composer->AdoptThinkingChip(std::move(thinkingChip));
-    }
     m_counting->AddChild(std::move(composer));
 }
 

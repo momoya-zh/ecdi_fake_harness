@@ -61,7 +61,7 @@
 | `gui/src/PaintProbe.h` + `.cpp` | `RenderingBackend` 装饰器：逐帧命令计数/分类（rect/text/clip/…）+ 执行端墙钟（`BeginFrame..EndFrame`）——`--cull-probe` 时包 `services.renderer` |
 | `gui/src/MeasureProbe.h` + `.cpp` | `TextMeasurer` 装饰器：`MeasureText`/`LineHeight` 调用数、累计墙钟、字符数——同 flag 包 `services.measurer`（autosize 模式测量成本的量具） |
 | `gui/src/App.h` + `.cpp` | 组装：`CountingPanel` 作为 root 的唯一子节点；内部 `VerticalLayout`：转录 `ScrollView`（stretch=1）+ `PromptBar`（固定高）；定时器；汇总输出 |
-| `gui/src/PromptBar.h` + `.cpp` | 底部输入行：**单行** `TextBox` + 发送/停止 `Button`（v1 点击仅记录并 `Invalidate`，不回话）。★ ECDI 的 `TextBox` 多行/滚动**已随 Phase 8.5.2 落地**（原记账 #16 闭合）——v1 Composer 形态仍取单行（回车发送）；升级多行是 harness 自身的待办，不再是 ECDI 能力请求 |
+| `gui/src/PromptBar.h` + `.cpp` | 底部输入行：**单行** `TextBox` + 发送/停止 `Button`（v1 点击仅记录并 `Invalidate`，不回话）。★ ECDI 的 `TextBox` 多行/滚动**已随 Phase 8.5.2 落地**（原记账 #16 闭合）——v1 Composer 形态仍取单行（回车发送）；升级多行是 harness 自身的待办，不再是 ECDI 能力请求。★ 2026-12-02（`P4 §15`）：已升级为**可折行长高**（`SyncInputHeight` 跟随 `DesiredInputHeight`，上限 143），并收成「浮卡 + 单行按钮（底对齐）+ 卡外提示行」形态；模型/思考 chip 回顶栏 |
 
 **新增文件只需改一处**：CMake 用 `file(GLOB_RECURSE ... CONFIGURE_DEPENDS)` 自动入库（沿用 ECDI 条 66 的结论）。
 

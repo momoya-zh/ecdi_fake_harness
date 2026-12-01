@@ -274,6 +274,39 @@ void HarnessApp::RunGrowProbe() {
         m_probeState.growProbeLog.push_back(std::move(rec));
     };
 
+    // ★★ 2026-12-02（Composer 单行卡片）：重叠判据随布局换形。
+    //   旧形态是「两行卡片」：输入框在上，提示行与按钮在**下面**，所以旧判据
+    //   「每个兄弟的 Y ≥ 输入框底边」是一条直的几何约束。
+    //   新形态是原型的 `flex; align-items:flex-end`：按钮与输入框**并排**——
+    //   y 判据对按钮成了错的类型判断（会恒红）。新判据守住两条真不变量：
+    //     ① 提示行仍在卡片**下方**（stacked 的兄弟不许被长高的输入框压住）；
+    //     ② 按钮与输入框矩形**不相交**（并排可以，叠住不行——那是文字被盖住）。
+    auto tallerInputOverlap = [&](const char* wrapped) -> std::string {
+        const ECDI::Rect ir{static_cast<float>(input->GetX()), static_cast<float>(input->GetY()),
+                            static_cast<float>(input->GetWidth()), static_cast<float>(input->GetHeight())};
+        const int inputBottom = input->GetY() + input->GetHeight();
+        for (size_t i = 0; i < bar->GetChildCount(); ++i) {
+            ECDI::Widget* child = bar->GetChildAt(i);
+            if (child == input || !child->IsVisible()) continue;
+            const ECDI::Rect cr{static_cast<float>(child->GetX()), static_cast<float>(child->GetY()),
+                                static_cast<float>(child->GetWidth()), static_cast<float>(child->GetHeight())};
+            if (dynamic_cast<ECDI::Button*>(child)) {
+                if (ECDI::Intersects(ir, cr)) {
+                    return std::string("a button is covered by the ") + wrapped +
+                           " input (rects intersect: button x=" + std::to_string(child->GetX()) +
+                           ", input right=" + std::to_string(input->GetX() + input->GetWidth()) + ")";
+                }
+                continue;   // 并排：不再要求按钮的 y ≥ 输入框底边
+            }
+            if (child->GetY() < inputBottom) {
+                return std::string("a sibling is overlapped by the ") + wrapped +
+                       " input (sibling y=" + std::to_string(child->GetY()) +
+                       " < input bottom=" + std::to_string(inputBottom) + ")";
+            }
+        }
+        return {};
+    };
+
     ECDI::Widget* const focusBefore = m_window ? m_window->GetFocusedWidget() : nullptr;
 
     // 单行基准高：由**产品路径**给出（不是探针自己按行高算的），
@@ -316,16 +349,7 @@ void HarnessApp::RunGrowProbe() {
                   std::to_string(h3) + ")";
         }
         // 压住判据：提示行与按钮的 Y 必须 >= 输入框底边
-        const int inputBottom = input->GetY() + input->GetHeight();
-        for (size_t i = 0; i < bar->GetChildCount() && why.empty(); ++i) {
-            ECDI::Widget* child = bar->GetChildAt(i);
-            if (child == input || !child->IsVisible()) continue;
-            if (child->GetY() < inputBottom) {
-                why = "a sibling is overlapped by the taller input (sibling y=" +
-                      std::to_string(child->GetY()) + " < input bottom=" +
-                      std::to_string(inputBottom) + ")";
-            }
-        }
+        if (why.empty()) why = tallerInputOverlap("taller");
         snap("grow", why);
     }
 
@@ -507,16 +531,7 @@ void HarnessApp::RunGrowProbe() {
             why += "scroll offset X is not zero (" +
                    std::to_string(input->GetScrollOffsetX()) + ")";
         }
-        const int inputBottom = input->GetY() + input->GetHeight();
-        for (size_t i = 0; i < bar->GetChildCount() && why.empty(); ++i) {
-            ECDI::Widget* child = bar->GetChildAt(i);
-            if (child == input || !child->IsVisible()) continue;
-            if (child->GetY() < inputBottom) {
-                why = "a sibling is overlapped by the wrapped input (sibling y=" +
-                      std::to_string(child->GetY()) + " < input bottom=" +
-                      std::to_string(inputBottom) + ")";
-            }
-        }
+        if (why.empty()) why = tallerInputOverlap("wrapped");
         snap("wrap-grow", why);
     }
 

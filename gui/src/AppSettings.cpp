@@ -884,9 +884,13 @@ void HarnessApp::RepositionModelPopup() {
     int y = 0;
     if (m_hud.modelChip) {
         const ECDI::Point c = m_hud.modelChip->GetAbsolutePosition();
-        // Codex 风格：chip 在输入卡片左下角 ⇒ 弹窗左缘对齐 chip、向上展开（挂在 chip 上沿）。
-        x = static_cast<int>(c.x);
-        y = static_cast<int>(c.y) - ph - harness::internal::kModelPopupDropGap;
+        // ★★ 2026-12-02（chip 回顶栏）：chip 现在在窗口**顶部**，弹窗只能向**下**展开。
+        //   改前是「左缘对齐 chip、挂在 chip 上沿」（chip 在 Composer 左下角时唯一定向）。
+        //   旧判据（`--overlay-probe` 的「弹窗底 ≤ chip 顶」）也随之翻转为「弹窗顶 ≥ chip 底」。
+        //   横向改成**右缘对齐**：chip 就在顶栏最右侧，左对齐会被右边界夹回去
+        //   （实测 1120 窗口下左对齐 clamp 到 772，与 chip 左缘 792 差 20px）。
+        x = static_cast<int>(c.x) + m_hud.modelChip->GetWidth() - pw;
+        y = static_cast<int>(c.y) + m_hud.modelChip->GetHeight() + harness::internal::kModelPopupDropGap;
     } else if (m_scroll) {
         // chip 缺失只可能发生在建树中途；退回旧口径，保底不把弹窗丢到 (0,0)。
         const ECDI::Point s = m_scroll->GetAbsolutePosition();
@@ -1125,8 +1129,10 @@ void HarnessApp::UpdateModelChip() {
     if (wantW != m_hud.modelChip->GetWidth() || m_hud.modelChip->GetHeight() != 22) {
         m_hud.modelChip->SetSize(wantW, 22);
     }
-    if (wantW != prevW && m_promptBar) {
-        m_promptBar->RefreshLayout();
+    if (wantW != prevW) {
+        // ★★ 2026-12-02：chip 已回顶栏 ⇒ 重排的是顶栏，不是 Composer
+        //   （旧代码在这里摸 `m_promptBar->RefreshLayout()`，chip 搬走后那是空转）。
+        if (ECDI::Widget* parent = m_hud.modelChip->GetParent()) parent->Arrange();
     }
 }
 
@@ -1555,8 +1561,9 @@ void HarnessApp::UpdateThinkingChip() {
     if (wantW != m_hud.thinkingChip->GetWidth() || m_hud.thinkingChip->GetHeight() != 22) {
         m_hud.thinkingChip->SetSize(wantW, 22);
     }
-    if (wantW != prevW && m_promptBar) {
-        m_promptBar->RefreshLayout();
+    if (wantW != prevW) {
+        // ★★ 2026-12-02：同 `UpdateModelChip`——重排顶栏。
+        if (ECDI::Widget* parent = m_hud.thinkingChip->GetParent()) parent->Arrange();
     }
 }
 
@@ -1679,8 +1686,9 @@ void HarnessApp::RepositionThinkingPopup() {
     int y = 0;
     if (m_hud.thinkingChip) {
         const ECDI::Point c = m_hud.thinkingChip->GetAbsolutePosition();
+        // ★★ 2026-12-02（chip 回顶栏）：同 `RepositionModelPopup`，改向下展开。
         x = static_cast<int>(c.x);
-        y = static_cast<int>(c.y) - ph - harness::internal::kModelPopupDropGap;
+        y = static_cast<int>(c.y) + m_hud.thinkingChip->GetHeight() + harness::internal::kModelPopupDropGap;
     } else if (m_scroll) {
         const ECDI::Point s = m_scroll->GetAbsolutePosition();
         x = static_cast<int>(s.x) + 12;

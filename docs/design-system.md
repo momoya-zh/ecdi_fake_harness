@@ -33,7 +33,7 @@
 |---|---|---|---|---|
 | **Surface.Canvas** | 主转录画布底色、平铺行底色 | `kContentBg` `(22,24,29)` | `kContentBg` `#ffffff` | 无边框 |
 | **Surface.Chrome** | 顶栏、左侧栏、自绘标题栏、底栏 | `kDarkTopBg` / `kSidebarBg` `(30,33,40)`<br>`kCaptionBg` `(38,40,45)` | `kDarkTopBg` / `kSidebarBg` / `kCaptionBg` `#f8f9fb` | 区域间 `1px` `Stroke.Subtle` 分隔 |
-| **Surface.Inspector** | 右栏检视区、底部 Composer 外框底 | `kInspBg` `(30,33,40)` | `kInspBg` `#fcfcfd` | `1px` `Stroke.Subtle` |
+| **Surface.Inspector** | 右栏检视区（★ 2026-12-02：Composer 栏不再铺 `kInspBg`，卡片自己浮在内容底上） | `kInspBg` `(30,33,40)` | `kInspBg` `#fcfcfd` | `1px` `Stroke.Subtle` |
 | **Surface.Container** | 输入框内底、chip 胶囊、中性按钮、进度轨道底 | `kPanel2` `(35,38,47)` | `kPanel2` `#f1f3f7` | `1px` `Stroke.Control` |
 | **Surface.Reasoning** | 思维链折叠区（弱化次级内容，比画布仅差半档） | `kReasoningBg` `(28,31,38)`<br>Header `(33,37,45)` | `kReasoningBg` `#f9fafc`<br>Header `#f2f4f8` | 去卡片化后正文平铺；若需区块感则保持低对比 |
 | **Surface.Overlay** | 模型下拉、设置/预览模态 Sheet | `kCardBg` / `kInspBg` + 边框 | `#ffffff` / `kInspBg` + 边框 | `1px` `Stroke.Control` 提亮/压深 |
@@ -139,7 +139,7 @@
 | **Radius.Micro** | `4.0f` | — | 文件附件胶囊、内嵌徽章、小状态块 |
 | **Radius.Control** | `7.0f` | `kRadiusBtn` | 常规按钮、Tooltip 浮层、停止/导入按钮 |
 | **Radius.Surface** | `8.0f` | `kRadiusCard2` | 右栏检视小卡、侧栏会话选中行、下拉浮窗 |
-| **Radius.Input** | `9.0f` | `kRadiusInput` | Composer 输入外框卡片 |
+| Radius.Composer | `18.0f` | （`PromptBar::OnPaint` 内写死） | Composer 浮卡外框（★ 2026-12-02：不再是 `Radius.Input` 的 9.0f——单行卡片底座是一张大圆角浮块，不是输入框描边） |
 | **Radius.Overlay** | `10.0f` | `kRadiusTool` / `kRadiusPill` | 模态 Sheet、圆角 Pill、权限门回退卡 |
 | **Radius.Bubble** | `12.0f` | `kRadiusCard` | 用户消息气泡、未知 `kind` 提示卡 |
 | **Radius.Full** | `d / 2.0f` | — | 状态圆点（`Dot`）、圆形头像/计数点 |

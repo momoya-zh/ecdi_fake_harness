@@ -66,11 +66,19 @@ public:
     [[nodiscard]] bool HasAttachment() const { return m_attachment.has_value(); }
     [[nodiscard]] const std::optional<StagedAttachment>& GetAttachment() const { return m_attachment; }
 
-    // Codex 风格：模型 chip 内嵌在卡片左下角（所有权转入 Widget 树，成员仅存非拥有指针）。
-    void AdoptModelChip(std::unique_ptr<ECDI::Button> chip);
-    [[nodiscard]] ECDI::Button* modelChip() const { return m_modelChip; }
-    void AdoptThinkingChip(std::unique_ptr<ECDI::Button> chip);
-    [[nodiscard]] ECDI::Button* thinkingChip() const { return m_thinkingChip; }
+    // ★★ 2026-12-02（用户反馈「输入框撑满中栏难看」）：卡片宽度上限 = **转录版心宽**。
+    //   为什么要有这一条：转录正文有分级 max-width 模型（`TranscriptLayoutWidth()`：
+    //   窄窗占满 / 中段 72% 渐宽 / 宽屏钉 1080 并居中），而 Composer 卡片此前是
+    //   `GetWidth() - 24` ——**两把尺子**。窄窗口下侥幸接近，窗口一宽就出现
+    //   「正文居中留白、输入框横撑到栏边」的错位。订阅版心后两处同宽。
+    //   ★ 0 = 不设上限（占满栏宽减两侧留白），窄窗口下即此档，行为与改前逐位相同。
+    void SetMaxCardWidth(int w);
+    [[nodiscard]] int MaxCardWidth() const { return m_maxCardWidth; }
+
+    // 卡片几何（**栏内坐标**，不含窗口偏移）。OnPaint / LayoutChildren / 探针共用一处，
+    //   ★ 改前 OnPaint 与 LayoutChildren 各写一遍 padX=12 / cardY=+4 / cardH=H-8，
+    //     两份算式必然漂移（`REQ-14` 那轮就是靠截图才看出 6 vs 9 的差）。
+    [[nodiscard]] ECDI::Rect CardRect() const;
 
     void SetReadOnlyMode(bool readOnly);
     [[nodiscard]] bool IsReadOnlyMode() const { return m_isReadOnly; }
@@ -165,7 +173,10 @@ protected:
 
 private:
     void LayoutChildren();
-    void UpdateHintLayout(int hintX, int hintY, int buttonsLeft);
+    // 提示行布局：x/y 与**可用宽**。改前第三参是 `buttonsLeft`（提示行与按钮同行，
+    //   要从右侧让开按钮）；单行卡片之后提示行落在卡片**下方**、独占一行宽，
+    //   于是参数退回成「我有多宽」这一件事。
+    void UpdateHintLayout(int hintX, int hintY, int availW);
 
     // 禁用/启用态配色切换（灰化由应用侧自备——框架不提供 disabled 绘制）
     void ApplySendStyle(bool enabled);
@@ -178,8 +189,11 @@ private:
     ECDI::Button* m_stop = nullptr;     // 非拥有
     ECDI::Button* m_continue = nullptr; // 非拥有——只读会话继续按钮
     ECDI::Button* m_import = nullptr;   // 非拥有——紧凑矢量 "+" 导入按钮
-    ECDI::Button* m_modelChip = nullptr; // 非拥有——左下角模型 chip
-    ECDI::Button* m_thinkingChip = nullptr; // 非拥有——左下角思考 chip
+    // ★★ 模型 / 思考 chip 已迁出 Composer（2026-12-02）：单行卡片只留输入框与四个操作钮，
+    //   chip 回到**顶栏右侧**（见 `AppUiChrome.cpp` BuildTopBar 的注释：这是对
+    //   2026-11-18「chip 进 composer 左下角」那次 Codex 风格决定的部分回退，
+    //   理由是它占掉了卡片的第二行——而第二行正是「输入框撑得又高又笨」的来源）。
+    int m_maxCardWidth = 0;             // 0 = 占满栏宽减留白
     ECDI::Panel* m_chipPanel = nullptr; // 非拥有——附件胶囊卡片
     ECDI::Widget* m_chipIcon = nullptr; // 非拥有——矢量文档徽标
     ECDI::Label* m_chipLabel = nullptr; // 非拥有——文件名与大小

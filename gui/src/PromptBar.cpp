@@ -26,6 +26,38 @@
 
 namespace {
 
+// ── ★★ Composer 几何（2026-12-02：单行卡片 + 版心对齐）─────────────────────
+//   【改前的形状】`barH=85` 的卡片里是**两行**：输入框在上一行、
+//     「模型 chip + 思考 chip + 提示 + ＋/停止/发送」在下一行。于是单行态卡
+//     片高 77、整条栏高 85，而卡片底边离底栏只剩 **4px**——屏幕底部一大块深色
+//     小面板，用户看到的「输入框太靠下、又笨又重」就是这个。
+//   【现在】卡片只一行：`[输入框 ……  ＋ 停止 发送]`（原型 C 的
+//     `#uxmock .composer .box{display:flex;align-items:flex-end}` 本来就是这个形态）。
+//     提示行与 chip 让出卡片（提示 → 卡片外下方一行；chip → 顶栏右侧）。
+//   【竖向预算守恒】单行态：4 + (33+12) + 6 + 16 + 14 = **85** = 改前的 barH，
+//     多行态同样逐位相等（两边都是 `want + 52`）⇒ `--grow-probe` 的
+//     `inputH/barH` 读数不动，动的只有 `hintY`（它现在在卡片下面）。
+//   【底部留白 36 = 16 + 6 + 14】预算拆成三段而不是一个数：
+//     · `kHintH` 16 + `kHintGap` 6 ⇒ 提示行的位置由它俩定（卡片外一行灰字）；
+//     · `kBarBottomPad` 14 ⇒ 提示行到栏底；
+//     ⇒ 卡片底边离底栏 = 36px（改前 4px）。要更飘就只调 `kBarBottomPad`。
+constexpr int kBarSideInset = 12;    // 卡片到栏左右边的留白（窄栏时的唯一约束）
+constexpr int kBarTopGap = 4;        // 栏顶 → 卡片顶
+constexpr int kCardPadX = 6;         // 卡片内左右内缩
+constexpr int kCardPadY = 6;         // 卡片内上下内缩
+constexpr int kInputPadX = 10;       // 卡片内 → 输入框左缘（历史值：22 = 12+10 不变）
+constexpr int kHintGap = 6;          // 卡片底 → 提示行
+constexpr int kHintH = 16;
+constexpr int kBarBottomPad = 14;    // 提示行 → 栏底
+constexpr int kBtnW = 64;
+constexpr int kImportW = 28;
+constexpr int kBtnH = 28;
+constexpr int kBtnGap = 6;
+constexpr int kChipAreaH = 30;       // 附件胶囊行（24 高 + 6 底距；只在暂存时占）
+constexpr int kHintTextMaxW = 340;
+constexpr int kHintShortFloor = 210; // 可用宽低于它 ⇒ 用短文案
+constexpr int kHintHideFloor = 90;   // 可用宽低于它 ⇒ 整行隐藏
+
 // ── 输入框：把 ECDI 默认的「点线焦点框」换成「实线描边随焦点变色」──────
 // 为什么要换（实测取证，`.scratch/shot-b/v8-composer-zoom.png`）：
 //   ECDI `TextBox::OnPaint` 有**两套**边框（`TextBox.cpp:1229-1265`）：
@@ -187,10 +219,15 @@ ECDI::Font PromptBar::InputFont() {
 }
 
 PromptBar::PromptBar() {
+    // ★★ 2026-12-02：底栏通栏色 + 顶部分割线**取消**。
+    //   卡片现在自己就是浮在内容区上的一块（居中、宽度受版心约束、底部 36px 留白），
+    //   再叠一层通栏底色会把它读成「窗口底边上的一条栏」而不是卡片；
+    //   用户抱怨的「撑满中栏」有一半来自这个通栏底（卡片窄了，底下仍是一条满宽色带）。
+    //   ⇒ 本面板自己透明无边，屏幕上只剩 OnPaint 画的那张卡片。
     SetStyle(ECDI::PanelStyleOverride{
-        .background = harness::kInspBg,
-        .borderWidth = 1.0f,
-        .borderColor = harness::kLine});
+        .background = ECDI::Color(0, 0, 0, 0),
+        .borderWidth = 0.0f,
+        .borderColor = ECDI::Color(0, 0, 0, 0)});
 
     auto input = std::make_unique<ComposerBox>();
     m_input = input.get();
@@ -362,18 +399,6 @@ void PromptBar::ClearAttachment() {
     SyncInputHeight();
 }
 
-void PromptBar::AdoptModelChip(std::unique_ptr<ECDI::Button> chip) {
-    m_modelChip = chip.get();
-    AddChild(std::move(chip));
-    LayoutChildren();
-}
-
-void PromptBar::AdoptThinkingChip(std::unique_ptr<ECDI::Button> chip) {
-    m_thinkingChip = chip.get();
-    AddChild(std::move(chip));
-    LayoutChildren();
-}
-
 void PromptBar::SetCardFocused(bool focused) {
     if (m_cardFocused != focused) {
         m_cardFocused = focused;
@@ -381,30 +406,60 @@ void PromptBar::SetCardFocused(bool focused) {
     }
 }
 
+void PromptBar::SetMaxCardWidth(int w) {
+    const int clamped = std::max(0, w);
+    if (clamped == m_maxCardWidth) return;   // 同值守卫：避免每帧重排
+    m_maxCardWidth = clamped;
+    LayoutChildren();
+    Invalidate();
+}
+
+// 卡片几何的**唯一**算式（OnPaint / LayoutChildren / 探针共用）。
+//   ★ 改前这里有两份：OnPaint 用 `padX=12 / cardY=y+4 / cardH=H-8`，
+//     LayoutChildren 另写一套 `inputY=8 / hintY=inputY+inputH+6`——两份算式，
+//     漂一个就出现「画的框和摆的控件不是同一个」。现在只有 `CardRect()` 与
+//     LayoutChildren 里的行偏移，且后者从本函数取值。
+ECDI::Rect PromptBar::CardRect() const {
+    // 横向：栏内可用宽减留白，再夹到版心上限（0 = 不夹），**居中**。
+    //   ★ 为什么居中而不是靠左：窄窗口下 `cardW == avail`，居中退化成 x=12（与改前
+    //     的 padX 逐位相同）；宽窗口下余量左右平分，与转录正文的版心居中对齐。
+    const int avail = std::max(0, GetWidth() - 2 * kBarSideInset);
+    const int cardW = (m_maxCardWidth > 0) ? std::min(avail, m_maxCardWidth) : avail;
+    const int cardX = std::max(0, (GetWidth() - cardW) / 2);
+
+    // 纵向：胶囊区（仅暂存附件时）+ 内容行（输入框与按钮取高者）+ 上下内缩。
+    const int chipAreaH = (m_attachment.has_value() && !m_isReadOnly) ? kChipAreaH : 0;
+    const int rowH = std::max(m_input ? m_input->GetHeight() : 0, kBtnH);
+    int cardH = chipAreaH + rowH + 2 * kCardPadY;
+    // 夹到本栏高：`SetSize` 只由 `SyncInputHeight` 写高，两者是同一条预算；
+    //   这里夹一次是防「有人把 SetSize 高改小」时卡片画出栏外（探针会直接读 CardRect）。
+    const int fixedBands = kBarTopGap + kHintGap + kHintH + kBarBottomPad;
+    if (GetHeight() > fixedBands) cardH = std::min(cardH, GetHeight() - fixedBands);
+    return ECDI::Rect{static_cast<float>(cardX), static_cast<float>(kBarTopGap),
+                      static_cast<float>(cardW), static_cast<float>(cardH)};
+}
+
 void PromptBar::OnPaint(ECDI::PaintContext& ctx, int x, int y) {
-    // 1. 底栏通栏底色与顶部分割线
+    // 面板自己是透明的（构造期已设），这里只画那张一体化卡片。
     ECDI::Panel::OnPaint(ctx, x, y);
 
-    // 2. 绘制一体化大圆角卡片（将输入文本、提示文字和发送/停止按钮收纳在同一个圆角框内）
-    const int padX = 12;
-    const int cardX = x + padX;
-    const int cardY = y + 4;
-    const int cardW = GetWidth() - 2 * padX;
-    const int cardH = GetHeight() - 8;
-    if (cardW <= 0 || cardH <= 0) return;
+    const ECDI::Rect card = CardRect();
+    if (card.width <= 0.0f || card.height <= 0.0f) return;
 
     const float radius = 18.0f;
     const float bw = 1.0f;
     const ECDI::Color& borderColor = m_cardFocused ? harness::kDarkMuted : harness::kInputBorder;
     const ECDI::Color& cardBg = harness::kPanel2;
 
-    // 外层边框（双矩形描边环：外层 borderColor 圆角矩形 + 内层 cardBg 背景圆角矩形）
-    ctx.DrawRoundedRect(ECDI::Rect{static_cast<float>(cardX), static_cast<float>(cardY),
-                                  static_cast<float>(cardW), static_cast<float>(cardH)},
+    // 外层边框 + 内层底色（双矩形描边环：ECDI 无描边原语，靠 1px 差画环）
+    ctx.DrawRoundedRect(ECDI::Rect{static_cast<float>(x) + card.x,
+                                  static_cast<float>(y) + card.y,
+                                  card.width, card.height},
                         radius, borderColor);
     const float innerRadius = std::max(0.0f, radius - bw);
-    ctx.DrawRoundedRect(ECDI::Rect{static_cast<float>(cardX + bw), static_cast<float>(cardY + bw),
-                                  static_cast<float>(cardW - 2 * bw), static_cast<float>(cardH - 2 * bw)},
+    ctx.DrawRoundedRect(ECDI::Rect{static_cast<float>(x) + card.x + bw,
+                                  static_cast<float>(y) + card.y + bw,
+                                  card.width - 2 * bw, card.height - 2 * bw},
                         innerRadius, cardBg);
 }
 
@@ -601,15 +656,18 @@ int PromptBar::DesiredInputHeight() {
 bool PromptBar::SyncInputHeight() {
     if (!m_input) return false;
     const int want = DesiredInputHeight();
-    const int chipAreaH = (m_attachment.has_value() && !m_isReadOnly) ? 30 : 0;
-    const int expectedBarH = want + 8 + chipAreaH + 28 + 8 + 8;
+    const int chipAreaH = (m_attachment.has_value() && !m_isReadOnly) ? kChipAreaH : 0;
+    // ★ 竖向预算（单点）：栏高 = 上留白 + 卡片(胶囊区 + 内容行 + 上下内缩) + 提示行 + 栏底留白。
+    //   ★ 内容行取 `max(输入框, 按钮)`：单行态按钮 28 < 输入框 33 ⇒ 恒等于输入框高，
+    //     于是 barH = want + 52（与改前逐位相等，`--grow-probe` 的 barH 读数不动）。
+    const int cardH = chipAreaH + std::max(want, kBtnH) + 2 * kCardPadY;
+    const int expectedBarH = kBarTopGap + cardH + kHintGap + kHintH + kBarBottomPad;
 
     // ★ 同值守卫：输入框高与总高度均未变时防重排自激励
     if (want == m_input->GetHeight() && expectedBarH == GetHeight()) return false;
 
     // 高度由本函数写：`LayoutChildren` 不再碰输入框的高（否则两处各写一份会漂移）。
     m_input->SetSize(m_input->GetWidth(), want);
-    // 自身高 = 输入框高 + 附件区高 + 上边距 8 + 按钮行 28 + 间隙 8 + 下边距 8
     SetSize(GetWidth(), expectedBarH);
     LayoutChildren();
 
@@ -624,18 +682,23 @@ bool PromptBar::SyncInputHeight() {
     return true;
 }
 
-void PromptBar::UpdateHintLayout(int hintX, int hintY, int buttonsLeft) {
+// ★★ 2026-12-02：提示行**出卡片**，落到卡片下方一行。
+//   改前它和按钮同行（`hintY = 8 + inputH + 6`），所以卡片必须为两行留高——
+//   那是「输入框又高又笨」的一半来源。现在第三参从 `buttonsLeft` 变成
+//   `availW`：提示行独占一行，只需知道自己有多宽，不必再给按钮让位。
+//   ★ 三档语义原样保留（实测最窄 880 窗口下中栏 444 ⇒ 卡片 420 ⇒ availW 400，
+//     恒为「全文 + 340 上限」档；两档窄档只在探针合成的极端宽度下可达）。
+void PromptBar::UpdateHintLayout(int hintX, int hintY, int availW) {
     if (!m_hint) return;
-    const int availW = buttonsLeft - 8 - hintX;
-    if (availW < 90) {
+    if (availW < kHintHideFloor) {
         if (m_hint->IsVisible()) m_hint->SetVisible(false);
         return;
     }
     if (!m_hint->IsVisible()) m_hint->SetVisible(true);
     m_hint->SetPosition(hintX, hintY);
-    m_hint->SetSize(std::min(340, availW), 16);
+    m_hint->SetSize(std::min(kHintTextMaxW, availW), kHintH);
     static constexpr const char* kDefaultHint = "Enter 发送 · Shift+Enter 换行";
-    const std::string shown = (availW < 210 && m_fullHintText == kDefaultHint)
+    const std::string shown = (availW < kHintShortFloor && m_fullHintText == kDefaultHint)
                                   ? std::string("Enter 发送")
                                   : m_fullHintText;
     if (m_hint->GetText() != shown) {
@@ -645,78 +708,72 @@ void PromptBar::UpdateHintLayout(int hintX, int hintY, int buttonsLeft) {
 
 void PromptBar::LayoutChildren() {
     if (!m_input) return;
-    constexpr int buttonW = 64;
-    constexpr int importW = 28;
-    constexpr int btnH = 28;
-    constexpr int padX = 12;
-    constexpr int cardInnerPad = 8;
-
+    // ★★ 2026-12-02：**单行卡片**——`[输入框 …… ＋ 停止 发送]`。
+    //   ★ 为什么按钮底对齐（而不是垂直居中）：输入框多行长高时，按钮跟着底边走，
+    //     与正文最后一行齐平（原型 C 的 `align-items:flex-end` 也是这个语义）。
+    //     单行态两者都贴卡片内底：33 高的输入框 vs 28 高的按钮 ⇒ 5px 差由它吸收。
+    const ECDI::Rect card = CardRect();
     const bool hasChip = (m_attachment.has_value() && !m_isReadOnly);
-    const int chipAreaH = hasChip ? 30 : 0;
-    const int inputY = 8 + chipAreaH;
-    const int inputH = m_input->GetHeight();
-    const int hintY = inputY + inputH + 6;
-    const int buttonY = inputY + inputH + 6;
+    const int chipAreaH = hasChip ? kChipAreaH : 0;
 
+    const int rowTop = static_cast<int>(card.y) + kCardPadY + chipAreaH;
+    const int rowH = std::max(m_input->GetHeight(), kBtnH);
+    const int btnY = rowTop + (rowH - kBtnH);   // 底对齐
+    const int cardLeft = static_cast<int>(card.x);
+    const int cardRight = cardLeft + static_cast<int>(card.width);
+
+    // 右侧操作区自右向左：发送 / 停止 / 导入（只读态「继续」占据发送位）
+    const int sendX = cardRight - kCardPadX - kBtnW;
+    const int stopX = sendX - kBtnGap - kBtnW;
+    const int importX = stopX - kBtnGap - kImportW;
+
+    // 附件胶囊：卡片顶部一行（仅暂存时出现；占高即 kChipAreaH）
     if (m_chipPanel) {
         if (hasChip) {
             m_chipPanel->SetVisible(true);
-            const int maxChipW = std::max(120, GetWidth() - 2 * padX - 28);
-            m_chipPanel->SetPosition(padX + 10, 8);
-            m_chipPanel->SetSize(maxChipW, 24);
+            const int chipW = std::max(120, static_cast<int>(card.width) - 2 * kCardPadX - 20);
+            m_chipPanel->SetPosition(cardLeft + kInputPadX, static_cast<int>(card.y) + kCardPadY);
+            m_chipPanel->SetSize(chipW, 24);
             if (m_chipIcon) m_chipIcon->SetPosition(6, 3);
-            if (m_chipRemoveBtn) {
-                m_chipRemoveBtn->SetPosition(maxChipW - 22, 3);
-            }
+            if (m_chipRemoveBtn) m_chipRemoveBtn->SetPosition(chipW - 22, 3);
             if (m_chipLabel) {
                 m_chipLabel->SetPosition(26, 3);
-                m_chipLabel->SetSize(std::max(10, maxChipW - 26 - 26), 18);
+                m_chipLabel->SetSize(std::max(10, chipW - 26 - 26), 18);
             }
         } else {
             m_chipPanel->SetVisible(false);
-            m_chipPanel->SetPosition(padX + 4, buttonY + 30);
+            m_chipPanel->SetPosition(cardLeft + kInputPadX, btnY + kBtnH + 30);
         }
     }
 
-    // 一体化圆角卡片内部布局：左右预留 cardInnerPad，避开外层大圆角
-    m_input->SetSize(GetWidth() - 2 * padX - 20, inputH);
-    m_input->SetPosition(padX + 10, inputY);
+    // 输入框：从卡片左内缩起，右缘让出操作区（8px 间隙）
+    const int inputX = cardLeft + kInputPadX;
+    const int inputW = std::max(40, importX - 8 - inputX);
+    m_input->SetSize(inputW, m_input->GetHeight());
+    m_input->SetPosition(inputX, rowTop);
 
-    const int rightEdge = GetWidth() - padX - cardInnerPad;
-    const int sendX = rightEdge - buttonW;
-    const int stopX = sendX - 8 - buttonW;
-    const int importX = stopX - 8 - importW;
-    const int buttonsLeft = m_isReadOnly ? sendX : importX;
+    // 提示行：卡片下方一行（**在卡片外**，不参与卡片高度）
+    {
+        const int hintX = cardLeft + kInputPadX;
+        const int hintY = static_cast<int>(card.y) + static_cast<int>(card.height) + kHintGap;
+        const int availW = std::max(0, static_cast<int>(card.width) - 2 * kInputPadX);
+        UpdateHintLayout(hintX, hintY, availW);
+    }
 
-    // 模型 chip + 思考 chip：卡片左下角（Codex 风格），提示行让到它们右侧。
-    int hintX = padX + cardInnerPad + 2;
-    if (m_modelChip) {
-        const int chipH = m_modelChip->GetHeight();
-        m_modelChip->SetPosition(padX + cardInnerPad + 2, buttonY + (btnH - chipH) / 2);
-        hintX = m_modelChip->GetX() + m_modelChip->GetWidth() + 6;
-    }
-    if (m_thinkingChip) {
-        const int chipH = m_thinkingChip->GetHeight();
-        m_thinkingChip->SetPosition(hintX, buttonY + (btnH - chipH) / 2);
-        hintX = m_thinkingChip->GetX() + m_thinkingChip->GetWidth() + 10;
-    } else if (m_modelChip) {
-        hintX += 4;
-    }
-    UpdateHintLayout(hintX, hintY + 6, buttonsLeft);
     if (m_send) {
-        m_send->SetSize(buttonW, btnH);
-        m_send->SetPosition(sendX, buttonY);
+        m_send->SetSize(kBtnW, kBtnH);
+        m_send->SetPosition(sendX, btnY);
     }
     if (m_continue) {
-        m_continue->SetSize(buttonW, btnH);
-        m_continue->SetPosition(sendX, buttonY);
+        m_continue->SetSize(kBtnW, kBtnH);
+        m_continue->SetPosition(sendX, btnY);
     }
     if (m_stop) {
-        m_stop->SetSize(buttonW, btnH);
-        m_stop->SetPosition(stopX, buttonY);
+        m_stop->SetSize(kBtnW, kBtnH);
+        m_stop->SetPosition(stopX, btnY);
     }
     if (m_import) {
-        m_import->SetSize(importW, btnH);
-        m_import->SetPosition(importX, buttonY);
+        m_import->SetSize(kImportW, kBtnH);
+        m_import->SetPosition(importX, btnY);
     }
 }

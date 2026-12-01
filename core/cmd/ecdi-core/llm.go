@@ -25,6 +25,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -83,11 +84,71 @@ type llmClient struct {
 	hc  *http.Client
 	log func(string, ...any)
 
+	mu            sync.Mutex
+	http1Fallback bool
+	hc1           *http.Client
+
 	maxRetries     int
 	retryBackoffs  []time.Duration
 	idleTimeout    time.Duration
 	requestTimeout time.Duration
 	retryWait      func(ctx context.Context, d time.Duration) error // nil = time.NewTimer
+}
+
+func (c *llmClient) httpClient() (hc *http.Client, usingHTTP1 bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.http1Fallback && c.hc1 != nil {
+		return c.hc1, true
+	}
+	return c.hc, false
+}
+
+// downgradeToHTTP1：遇到 HTTP/2 协议/帧错误（如杀软 HTTPS 扫描代理在 SETTINGS 帧前
+// 发送 WINDOW_UPDATE 导致的 PROTOCOL_ERROR）时，将当前客户端切换为纯 HTTP/1.1，
+// 后续请求直接复用 HTTP/1.1 不再重复撞坑。返回值表示本次是否首次完成降级。
+func (c *llmClient) downgradeToHTTP1() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.http1Fallback {
+		return false
+	}
+	var tr1 *http.Transport
+	if c.hc != nil {
+		if tr, ok := c.hc.Transport.(*http.Transport); ok && tr != nil {
+			tr1 = tr.Clone()
+			tr.CloseIdleConnections()
+		}
+	}
+	if tr1 == nil {
+		tr1 = &http.Transport{
+			Proxy: http.ProxyFromEnvironment,
+			DialContext: (&net.Dialer{
+				Timeout:   llmDialTimeout,
+				KeepAlive: llmTCPKeepAlive,
+			}).DialContext,
+			TLSHandshakeTimeout:   llmTLSHandshakeTimeout,
+			ResponseHeaderTimeout: llmResponseHeaderTimeout,
+			IdleConnTimeout:       llmIdleConnTimeout,
+		}
+	}
+	var p http.Protocols
+	p.SetHTTP1(true)
+	tr1.Protocols = &p
+	tr1.ForceAttemptHTTP2 = false
+	tr1.TLSNextProto = nil
+	if tr1.TLSClientConfig != nil && len(tr1.TLSClientConfig.NextProtos) > 0 {
+		tr1.TLSClientConfig.NextProtos = nil
+	}
+	hc1 := &http.Client{Transport: tr1}
+	if c.hc != nil {
+		hc1.CheckRedirect = c.hc.CheckRedirect
+		hc1.Jar = c.hc.Jar
+		hc1.Timeout = c.hc.Timeout
+	}
+	c.hc1 = hc1
+	c.http1Fallback = true
+	return true
 }
 
 func newLLMClient(cfg llmConfig, log func(string, ...any)) *llmClient {
@@ -270,6 +331,31 @@ func parseRetryAfter(val string) time.Duration {
 	return d
 }
 
+// isHTTP2TransportError：识别 Go 标准库 net/http 未导出的 HTTP/2 连接/流/协议错误
+// （http2ConnectionError / http2StreamError / http2GoAwayError 等）。
+// 这些错误既不实现 net.Error 也不是 *net.OpError，必须单独识别以支持降级与重试。
+func isHTTP2TransportError(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, bufio.ErrTooLong) {
+		return false
+	}
+	var httpErr *llmHTTPError
+	if errors.As(err, &httpErr) {
+		return false
+	}
+	msg := err.Error()
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) && urlErr.Err != nil {
+		if errors.Is(urlErr.Err, context.Canceled) || errors.Is(urlErr.Err, context.DeadlineExceeded) {
+			return false
+		}
+		msg = urlErr.Err.Error()
+	}
+	return strings.Contains(msg, "connection error:") ||
+		strings.Contains(msg, "stream error:") ||
+		strings.Contains(msg, "http2:") ||
+		strings.Contains(msg, "PROTOCOL_ERROR")
+}
+
 func isRetryableLLMError(err error) (bool, time.Duration) {
 	if err == nil {
 		return false, 0
@@ -305,7 +391,13 @@ func isRetryableLLMError(err error) (bool, time.Duration) {
 		if errors.As(urlErr.Err, &opErr) {
 			return true, 0
 		}
+		if isHTTP2TransportError(urlErr) {
+			return true, 0
+		}
 		return false, 0
+	}
+	if isHTTP2TransportError(err) {
+		return true, 0
 	}
 	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return true, 0
@@ -443,14 +535,34 @@ func (c *llmClient) Stream(ctx context.Context, msgs []chatMessage, tools []tool
 
 	urlStr := strings.TrimRight(c.cfg.BaseURL, "/") + "/chat/completions"
 	maxRetries := c.effMaxRetries()
+	h2FallbackTried := false
 
 	for attempt := 0; ; attempt++ {
-		calls, usage, hadPartial, err := c.streamOnce(ctx, urlStr, payload, onDelta)
+		calls, usage, hadPartial, usedHTTP1, err := c.streamOnce(ctx, urlStr, payload, onDelta)
 		if err == nil {
 			return calls, usage, nil
 		}
 		if ctx.Err() != nil {
 			return nil, usage, ctx.Err()
+		}
+		// HTTP/2 协议/帧错误：立即无缝降级到 HTTP/1.1 重试一次，不消耗退避等待。
+		// 若已有残缺输出，仍触发 onRetry 让调用方清理半截块。
+		if !usedHTTP1 && !h2FallbackTried && isHTTP2TransportError(err) {
+			h2FallbackTried = true
+			if c.downgradeToHTTP1() && c.log != nil {
+				c.log("HTTP/2 协议错误（%v），已自动降级为 HTTP/1.1 重试", err)
+			}
+			if hadPartial && onRetry != nil {
+				onRetry(llmRetryEvent{
+					Attempt:       attempt + 1,
+					MaxRetries:    maxRetries,
+					Delay:         0,
+					Err:           err,
+					HadPartialOut: true,
+				})
+			}
+			attempt--
+			continue
 		}
 		retryable, retryAfter := isRetryableLLMError(err)
 		if !retryable || attempt >= maxRetries {
@@ -479,7 +591,7 @@ func (c *llmClient) Stream(ctx context.Context, msgs []chatMessage, tools []tool
 }
 
 func (c *llmClient) streamOnce(ctx context.Context, urlStr string, payload []byte,
-	onDelta func(content, reasoning string)) (calls []aggregatedCall, usage *chatUsage, hadPartial bool, err error) {
+	onDelta func(content, reasoning string)) (calls []aggregatedCall, usage *chatUsage, hadPartial bool, usedHTTP1 bool, err error) {
 
 	// 请求级 deadline：流挂着不动（服务端断流不发 FIN）时兜底。
 	// 10 分钟足够覆盖长思维链；用户 cancel 随时能提前打断。
@@ -489,27 +601,28 @@ func (c *llmClient) streamOnce(ctx context.Context, urlStr string, payload []byt
 
 	req, err := http.NewRequestWithContext(attemptCtx, http.MethodPost, urlStr, bytes.NewReader(payload))
 	if err != nil {
-		return nil, nil, false, fmt.Errorf("构造请求失败: %w", err)
+		return nil, nil, false, false, fmt.Errorf("构造请求失败: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+c.cfg.Key)
+	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(c.cfg.Key))
 
-	resp, err := c.hc.Do(req)
+	hc, usedHTTP1 := c.httpClient()
+	resp, err := hc.Do(req)
 	if err != nil {
 		// cancel 与超时在这里都表现为 Do 出错；区分开，GUI 的提示才有意义。
 		if ctx.Err() != nil {
-			return nil, nil, false, ctx.Err() // 用户主动取消
+			return nil, nil, false, usedHTTP1, ctx.Err() // 用户主动取消
 		}
 		if attemptCtx.Err() == context.DeadlineExceeded {
-			return nil, nil, false, &attemptTimeoutError{timeout: reqTimeout}
+			return nil, nil, false, usedHTTP1, &attemptTimeoutError{timeout: reqTimeout}
 		}
-		return nil, nil, false, fmt.Errorf("请求失败: %w", err)
+		return nil, nil, false, usedHTTP1, fmt.Errorf("请求失败: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
 		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-		return nil, nil, false, &llmHTTPError{
+		return nil, nil, false, usedHTTP1, &llmHTTPError{
 			statusCode: resp.StatusCode,
 			status:     resp.Status,
 			body:       strings.TrimSpace(string(snippet)),
@@ -535,7 +648,7 @@ func (c *llmClient) streamOnce(ctx context.Context, urlStr string, payload []byt
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	for sc.Scan() {
 		if ctx.Err() != nil {
-			return nil, usage, hadPartial, ctx.Err()
+			return nil, usage, hadPartial, usedHTTP1, ctx.Err()
 		}
 		line := strings.TrimSpace(sc.Text())
 		if !strings.HasPrefix(line, "data:") {
@@ -593,20 +706,20 @@ func (c *llmClient) streamOnce(ctx context.Context, urlStr string, payload []byt
 	}
 	if err := sc.Err(); err != nil {
 		if ctx.Err() != nil {
-			return nil, usage, hadPartial, ctx.Err()
+			return nil, usage, hadPartial, usedHTTP1, ctx.Err()
 		}
 		if idleReader.timedOut.Load() {
-			return nil, usage, hadPartial, &streamIdleTimeoutError{timeout: c.effIdleTimeout()}
+			return nil, usage, hadPartial, usedHTTP1, &streamIdleTimeoutError{timeout: c.effIdleTimeout()}
 		}
 		if attemptCtx.Err() == context.DeadlineExceeded {
-			return nil, usage, hadPartial, &attemptTimeoutError{timeout: reqTimeout}
+			return nil, usage, hadPartial, usedHTTP1, &attemptTimeoutError{timeout: reqTimeout}
 		}
-		return nil, usage, hadPartial, fmt.Errorf("读取流中断: %w", err)
+		return nil, usage, hadPartial, usedHTTP1, fmt.Errorf("读取流中断: %w", err)
 	}
 	for _, i := range order {
 		calls = append(calls, *agg[i])
 	}
-	return calls, usage, hadPartial, nil
+	return calls, usage, hadPartial, usedHTTP1, nil
 }
 
 // streamChunk = SSE data 行的解析目标（只取需要的字段）。

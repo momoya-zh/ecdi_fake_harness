@@ -573,13 +573,18 @@ void HarnessApp::RunOverlayProbe() {
                          {popW == harness::internal::kModelPopupW &&
                               popH == harness::internal::kModelPopupH,
                           "popup size != spec (geometry never laid out?)"},
-                         // 2026-11-18：chip 迁入输入卡片左下角 ⇒ 弹窗左缘对齐 chip、向上展开。
-                         {std::abs(popL - chipL) <= 1,
-                          "popup left edge is not aligned with the model chip's left edge"},
-                         {popT + popH <= chipT,
-                          "popup bottom overlaps the model chip (it must open upward above the chip)"},
-                         {chipT - (popT + popH) <= harness::internal::kModelPopupDropGap + 1,
-                          "popup floats too far above the model chip"},
+                         // ★★ 2026-12-02（chip 回顶栏）：chip 在窗口顶部 ⇒ 弹窗向**下**展开。
+                         //   旧判据钉的是「底边 ≤ chip 顶」（向上展开）；chip 挪位后这条
+                         //   恒红——它是**决定**的记录，不是几何真理，所以按新决定改写，
+                         //   而不是删掉留白。
+                         //   ★ 横向判据同时换成**右缘**对齐：chip 在顶栏最右，左对齐会被
+                         //   右边界夹回去（实测 clamp 772 vs chip 792），右对齐才是稳定解。
+                         {std::abs((popL + popW) - (chipL + chipW)) <= 1,
+                          "popup right edge is not aligned with the model chip's right edge"},
+                         {popT >= chipB,
+                          "popup overlaps the model chip (it must open downward below the chip)"},
+                         {popT - chipB <= harness::internal::kModelPopupDropGap + 1,
+                          "popup floats too far below the model chip"},
                          // ★ 负对照：注册式浮层**必须**让这个读数为真——否则 ① 里
                          //   "托管挂载不注册"那条就成了空真（读数恒 false 时它也通过）。
                          {m_window->HasActiveOverlay(),
@@ -680,13 +685,13 @@ void HarnessApp::RunOverlayProbe() {
                 // ★ 元断言：只钉**宽度**（结构性常量 200，与列表项数无关）；
                 //   高度随「有没有自定义档 / 脚注」变，钉死它等于把内容判成布局。
                 {popW == 200, "thinking popup width != 200 (geometry never laid out?)"},
-                // 左缘对齐 chip（±1 容浮点取整）、向上展开、间隙不超规格。
+                // 左缘对齐 chip（±1 容浮点取整）、★ 2026-12-02 起**向下**展开、间隙不超规格。
                 {std::abs(popL - chipL) <= 1,
                  "popup left edge is not aligned with the thinking chip's left edge"},
-                {popT + popH <= chipT,
-                 "popup bottom overlaps the thinking chip (it must open upward above the chip)"},
-                {chipT - (popT + popH) <= harness::internal::kModelPopupDropGap + 1,
-                 "popup floats too far above the thinking chip"},
+                {popT >= chipT + chipH,
+                 "popup overlaps the thinking chip (it must open downward below the chip)"},
+                {popT - (chipT + chipH) <= harness::internal::kModelPopupDropGap + 1,
+                 "popup floats too far below the thinking chip"},
                 {m_window->HasActiveOverlay(),
                  "ShowOverlay did not register an active overlay "
                  "(so the dismiss-phase reading proves nothing)"},

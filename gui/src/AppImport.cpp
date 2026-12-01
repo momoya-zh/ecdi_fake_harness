@@ -306,55 +306,62 @@ void HarnessApp::RunImportProbe() {
         add("import-utf8-name", ok, "name='" + displayName + "' rel='" + relPath + "' fileExists=" + std::to_string(fileExists));
     }
 
-    // 7. import-narrow-layout：紧凑导入钮 + 窄宽下提示自适应且不碰撞按钮
+    // 7. import-narrow-layout：紧凑导入钮 + 提示行出卡片后的竖排/横向判据
     if (m_promptBar && m_promptBar->importButton() && m_promptBar->hintLabel()) {
         const int origW = m_promptBar->GetWidth();
         const int origH = m_promptBar->GetHeight();
         ECDI::Button* imp = m_promptBar->importButton();
         ECDI::Label* hint = m_promptBar->hintLabel();
+        ECDI::TextBox* input = m_promptBar->input();
 
         const bool compactW = (imp->GetWidth() == 28);
 
-        // ★★ 2026-11-21：这里**不再写死宽度**。提示行的可用宽 =
-        //   `W − 238 − (modelChip + thinkingChip)`（238 = importX 侧固定占用 192 +
-        //   hintX 前缀 38 + 间隙 8），而 `UpdateHintLayout` 的三档是 <90 隐藏 /
-        //   <210 短文案 / ≥210 全文 ⇒ **chip 一换文案，写死的数字就漂出带外**。
-        //   实测病灶：同一枚二进制（sha d300affe）单跑 `wide=0` 红、全套 regress 绿——
-        //   判据判的是跑批上下文而不是代码。修法 = 按 chip 实测宽推目标宽，
-        //   两档都放到带内中段，把余量从 2px 抬到 40px 以上。
-        const int chipW = (m_hud.modelChip ? m_hud.modelChip->GetWidth() : 0) +
-                          (m_hud.thinkingChip ? m_hud.thinkingChip->GetWidth() : 0);
-        constexpr int kBarFixed = 238;
-        const int midW = kBarFixed + chipW + 150;    // availW=150，带 [90,210) 的中心
-        const int wideW = kBarFixed + chipW + 400;   // availW=400 > 340 ⇒ 必然顶到上限
+        // ★★ 2026-12-02（Composer 单行化）：判据改了**形态**，因为布局改了形态。
+        //   旧判据是「提示行与按钮同一行，横向不撞」（`hint 右缘 + 4 ≤ imp 左缘`）——
+        //   那个前提是两行卡片。现在提示行在**卡片下方独占一行**，按钮在输入行右侧，
+        //   于是「横向不撞」恒真且无意义（它什么都没测）；真正要守的是：
+        //     ① 提示行**整体在卡片下方**（不许压住输入框/按钮所在的卡片）；
+        //     ② 可用宽仍按三档走（<90 隐藏 / <210 短文案 / ≥210 全文），且全文顶到 340。
+        //   ★ 不再按 chip 实测宽推目标宽：chip 已不在 Composer 里，可用宽 =
+        //     `min(栏宽 − 24, maxCardW) − 20`，与 chip 文案**无关**——上一版那条
+        //     「写死数字会漂」的教训在这里被结构性地消掉了。
+        const int midW = 186;    // 卡片宽 162 ⇒ availW 142，带 [90,210) 中心
+        const int wideW = 444;   // 实盘中栏地板宽 ⇒ availW 400 > 340 ⇒ 必然顶到上限
+        const int narrowW = 120; // 卡片宽 96 ⇒ availW 76 < 90 ⇒ 隐藏档（结构性死区，见下）
+
+        auto hintBelowCard = [&]() {
+            if (!hint->IsVisible() || !input) return false;
+            const int rowBottom = input->GetY() + input->GetHeight();
+            return hint->GetY() >= rowBottom && hint->GetY() >= imp->GetY() + imp->GetHeight();
+        };
 
         m_promptBar->SetSize(midW, origH);
         const bool midVisible = hint->IsVisible();
-        const bool midNoOverlap = (hint->GetX() + hint->GetWidth() + 4 <= imp->GetX());
+        const bool midBelowCard = hintBelowCard();
         const bool midShortText = (hint->GetText() == "Enter 发送");
 
-        m_promptBar->SetSize(220, origH);
+        m_promptBar->SetSize(narrowW, origH);
         const bool narrowHidden = !hint->IsVisible();
 
-        m_promptBar->SetSize(std::max(origW, wideW), origH);
+        m_promptBar->SetSize(wideW, origH);
         const bool wideVisible = hint->IsVisible();
         const bool wideFullText = (hint->GetText() == "Enter 发送 · Shift+Enter 换行");
-        const bool wideNoOverlap = (hint->GetX() + hint->GetWidth() + 4 <= imp->GetX());
+        const bool wideBelowCard = hintBelowCard();
         // ★ 元断言：全文档下提示行必须**真的**被拉到 340 上限——只有 availW ≥ 340 才成立。
         //   它把「布局确实按宽度算过」钉在**输出侧**，不复刻待测的算式（复刻会一起漂）。
         const bool wideAtCap = (hint->GetWidth() == 340);
 
         m_promptBar->SetSize(origW, origH);
 
-        const bool ok = compactW && midVisible && midNoOverlap && midShortText &&
-                        narrowHidden && wideVisible && wideFullText && wideNoOverlap && wideAtCap;
+        const bool ok = compactW && midVisible && midBelowCard && midShortText &&
+                        narrowHidden && wideVisible && wideFullText && wideBelowCard && wideAtCap;
         add("import-narrow-layout", ok,
-            "impW=" + std::to_string(imp->GetWidth()) + " chip=" + std::to_string(chipW) +
+            "impW=" + std::to_string(imp->GetWidth()) +
             " mid(vis=" + std::to_string(midVisible) + ",txt=" + std::to_string(midShortText) +
-            ",ovl=" + std::to_string(midNoOverlap) + ")" +
+            ",below=" + std::to_string(midBelowCard) + ")" +
             " narrowHidden=" + std::to_string(narrowHidden) +
             " wide(vis=" + std::to_string(wideVisible) + ",txt=" + std::to_string(wideFullText) +
-            ",ovl=" + std::to_string(wideNoOverlap) + ",cap=" + std::to_string(wideAtCap) +
+            ",below=" + std::to_string(wideBelowCard) + ",cap=" + std::to_string(wideAtCap) +
             ",w=" + std::to_string(wideW) + ")");
     }
 

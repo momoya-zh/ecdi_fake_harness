@@ -465,10 +465,54 @@ void HarnessApp::BuildTopBar(ECDI::Widget& root) {
     state->SetSize(116, 20);
     bar->AddChild(std::move(state));
 
-    // ★★ P4 Phase H（2026-10-25）：顶栏模型 chip（`提供商 › 模型 · N% ▾`）。
-    //   数据常驻（RefreshHud 里 UpdateModelChip）；点击开下拉浮窗（Ctrl+M 同）。
-    // ★ 2026-11-18（Codex 风格）：模型 chip 已迁入 Composer 左下角（见 `BuildComposer`），
-    //   顶栏不再创建它；`m_hud.modelChip` 由 BuildComposer 赋值。
+    // ★★ 2026-12-02（Composer 单行化）：模型 / 思考 chip **回到顶栏**，排在主题钮左边。
+    //   为什么必须离开 Composer：单行卡片的高度预算只够「输入框 + 按钮」一行，chip
+    //   原本和提示行一起占掉卡片的第二行（77px），是真·单行的唯一障碍。
+    //   ★ 这是对 2026-11-18「Codex 风格：chip 进 Composer 左下角」的**部分回退**，
+    //     不是忘了。侧栏/会话头的三个 icon 按钮在最小窗口（中栏 444）已经吃满，
+    //     再挂两个 chip 会溢出；顶栏是全窗宽，只有 880px 最小窗才需要代价。
+    //   ★ 数据/点击/Ctrl+M/工具提示全部沿用原句柄（`m_hud.modelChip` / `m_hud.thinkingChip`），
+    //     唯一的行为变更是**弹窗方向**：chip 从卡片底边到了窗口顶边，弹窗必须向下展开
+    //     （见 `RepositionModelPopup` / `RepositionThinkingPopup` 的头注）。
+    {
+        auto modelChip = std::make_unique<uikit::TipButton>(
+            "— ﹀", "模型切换（Ctrl+M）——仅 idle 发出，运行中自动排队",
+            [this](uikit::TipButton* b) { ShowTooltipFor(b, b->tip()); },
+            [this](uikit::TipButton*) { HideTooltip(); });
+        m_hud.modelChip = modelChip.get();
+        modelChip->SetTextColor(kDarkMuted);
+        modelChip->SetFont(harness::SansFont(harness::kFontSmall));
+        modelChip->SetStyle(ECDI::ButtonStyleOverride{
+            .background = ECDI::Color(0, 0, 0, 0),   // 幽灵按钮：无底无框，悬停才显形
+            .borderWidth = 0.0f,
+            .cornerRadius = 11.0f,
+            .pressedBackground = kToolHeaderPressed,
+            .hoverBackground = kToolHeaderHover});
+        modelChip->SetSize((m_window && m_window->GetRootWidget().GetWidth() < 960) ? 130 : 150, 22);
+        modelChip->SetOnClick([this] { SetModelPopupOpen(!m_modelPopupOpen); });
+        bar->AddChild(std::move(modelChip));
+    }
+    {
+        auto thinkingChip = std::make_unique<uikit::TipButton>(
+            "思考: 默认 \xEF\xB9\x80", "思考开关 / 强度设置（按模型配置发送）",
+            [this](uikit::TipButton* b) { ShowTooltipFor(b, b->tip()); },
+            [this](uikit::TipButton*) { HideTooltip(); });
+        m_hud.thinkingChip = thinkingChip.get();
+        thinkingChip->SetTextColor(kDarkMuted);
+        thinkingChip->SetFont(harness::SansFont(harness::kFontSmall));
+        thinkingChip->SetStyle(ECDI::ButtonStyleOverride{
+            .background = ECDI::Color(0, 0, 0, 0),
+            .borderWidth = 0.0f,
+            .cornerRadius = 11.0f,
+            .pressedBackground = kToolHeaderPressed,
+            .hoverBackground = kToolHeaderHover});
+        thinkingChip->SetSize(84, 22);
+        thinkingChip->SetOnClick([this] { SetThinkingPopupOpen(!m_thinkingPopupOpen); });
+        // ★ 最小窗口（880）顶栏固定宽预算 822 + 思考 chip 100 会溢出 ⇒ 窄窗让它让位。
+        //   不是死路：思考样式/强度在设置面板里逐模型可改（`settingsThinking*`）。
+        thinkingChip->SetVisible(!m_window || m_window->GetRootWidget().GetWidth() >= 1000);
+        bar->AddChild(std::move(thinkingChip));
+    }
 
     // ★★ Step 4 / 0e（2026-10-19）：运行期主题切换控件。
     //   【为什么必须放在顶栏】它是**全局**状态的中枢，不是某个面板的属性；
