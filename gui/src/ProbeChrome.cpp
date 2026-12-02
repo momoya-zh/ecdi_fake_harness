@@ -75,22 +75,19 @@ void HarnessApp::RunMenuProbe() {
     // 只在回放模式：live 下点「清空视图」/导出都安全，但 live 的转录在持续增长，
     //   两次快照之间必然不同 ⇒ `timeline` 长度判据会假失败。
     if (!m_sess->replay) { m_probeState.menuProbeDone = true; return; }
-    if (!m_hud.moreMenu || !m_hud.moreToggle || !m_hud.exportToggle || !m_content) {
+    if (!m_hud.moreToggle || !m_hud.exportToggle || !m_content) {
         m_probeState.menuProbeDone = true;
         return;
     }
 
-    // 会话头 = 菜单条的**上一个兄弟**（`counting` 的子节点顺序是 head / menu / scroll）。
-    //   ★ 用结构关系取，不用硬编码下标：下标会在有人插入控件时静默指错。
-    ECDI::Widget* const head = m_hud.moreMenu->GetParent()
-                                   ? m_hud.moreMenu->GetParent()->GetChildAt(0)
-                                   : nullptr;
+    // 会话头 = moreToggle 的父容器（菜单条已迁移至 OverlayRoot，不再占 counting 槽位）。
+    ECDI::Widget* const head = m_hud.moreToggle->GetParent();
 
     auto snap = [&](const char* phase) {
         MenuProbeRec rec;
         rec.phase = phase;
         rec.modelOpen = m_moreMenuOpen;
-        rec.widgetVisible = m_hud.moreMenu->IsVisible();
+        rec.widgetVisible = (m_hud.moreMenu != nullptr && m_hud.moreMenu->IsVisible());
         rec.headBottom = head ? head->GetAbsolutePosition().y + head->GetHeight() : 0;
         rec.scrollTop = m_scroll ? static_cast<int>(m_scroll->GetAbsolutePosition().y) : 0;
         rec.gap = rec.scrollTop - rec.headBottom;
@@ -128,48 +125,49 @@ void HarnessApp::RunMenuProbe() {
         return true;
     };
 
-    // ① baseline：**首帧**（已经过若干 tick）菜单必须是关的、且不占槽。
-    //   ★ 这条是本次实测缺陷的直检：改动前这里 gap == 34（菜单条可见）。
+    // ① baseline：**首帧**菜单必须是关的、且不占槽。
     expect("menu-closed", {{!m_moreMenuOpen, "model says the menu is open"},
-                           {!m_hud.moreMenu->IsVisible(), "menu bar is visible"},
+                           {m_hud.moreMenu == nullptr, "menu overlay still exists when closed"},
                            {head != nullptr, "conversation head not found"}});
-    // ★ gap 的判据要等 snap 之后才能读到，故单独判（失败时把它写进差异里）。
     {
         MenuProbeRec& rec = m_probeState.menuProbeLog.back();
-        const int menuH = m_hud.moreMenu->GetHeight();
         if (rec.gap != 0) {
             rec.matched = false;
             if (!rec.firstDivergence.empty()) rec.firstDivergence += "; ";
-            rec.firstDivergence += "closed menu still takes a slot (gap=" +
-                                   std::to_string(rec.gap) + ", menuH=" +
-                                   std::to_string(menuH) + ")";
+            rec.firstDivergence += "closed menu still shifts transcript (gap=" +
+                                   std::to_string(rec.gap) + ")";
         }
     }
 
-    // ② menu-open：点真钮（走 `Application::OnEvent` 派发链，不是直接调 ToggleMoreMenu）
+    // ② menu-open：点真钮 ⇒ 浮层挂在 OverlayRoot，转录区不得下移（gap 不变）
     const int closedGap = m_probeState.menuProbeLog.back().gap;
-    const int menuH = m_hud.moreMenu->GetHeight();
     const bool clickedOpen = clickCentreOf(m_hud.moreToggle);
+    const bool overlayActive = m_window && m_window->HasActiveOverlay();
+    const bool belowToggle = m_hud.moreMenu && m_hud.moreToggle &&
+        (m_hud.moreMenu->GetAbsolutePosition().y >=
+         m_hud.moreToggle->GetAbsolutePosition().y + m_hud.moreToggle->GetHeight());
     expect("menu-open", {{clickedOpen, "menu toggle click did not dispatch"},
                          {m_moreMenuOpen, "model did not flip to open"},
-                         {m_hud.moreMenu->IsVisible(), "menu bar still hidden"}});
+                         {m_hud.moreMenu != nullptr && m_hud.moreMenu->IsVisible(),
+                          "menu overlay not created/visible"},
+                         {overlayActive, "menu is not registered as an active overlay"},
+                         {belowToggle, "menu overlay is not positioned below moreToggle"}});
     {
         MenuProbeRec& rec = m_probeState.menuProbeLog.back();
-        if (rec.gap != closedGap + menuH) {
+        if (rec.gap != closedGap) {
             rec.matched = false;
             if (!rec.firstDivergence.empty()) rec.firstDivergence += "; ";
-            rec.firstDivergence += "open menu did not push the transcript down by exactly " +
-                                   std::to_string(menuH) + " (gap " +
+            rec.firstDivergence += "open overlay menu shifted transcript (gap " +
                                    std::to_string(closedGap) + " -> " +
                                    std::to_string(rec.gap) + ")";
         }
     }
 
-    // ③ menu-toggle-back：再点一次必须回到原顶边（"窄了"不算返回）
+    // ③ menu-toggle-back：再点一次必须关闭浮层并归零句柄
     const bool clickedClose = clickCentreOf(m_hud.moreToggle);
     expect("menu-toggle-back", {{clickedClose, "second toggle click did not dispatch"},
                                  {!m_moreMenuOpen, "model did not flip back to closed"},
-                                 {!m_hud.moreMenu->IsVisible(), "menu bar still visible"}});
+                                 {m_hud.moreMenu == nullptr, "menu overlay handle not cleared"}});
     {
         MenuProbeRec& rec = m_probeState.menuProbeLog.back();
         if (rec.gap != closedGap) {
@@ -181,23 +179,24 @@ void HarnessApp::RunMenuProbe() {
     }
 
     // ④ menu-clear：点菜单里的「清空视图」——先开菜单，找到那个钮，再点。
-    //   ★ 必须**重新开一次**菜单：③ 已经把它合上了，而菜单项在合上时不可点
-    //     （`Hidden` ⇒ 不参与 HitTest）——这正是"菜单关着就点不到"的正确行为。
     {
         const size_t rowsBefore = m_sess->rows.size();
         const size_t timelineBefore = m_sess->timeline.size();
         clickCentreOf(m_hud.moreToggle);          // 开
         ECDI::Button* clear = nullptr;
-        for (size_t c = 0; c < m_hud.moreMenu->GetChildCount(); ++c) {
-            if (auto* b = dynamic_cast<ECDI::Button*>(m_hud.moreMenu->GetChildAt(c))) {
-                if (b->GetText() == "清空视图") { clear = b; break; }
+        if (m_hud.moreMenu) {
+            for (size_t c = 0; c < m_hud.moreMenu->GetChildCount(); ++c) {
+                if (auto* b = dynamic_cast<ECDI::Button*>(m_hud.moreMenu->GetChildAt(c))) {
+                    if (b->GetText() == "清空视图") { clear = b; break; }
+                }
             }
         }
         const bool clicked = clear && clickCentreOf(clear);
-        expect("menu-clear", {{clear != nullptr, "no 清空视图 button in the menu bar"},
+        expect("menu-clear", {{clear != nullptr, "no 清空视图 button in the menu overlay"},
                               {clicked, "menu item click did not dispatch"},
                               // ★ 菜单项点完必须自己合上（否则"下一步还能点"是错觉）
                               {!m_moreMenuOpen, "menu did not close after an item was used"},
+                              {m_hud.moreMenu == nullptr, "menu overlay handle not cleared"},
                               {m_sess->rows.size() == rowsBefore,
                                "clear-view changed the number of transcript rows"},
                               {m_sess->timeline.size() == timelineBefore,

@@ -131,6 +131,13 @@ public:
     // 按键上报目标（非拥有）。`PromptBar` 构造时注入自己。
     void SetEnterSink(PromptBar* sink) { m_enterSink = sink; }
 
+    void SetPlaceholder(std::string text) {
+        if (m_placeholder == text) return;
+        m_placeholder = std::move(text);
+        if (GetText().empty()) Invalidate();
+    }
+    [[nodiscard]] const std::string& placeholder() const noexcept { return m_placeholder; }
+
     // ── ★★ 2026-10-21（最终形态）：内容高**不再需要本类的任何辅助函数** ──
     //
     //   历史：K4 挂账期间这里手抄过 `\n` 计数、`LineHeight(font)`、`padding×2`
@@ -147,6 +154,19 @@ public:
     //     不是内容测量，本来就该住在 `PromptBar` 里（见 `.cpp` 的 `DesiredInputHeight`）。
 
 protected:
+    void OnPaint(ECDI::PaintContext& ctx, int x, int y) override {
+        ECDI::TextBox::OnPaint(ctx, x, y);
+        if (!IsReadOnly() && GetText().empty() && !m_placeholder.empty()) {
+            const ECDI::Font font = PromptBar::InputFont();
+            const float lineH = ctx.LineHeight(font);
+            // Right-offset by 2px past padding so the 1px blinking caret never overlaps the first glyph.
+            const float px = static_cast<float>(x) + m_style.padding.value + 2.0f;
+            const float py = static_cast<float>(y) +
+                             std::max(0.0f, (static_cast<float>(GetHeight()) - lineH) / 2.0f);
+            ctx.DrawText(ECDI::Point{px, py}, m_placeholder, harness::kDarkMuted, font);
+        }
+    }
+
     void OnFocusGained() override {
         ECDI::TextBox::OnFocusGained();
         ApplyBorder(true);
@@ -210,12 +230,26 @@ private:
     }
 
     PromptBar* m_enterSink = nullptr;   // 非拥有
+    std::string m_placeholder = "输入问题或指令…";
 };
 
 }  // namespace
 
 ECDI::Font PromptBar::InputFont() {
     return harness::SansFont(harness::kFontBody, 400);
+}
+
+void PromptBar::SetPlaceholder(const std::string& text) {
+    if (auto* box = dynamic_cast<ComposerBox*>(m_input)) {
+        box->SetPlaceholder(text);
+    }
+}
+
+std::string PromptBar::placeholder() const {
+    if (const auto* box = dynamic_cast<const ComposerBox*>(m_input)) {
+        return box->placeholder();
+    }
+    return {};
 }
 
 PromptBar::PromptBar() {
@@ -299,6 +333,7 @@ PromptBar::PromptBar() {
     m_stop->SetOnClick([this] {
         if (m_onStop) m_onStop(std::string());
     });
+    m_stop->SetVisible(false);   // 空闲首帧与发送钮共享右侧主槽，仅运行态显形
     AddChild(std::move(stop));
 
     // ★ 富内容 §C：文件导入按钮（紧凑矢量 "+" + tooltip）
@@ -531,13 +566,14 @@ void PromptBar::ApplySendStyle(bool enabled) {
 void PromptBar::ApplyStopStyle(bool enabled) {
     if (!m_stop) return;
     // 停止按钮的「启用」= 可中断（running）；禁用时灰化
-    m_stop->SetTextColor(enabled ? harness::kDarkInk : harness::kBtnDisabledInk);
+    m_stop->SetTextColor(enabled ? harness::kErrorDark : harness::kBtnDisabledInk);
     m_stop->SetStyle(ECDI::ButtonStyleOverride{
         .background = harness::kInspBg,
-        .border = enabled ? harness::kLine : harness::kBtnDisabledLine,
+        .border = enabled ? harness::kErrorDark : harness::kBtnDisabledLine,
         .borderWidth = 1.0f,
         .cornerRadius = 14.0f,
-        .hoverBackground = enabled ? harness::kPanel2 : harness::kInspBg});
+        .pressedBackground = enabled ? harness::kToolHeaderPressed : harness::kInspBg,
+        .hoverBackground = enabled ? harness::kToolHeaderHover : harness::kInspBg});
 }
 
 void PromptBar::ApplyImportStyle(bool enabled) {
@@ -549,6 +585,16 @@ void PromptBar::ApplyImportStyle(bool enabled) {
         .borderWidth = 1.0f,
         .cornerRadius = 14.0f,
         .hoverBackground = enabled ? harness::kPanel2 : harness::kInspBg});
+}
+
+void PromptBar::SyncActionVisibility() {
+    const bool showContinue = m_isReadOnly;
+    const bool showStop = !m_isReadOnly && m_lastStopEnabled && !m_lastSendEnabled;
+    const bool showSend = !m_isReadOnly && !showStop;
+    if (m_continue) m_continue->SetVisible(showContinue);
+    if (m_stop) m_stop->SetVisible(showStop);
+    if (m_send) m_send->SetVisible(showSend);
+    if (m_import) m_import->SetVisible(!m_isReadOnly);
 }
 
 void PromptBar::SetStateDrivenEnabled(bool enabled) {
@@ -569,6 +615,7 @@ void PromptBar::SetButtonStates(bool sendEnabled, bool stopEnabled) {
     ApplySendStyle(sendEnabled);
     ApplyStopStyle(stopEnabled);
     ApplyImportStyle(sendEnabled);
+    SyncActionVisibility();
 }
 
 void PromptBar::SetReadOnlyMode(bool readOnly) {
@@ -577,10 +624,7 @@ void PromptBar::SetReadOnlyMode(bool readOnly) {
     }
     m_readOnlyInit = true;
     m_isReadOnly = readOnly;
-    if (m_continue) m_continue->SetVisible(readOnly);
-    if (m_send) m_send->SetVisible(!readOnly);
-    if (m_stop) m_stop->SetVisible(!readOnly);
-    if (m_import) m_import->SetVisible(!readOnly);
+    SyncActionVisibility();
     if (m_chipPanel) m_chipPanel->SetVisible(!readOnly && m_attachment.has_value());
     if (m_input) {
         m_input->SetReadOnly(readOnly);
@@ -722,10 +766,9 @@ void PromptBar::LayoutChildren() {
     const int cardLeft = static_cast<int>(card.x);
     const int cardRight = cardLeft + static_cast<int>(card.width);
 
-    // 右侧操作区自右向左：发送 / 停止 / 导入（只读态「继续」占据发送位）
-    const int sendX = cardRight - kCardPadX - kBtnW;
-    const int stopX = sendX - kBtnGap - kBtnW;
-    const int importX = stopX - kBtnGap - kImportW;
+    // 右侧操作区自右向左：发送/停止/继续共用右侧主槽 + 导入钮
+    const int actionX = cardRight - kCardPadX - kBtnW;
+    const int importX = actionX - kBtnGap - kImportW;
 
     // 附件胶囊：卡片顶部一行（仅暂存时出现；占高即 kChipAreaH）
     if (m_chipPanel) {
@@ -762,15 +805,15 @@ void PromptBar::LayoutChildren() {
 
     if (m_send) {
         m_send->SetSize(kBtnW, kBtnH);
-        m_send->SetPosition(sendX, btnY);
+        m_send->SetPosition(actionX, btnY);
     }
     if (m_continue) {
         m_continue->SetSize(kBtnW, kBtnH);
-        m_continue->SetPosition(sendX, btnY);
+        m_continue->SetPosition(actionX, btnY);
     }
     if (m_stop) {
         m_stop->SetSize(kBtnW, kBtnH);
-        m_stop->SetPosition(stopX, btnY);
+        m_stop->SetPosition(actionX, btnY);
     }
     if (m_import) {
         m_import->SetSize(kImportW, kBtnH);

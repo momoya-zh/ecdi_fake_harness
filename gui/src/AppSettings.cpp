@@ -102,21 +102,79 @@ std::string ClampDisplay(const std::string& s, size_t maxCp) {
 //   就是子代理整个只读工具面的授权），这两件事不要混。
 constexpr const char* kCoreAgentArgs = " --agents";
 
+void HarnessApp::RepositionMoreMenuPopup() {
+    if (!m_hud.moreMenu) return;
+    const int pw = m_hud.moreMenu->GetWidth();
+    const int ph = m_hud.moreMenu->GetHeight();
+    int x = 0;
+    int y = 0;
+    if (m_hud.moreToggle) {
+        const ECDI::Point anchor = m_hud.moreToggle->GetAbsolutePosition();
+        x = static_cast<int>(anchor.x) + m_hud.moreToggle->GetWidth() - pw;
+        y = static_cast<int>(anchor.y) + m_hud.moreToggle->GetHeight() +
+            harness::internal::kModelPopupDropGap;
+    } else if (m_scroll) {
+        const ECDI::Point s = m_scroll->GetAbsolutePosition();
+        x = static_cast<int>(s.x) + m_scroll->GetWidth() - pw - 12;
+        y = static_cast<int>(s.y);
+    }
+    if (m_window) {
+        const ECDI::Size client = m_window->GetPlatformWindow().GetClientSize();
+        const int cw = static_cast<int>(client.width);
+        const int ch = static_cast<int>(client.height);
+        x = std::clamp(x, 8, std::max(8, cw - pw - 8));
+        y = std::clamp(y, 0, std::max(0, ch - ph - 8));
+    }
+    m_hud.moreMenu->SetPosition(x, y);
+}
+
+void HarnessApp::CloseMoreMenuPopup() {
+    if (m_window && m_hud.moreMenu) {
+        m_window->HideOverlay(m_hud.moreMenu);
+    }
+    m_hud.moreMenu = nullptr;
+    m_hud.devModeMenuBtn = nullptr;
+}
+
 void HarnessApp::ToggleMoreMenu() { SetMoreMenuOpen(!m_moreMenuOpen); }
 
 void HarnessApp::SetMoreMenuOpen(bool open) {
-    // ★ 幂等：同值不做事。否则每次重建都 Arrange 一次就白掉一帧。
-    if (m_moreMenuOpen == open) return;
-    m_moreMenuOpen = open;
-    if (m_hud.moreMenu) {
-        m_hud.moreMenu->SetVisible(open);
-        // ★ 必须重排**父容器**（`counting`）：布局跳过隐藏子（C-VIS-1），
-        //   但「跳过」只在 Arrange 时发生。不 Arrange 的话菜单条消失后
-        //   那个 34px 的槽位会留着——转录区凭空缩进一块。
-        if (ECDI::Widget* parent = m_hud.moreMenu->GetParent()) parent->Arrange();
-        Relayout();
-        RequestRepaint();
+    const bool shown = (m_hud.moreMenu != nullptr);
+    if (m_moreMenuOpen == open && shown == open) {
+        return;
     }
+    if (!open) {
+        m_moreMenuOpen = false;
+        CloseMoreMenuPopup();
+        RequestRepaint();
+        return;
+    }
+    if (!m_window || !m_scroll) return;
+    m_moreMenuOpen = true;
+    if (m_modelPopupOpen) SetModelPopupOpen(false);
+    if (m_thinkingPopupOpen) SetThinkingPopupOpen(false);
+    auto pop = BuildMoreMenuPopup();
+    pop->SetVisible(true);
+
+    ECDI::OverlayOptions options;
+    options.layer = ECDI::OverlayLayer::Normal;
+    options.lightDismiss = ECDI::LightDismissPolicy::PassThrough;
+    options.exemptWidget = m_hud.moreToggle;
+    ECDI::Widget* const thisPopup = pop.get();
+    options.onClosed = [this, thisPopup] {
+        if (m_hud.moreMenu != thisPopup) return;
+        m_moreMenuOpen = false;
+        m_hud.moreMenu = nullptr;
+        m_hud.devModeMenuBtn = nullptr;
+    };
+    if (!m_window->ShowOverlay(std::move(pop), options)) {
+        m_moreMenuOpen = false;
+        m_hud.moreMenu = nullptr;
+        m_hud.devModeMenuBtn = nullptr;
+        return;
+    }
+    RepositionMoreMenuPopup();
+    RequestRepaint();
 }
 
 // ── ★★ 2026-10-30（浮层迁移）：模态浮层的挂载 / 收回 ───────────────────────
@@ -1686,8 +1744,8 @@ void HarnessApp::RepositionThinkingPopup() {
     int y = 0;
     if (m_hud.thinkingChip) {
         const ECDI::Point c = m_hud.thinkingChip->GetAbsolutePosition();
-        // ★★ 2026-12-02（chip 回顶栏）：同 `RepositionModelPopup`，改向下展开。
-        x = static_cast<int>(c.x);
+        // ★★ 2026-12-02（chip 回顶栏）：同 `RepositionModelPopup`，改向下展开 + 右缘对齐。
+        x = static_cast<int>(c.x) + m_hud.thinkingChip->GetWidth() - pw;
         y = static_cast<int>(c.y) + m_hud.thinkingChip->GetHeight() + harness::internal::kModelPopupDropGap;
     } else if (m_scroll) {
         const ECDI::Point s = m_scroll->GetAbsolutePosition();

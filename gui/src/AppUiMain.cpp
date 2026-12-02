@@ -178,7 +178,6 @@ void HarnessApp::BuildMainArea(ECDI::Widget& root) {
         .background = m_options.probeContrast ? kProbeBg : kContentBg});
 
     BuildConversationHead();
-    BuildMoreMenu();
     BuildAgentTabBar();
 
     auto settingsSheet = BuildSettingsSheet();
@@ -198,6 +197,7 @@ void HarnessApp::BuildMainArea(ECDI::Widget& root) {
     UpdateModelChip();
     SetThinkingPopupOpen(m_thinkingPopupOpen);
     UpdateThinkingChip();
+    SetMoreMenuOpen(m_moreMenuOpen);
     // ★ P3.6：模型列表首帧/重建后置脏（tick 里统一重建——列表行是动态的）。
     m_modelListDirty = true;
     main->AddChild(std::move(counting));
@@ -545,105 +545,71 @@ void HarnessApp::BuildConversationHead() {
     }
 }
 
-// ── `···` 菜单条：内联下拉，撑开在会话头与转录之间 ──
-void HarnessApp::BuildMoreMenu() {
-    // ── ★★ 2026-10-20：`···` 菜单条（内联下拉）───────────
-    // 位置：`head` 与 `scroll` **之间**——点 `···` 后在头部正下方撑开一行，
-    //   下方转录区自然下移。为什么不做真浮层见 `Hud::moreMenu` 的注释（ECDI
-    //   没有菜单控件也没有跳过布局机制，浮层要跟三条 Arrange 路径手工对齐）。
-    // ★★ 【2026-10-21 实测缺陷】建树时必须**按模型值**投影显隐，不能留默认可见。
-    //   第一次落地时这里只写了 `SetSize`，把「默认隐藏」当成注释里的意图；
-    //   而 `Widget` 的缺省状态是**可见**（`m_state.visible` 初值）⇒ 启动第一帧
-    //   菜条就撑在头下面。截图证据 `.scratch/mid-shots/before-open-mid.png`：
-    //   四个菜单项（导出/归档/清空视图）在**谁也没点 `···`** 时就挂在屏上，
-    //   转录区被顶下去 34px。`RebuildUi` ⑩b 里那条投影**只救重建路径**，
-    //   救不了首帧（`BuildUi` 跑完就直接 `Arrange` 了）。
-    //   ⇒ 唯一正确的写法是建完立刻投影一次模型值：`m_moreMenuOpen` 的初值是 false，
-    //     于是首帧是关的；而「菜单开着时换主题」走的也是同一句（重建后 ⑩b 再投影）。
-    //   ★ 这里打 `SetVisible` 而不是 `SetMoreMenuOpen`：后者带同值守卫
-    //     （`m_moreMenuOpen == open` 就返回），首帧两条都是 false ⇒ 会直接返回、
-    //     **一句 SetVisible 都不发**，缺陷原样留下。守卫防的是「重复动作」，
-    //     而这里要的是「把控件状态对齐到模型」，两者不是一回事。
-    {
-        auto menu = std::make_unique<ECDI::Panel>();
-        m_hud.moreMenu = menu.get();
-        menu->SetVisible(m_moreMenuOpen);   // ★ 见上：缺这一句 = 首帧露出 34px 空洞
-        menu->SetSize(600, 34);
-        menu->SetStyle(ECDI::PanelStyleOverride{
-            .background = m_options.probeContrast ? kProbeBg : kPanel2,
-            .borderWidth = 1.0f,
-            .borderColor = m_options.probeContrast ? kProbeBg : kLine});
-        menu->SetLayout(std::make_unique<ECDI::HorizontalLayout>(6, false, 8));
+// ── `···` 更多菜单：注册式下拉浮层（挂 OverlayRoot，不再挤占转录区）──
+std::unique_ptr<ECDI::Widget> HarnessApp::BuildMoreMenuPopup() {
+    constexpr int kPopW = 152;
+    constexpr int kPadX = 6;
+    constexpr int kPadY = 6;
+    constexpr int kRowH = 28;
+    constexpr int kGapY = 2;
+    constexpr int kItemCount = 6;
+    constexpr int kPopH = 2 * kPadY + kItemCount * kRowH + (kItemCount - 1) * kGapY;
 
-        // 三件都是**真实动作**（本步的目的：不再有空回调）：
-        //   导出 = 同 `↗`；归档 = 同侧栏的「↓」；清空视图 = 重建视图（不碰模型）。
-        auto mkMenuItem = [&menu, this](const std::string& label, const char* tip,
-                                        std::function<void()> action) {
-            auto b = std::make_unique<ECDI::Button>(label);
-            b->SetTextColor(kDarkInk);
-            // ★ 500 = Medium（字重半档，见 Theme.h 字体工厂注释）：换 Noto 后
-            //   Bold 观感比雅黑更重，菜单项降半档，仍比正文 400 略强调。
-            b->SetFont(harness::SansFont(harness::kFontSmall, 500));
-            b->SetStyle(ECDI::ButtonStyleOverride{
-                .background = ECDI::Color(0, 0, 0, 0),
-                .border = ECDI::Color(0, 0, 0, 0),
-                .borderWidth = 0.0f,
-                .cornerRadius = 8.0f,
-                .pressedBackground = kToolHeaderPressed,
-                .hoverBackground = kToolHeaderHover});
-            b->SetSize(84, 24);
-            (void)tip;
-            b->SetOnClick([this, action = std::move(action)] {
-                // ★ 先合菜单再做事：动作本身可能弹对话框（导出）/ 改活动会话（归档），
-                //   菜单留在原处会让人以为下一步还能点。
-                SetMoreMenuOpen(false);
-                action();
-            });
-            menu->AddChild(std::move(b));
-        };
-        mkMenuItem("导出", "导出转录到文件", [this] { (void)ExportTranscript(); });
-        mkMenuItem("复制全部", "复制全部智能体回答到剪贴板", [this] { CopyAllTranscriptText(); });
-        // ★★ 2026-10-27（v4 第三步）：预填逻辑上提到 `OpenSettingsPanel()`——
-        //   空态引导卡上的「打开设置」按钮也要走同一条预填，否则从那里进面板时
-        //   字段全空、模型子列表也是空的（实测截图抓到：只有一个"模型"标签，
-        //   下面一片空白）。这条在引入模型子列表之前就存在，只是没人看得出来。
-        mkMenuItem("设置", "提供商连接设置（识别名 / BaseURL / API Key / 模型）",
-                   [this] { OpenSettingsPanel(); });
-        mkMenuItem("归档", "归档当前会话", [this] {
-            if (!m_sess) return;
-            for (size_t i = 0; i < m_sessions.size(); ++i) {
-                if (m_sessions[i].get() == m_sess) {
-                    (void)ArchiveSessionAt(i);
-                    return;
-                }
-            }
+    auto menu = std::make_unique<ECDI::Panel>();
+    m_hud.moreMenu = menu.get();
+    menu->SetStyle(ECDI::PanelStyleOverride{
+        .background = m_options.probeContrast ? kProbeBg : kCardBg,
+        .cornerRadius = kRadiusCard2,
+        .borderWidth = 1.0f,
+        .borderColor = m_options.probeContrast ? kProbeBg : kCardBorder});
+    menu->SetSize(kPopW, kPopH);
+
+    int itemIdx = 0;
+    auto mkMenuItem = [&menu, &itemIdx, this](const std::string& label, const char* tip,
+                                              std::function<void()> action) {
+        auto b = std::make_unique<ECDI::Button>(label);
+        b->SetTextColor(kDarkInk);
+        b->SetFont(harness::SansFont(harness::kFontSmall, 500));
+        b->SetStyle(ECDI::ButtonStyleOverride{
+            .background = ECDI::Color(0, 0, 0, 0),
+            .border = ECDI::Color(0, 0, 0, 0),
+            .borderWidth = 0.0f,
+            .cornerRadius = 6.0f,
+            .pressedBackground = kToolHeaderPressed,
+            .hoverBackground = kToolHeaderHover,
+            .textAlignment = ECDI::TextAlignment::Center});
+        b->SetSize(kPopW - 2 * kPadX, kRowH);
+        b->SetPosition(kPadX, kPadY + itemIdx * (kRowH + kGapY));
+        ++itemIdx;
+        (void)tip;
+        b->SetOnClick([this, action = std::move(action)] {
+            SetMoreMenuOpen(false);
+            action();
         });
-        // ★ 「清空视图」= 从模型重建视图（`RebuildTranscriptView`）。
-        //   ★ 不写成「清空 m_sess->timeline」：那会**真的删掉转录模型**——
-        //     而 `timeline` 是历史会话/重建/导出的唯一来源，删了就找不回来。
-        //     这里要的是「视图错乱了就重画一遍」，模型的作者不是这个按钮。
-        mkMenuItem("清空视图", "从模型重画视图", [this] { RebuildTranscriptView(); });
-        {
-            auto b = std::make_unique<ECDI::Button>(m_devMode ? "简洁视图" : "开发者视图");
-            m_hud.devModeMenuBtn = b.get();
-            b->SetTextColor(kDarkInk);
-            b->SetFont(harness::SansFont(harness::kFontSmall, 500));   // 同上：菜单项半档 Medium
-            b->SetStyle(ECDI::ButtonStyleOverride{
-                .background = ECDI::Color(0, 0, 0, 0),
-                .border = ECDI::Color(0, 0, 0, 0),
-                .borderWidth = 0.0f,
-                .cornerRadius = 8.0f,
-                .pressedBackground = kToolHeaderPressed,
-                .hoverBackground = kToolHeaderHover});
-            b->SetSize(96, 24);
-            b->SetOnClick([this] {
-                SetMoreMenuOpen(false);
-                SetDevMode(!m_devMode);
-            });
-            menu->AddChild(std::move(b));
+        ECDI::Button* raw = b.get();
+        menu->AddChild(std::move(b));
+        return raw;
+    };
+
+    mkMenuItem("导出", "导出转录到文件", [this] { (void)ExportTranscript(); });
+    mkMenuItem("复制全部", "复制全部智能体回答到剪贴板", [this] { CopyAllTranscriptText(); });
+    mkMenuItem("设置", "提供商连接设置（识别名 / BaseURL / API Key / 模型）",
+               [this] { OpenSettingsPanel(); });
+    mkMenuItem("归档", "归档当前会话", [this] {
+        if (!m_sess) return;
+        for (size_t i = 0; i < m_sessions.size(); ++i) {
+            if (m_sessions[i].get() == m_sess) {
+                (void)ArchiveSessionAt(i);
+                return;
+            }
         }
-        m_counting->AddChild(std::move(menu));
-    }
+    });
+    mkMenuItem("清空视图", "从模型重画视图", [this] { RebuildTranscriptView(); });
+    m_hud.devModeMenuBtn = mkMenuItem(
+        m_devMode ? "简洁视图" : "开发者视图", "切换用户模式与开发者视图",
+        [this] { SetDevMode(!m_devMode); });
+
+    return menu;
 }
 
 // ── 设置面板（模态 sheet 的内容体）：返回所有权，由视口挂载 ──

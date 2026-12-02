@@ -685,9 +685,10 @@ void HarnessApp::RunOverlayProbe() {
                 // ★ 元断言：只钉**宽度**（结构性常量 200，与列表项数无关）；
                 //   高度随「有没有自定义档 / 脚注」变，钉死它等于把内容判成布局。
                 {popW == 200, "thinking popup width != 200 (geometry never laid out?)"},
-                // 左缘对齐 chip（±1 容浮点取整）、★ 2026-12-02 起**向下**展开、间隙不超规格。
-                {std::abs(popL - chipL) <= 1,
-                 "popup left edge is not aligned with the thinking chip's left edge"},
+                // 右缘对齐 chip（±1 容浮点取整）：与 modelPopup 同理，chip 在顶栏右侧，
+                // 主题钮收窄为 28px 图标后左对齐会撞右边界被 clamp，右对齐是稳定解。
+                {std::abs((popL + popW) - (chipL + chipW)) <= 1,
+                 "popup right edge is not aligned with the thinking chip's right edge"},
                 {popT >= chipT + chipH,
                  "popup overlaps the thinking chip (it must open downward below the chip)"},
                 {popT - (chipT + chipH) <= harness::internal::kModelPopupDropGap + 1,

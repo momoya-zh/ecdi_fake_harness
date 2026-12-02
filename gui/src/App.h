@@ -420,7 +420,9 @@ private:
     //     · `BuildSettingsSheet` 返回所有权——设置面板要"先建后挂"（建时视口还没建）。
     void BuildSidebar(ECDI::Panel& main);
     void BuildConversationHead();
-    void BuildMoreMenu();
+    std::unique_ptr<ECDI::Widget> BuildMoreMenuPopup();
+    void RepositionMoreMenuPopup();
+    void CloseMoreMenuPopup();
     void BuildAgentTabBar();
     std::unique_ptr<ECDI::Widget> BuildSettingsSheet();
     void BuildTranscriptViewport(std::unique_ptr<ECDI::Widget> settingsSheet,

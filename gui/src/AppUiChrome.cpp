@@ -191,6 +191,8 @@ void HarnessApp::RebuildUi() {
     //     判据由 `--overlay-probe` 的 `thinking-rebuild` 相守着。
     const bool thinkingPopupWasOpen = m_thinkingPopupOpen;
     SetThinkingPopupOpen(false);
+    const bool moreMenuWasOpen = m_moreMenuOpen;
+    SetMoreMenuOpen(false);
 
     // ① 视图侧的用户状态先写回模型。`RebuildTranscriptView` 内部也会调一次，
     //    但这里动的是**整棵树**（连 `m_scroll` 都要换），必须在拆之前再保一次，
@@ -238,6 +240,7 @@ void HarnessApp::RebuildUi() {
     //   必须写在 `BuildUi` **之前**——那一行投影就是这条状态的唯一消费者。
     m_modelPopupOpen = modelPopupWasOpen;
     m_thinkingPopupOpen = thinkingPopupWasOpen;
+    m_moreMenuOpen = moreMenuWasOpen;
     BuildUi(*m_window);
 
     // ⑥ 续接计数器。`BuildUi` 刚建出的新面板计数为 0；把 ①② 的快照写回去，
@@ -279,21 +282,6 @@ void HarnessApp::RebuildUi() {
     }
     // ⑩c P3.5：设置面板显隐同为模型侧状态 ⇒ 走唯一的投影路径对齐。
     ApplySettingsVisibility();
-    // ★★ 2026-10-20⑩b / 2026-10-21 订正：`···` 菜单条的显隐同样是模型侧状态。
-    //   ★ 原文写的是「新树的菜单条是**可见**的（`BuildUi` 建完还没投影）」——
-    //     那句在 2026-10-21 之后**已经不成立**：`BuildMainArea` 现在建完就按
-    //     `m_moreMenuOpen` 投影了（缺陷经过见那一段的注释）。留着旧说法会让人以为
-    //     这里在补一件 `BuildUi` 没做的事，而实际上两处做的是同一件事。
-    //   ★ 之所以**仍然保留**这一步：`BuildUi` 那句只在**建树那一刻**读模型，
-    //     而这里是整树重建收尾前的最后一道对齐；代价是一次赋值 + 一次 Arrange，
-    //     且 `SetVisible` 同值不 Invalidate（`Widget.cpp:427-446`）。
-    //   ★ 仍然直接打 `SetVisible` 而不调 `SetMoreMenuOpen`：后者带同值守卫
-    //     （`m_moreMenuOpen == open` 直接返回），这里要的是「把控件状态对齐到模型」，
-    //     两者不是一回事；且它还会 Relayout/Repaint，此处收尾会统一做。
-    if (m_hud.moreMenu) {
-        m_hud.moreMenu->SetVisible(m_moreMenuOpen);
-        if (ECDI::Widget* parent = m_hud.moreMenu->GetParent()) parent->Arrange();
-    }
 
     // ⑪ 收尾：环进度条的颜色级别缓存要作废（新控件 + 新令牌），HUD 全量刷一次。
     SyncResponsiveColumns(true);
@@ -523,8 +511,10 @@ void HarnessApp::BuildTopBar(ECDI::Widget& root) {
     //   【为什么这里可以调 SetFont 而 `≡` 不行】`≡` 的 bug 是"用了与主题缺省不同
     //   的 family 导致字形漂移"；本钮显式指定 `SansFont`，两侧（深/浅）都按同一
     //   规则现算，不存在"和谁不一样"的问题。
-    auto themeBtn = std::make_unique<uikit::TipButton>(
-        "主题", "深色 / 浅色切换",
+    const uikit::Icon themeIcon = harness::g_themeLight ? uikit::Icon::Moon : uikit::Icon::Sun;
+    const std::string themeTip = harness::g_themeLight ? "切换到深色主题" : "切换到浅色主题";
+    auto themeBtn = std::make_unique<uikit::IconButton>(
+        themeIcon, themeTip,
         [this](uikit::TipButton* b) { ShowTooltipFor(b, b->tip()); },
         [this](uikit::TipButton*) { HideTooltip(); });
     m_hud.themeToggle = themeBtn.get();
@@ -535,8 +525,7 @@ void HarnessApp::BuildTopBar(ECDI::Widget& root) {
         .cornerRadius = 11.0f,
         .pressedBackground = kToolHeaderPressed,
         .hoverBackground = kToolHeaderHover});
-    themeBtn->SetSize(48, 22);
-    themeBtn->SetFont(harness::SansFont(harness::kFontSmall));
+    themeBtn->SetSize(28, 22);
     themeBtn->SetOnClick([this] {
         // 真翻转在回调里做（只改 `g_theme` 与 `g_themeLight`，不碰任何控件）。
         harness::SwitchTheme(!harness::g_themeLight);

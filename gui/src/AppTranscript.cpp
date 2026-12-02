@@ -40,6 +40,7 @@
 #include "ECDI/Platform/PlatformWindow.h"
 
 #include <algorithm>
+#include <cmath>
 #include <ctime>
 #include <memory>
 #include <string>
@@ -2293,12 +2294,48 @@ constexpr int kCodeBarThickness = 4;
 //   3. **间距逐段给出**：由 `RowRec::SegMeta` 携带，`Relayout` 按段种取值；
 //      不在控件里藏 padding（否则同一段在「首段/中间段/末段」三种位置无法区分）。
 
+namespace {
+
+class CodeHeaderPanel : public ECDI::Panel {
+public:
+    CodeHeaderPanel(const ECDI::Color& bg, const ECDI::Color& divider, float topRadius)
+        : m_bg(bg), m_divider(divider), m_topRadius(topRadius) {
+        SetStyle(ECDI::PanelStyleOverride{
+            .background = ECDI::Color(0, 0, 0, 0),
+            .cornerRadius = 0.0f,
+            .borderWidth = 0.0f});
+    }
+
+protected:
+    void OnPaint(ECDI::PaintContext& ctx, int x, int y) override {
+        const float fx = static_cast<float>(x);
+        const float fy = static_cast<float>(y);
+        const float fw = static_cast<float>(GetWidth());
+        const float fh = static_cast<float>(GetHeight());
+        if (fw > 0.0f && fh > 0.0f) {
+            // 圆角顶边贴合外卡内弧，下半截拉平并画 1px 底部分隔线，避免方角戳出外卡圆角
+            ctx.DrawRoundedRect(ECDI::Rect{fx, fy, fw, fh}, m_topRadius, m_bg);
+            const float halfY = std::floor(fh * 0.5f);
+            ctx.DrawRect(ECDI::Rect{fx, fy + halfY, fw, fh - halfY}, m_bg);
+            ctx.DrawRect(ECDI::Rect{fx, fy + fh - 1.0f, fw, 1.0f}, m_divider);
+        }
+    }
+
+private:
+    ECDI::Color m_bg;
+    ECDI::Color m_divider;
+    float m_topRadius = 0.0f;
+};
+
+}  // namespace
+
 // 代码块：卡（边框 + 代码底色）+ 顶部条（语言标 + 复制钮）+ 横向滚动代码区。
 //   ★ 用户 2026-11-08 裁决：超出版心走**横向滚动 + 复制钮**（不软折行）——
 //     代码缩进是语义的一部分，软折行会毁掉对齐结构。
 std::unique_ptr<ECDI::Widget> HarnessApp::BuildCodeBlockWidget(const MarkdownSegment& seg) {
     const ECDI::Color codeBg = Pick(m_options.probeContrast, kCardBg, kProbeBg);
     const ECDI::Color lineCol = Pick(m_options.probeContrast, kLine, kProbeInk);
+    const ECDI::Color barBg = Pick(m_options.probeContrast, kToolHeaderBg, kProbeBg);
 
     auto card = std::make_unique<ECDI::Panel>();
     card->SetStyle(ECDI::PanelStyleOverride{
@@ -2308,15 +2345,12 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildCodeBlockWidget(const MarkdownSeg
         .borderColor = lineCol});
 
     // 顶部条：语言标（左）+ 复制钮（右）
-    auto bar = std::make_unique<ECDI::Panel>();
-    bar->SetStyle(ECDI::PanelStyleOverride{
-        .background = codeBg,
-        .cornerRadius = 0.0f,
-        .borderWidth = 0.0f});
+    auto bar = std::make_unique<CodeHeaderPanel>(
+        barBg, lineCol, std::max(0.0f, kRadiusCard - 1.0f));
 
     const std::string langText = seg.lang.empty() ? std::string("text") : seg.lang;
     auto langLabel = std::make_unique<ECDI::Label>(langText);
-    langLabel->SetFont(harness::SansFont(harness::kFontMicro, 400));
+    langLabel->SetFont(harness::MonoFont(harness::kFontMicro));
     langLabel->SetTextColor(Pick(m_options.probeContrast, kDarkMuted, kProbeInk));
 
     // 复制钮：★ 复制的是**代码正文**（不含围栏与语言标），否则贴到别处不能直接跑。
@@ -2324,8 +2358,8 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildCodeBlockWidget(const MarkdownSeg
     copyBtn->SetFont(harness::SansFont(12.0f, 400));
     copyBtn->SetTextColor(Pick(m_options.probeContrast, kDarkMuted, kProbeInk));
     copyBtn->SetStyle(ECDI::ButtonStyleOverride{
-        .background = codeBg,
-        .border = codeBg,
+        .background = barBg,
+        .border = barBg,
         .borderWidth = 0.0f,
         .cornerRadius = kRadiusBtn,
         .pressedBackground = kToolHeaderPressed,

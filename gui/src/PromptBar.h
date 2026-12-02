@@ -54,6 +54,8 @@ public:
 
     ECDI::TextBox* input() const { return m_input; }
     static ECDI::Font InputFont();
+    void SetPlaceholder(const std::string& text);
+    [[nodiscard]] std::string placeholder() const;
     ECDI::Label* hintLabel() const { return m_hint; }
     ECDI::Button* continueButton() const { return m_continue; }
     ECDI::Button* importButton() const { return m_import; }
@@ -182,6 +184,7 @@ private:
     void ApplySendStyle(bool enabled);
     void ApplyStopStyle(bool enabled);
     void ApplyImportStyle(bool enabled);
+    void SyncActionVisibility();
 
     ECDI::TextBox* m_input = nullptr;   // 非拥有——树所有
     ECDI::Label* m_hint = nullptr;      // 非拥有——"Enter 发送 · Shift+Enter 换行"
@@ -207,7 +210,7 @@ private:
     std::string m_fullHintText = "Enter 发送 · Shift+Enter 换行";
     bool m_hintInit = false;
     bool m_buttonStatesInit = false;
-    bool m_lastSendEnabled = false;
+    bool m_lastSendEnabled = true;
     bool m_lastStopEnabled = false;
     bool m_readOnlyInit = false;
     std::optional<StagedAttachment> m_attachment;

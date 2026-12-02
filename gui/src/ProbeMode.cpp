@@ -110,7 +110,14 @@ void HarnessApp::RunModeProbe() {
         rec.moreText = GetWidgetText(m_hud.moreToggle);
         rec.moreWidth = GetWidgetWidth(m_hud.moreToggle);
 
-        rec.devMenuText = GetWidgetText(m_hud.devModeMenuBtn);
+        if (m_hud.devModeMenuBtn) {
+            rec.devMenuText = GetWidgetText(m_hud.devModeMenuBtn);
+        } else {
+            const bool wasOpen = m_moreMenuOpen;
+            SetMoreMenuOpen(true);
+            rec.devMenuText = GetWidgetText(m_hud.devModeMenuBtn);
+            if (!wasOpen) SetMoreMenuOpen(false);
+        }
         return rec;
     };
 
