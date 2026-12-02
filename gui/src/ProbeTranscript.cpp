@@ -1682,7 +1682,7 @@ void HarnessApp::RunMdProbe() {
                 auto& cv = sv->GetContentView();
                 ECDI::Widget* codeW = cv.GetChildCount() > 0 ? cv.GetChildAt(0) : nullptr;
                 auto* codeBox = dynamic_cast<ECDI::TextBox*>(codeW);
-                const bool widgetOk = m_options.selectableRows
+                const bool widgetOk = SelectableRowsEnabled()
                     ? (codeBox != nullptr && codeBox->IsReadOnly())
                     : (dynamic_cast<ECDI::Label*>(codeW) != nullptr);
 

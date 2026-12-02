@@ -1380,6 +1380,11 @@ private:
     //   `ApplyDevModeVisibility()` + 重排 + 刷 HUD。
     void SetDevMode(bool dev);
     void ApplyDevModeVisibility();
+    // 用户模式下默认允许选中复制转录正文；显式 `--selectable-rows` 亦启用，
+    // 开发者模式 / 回放 / 探针基线默认保持 Label 路径不变。
+    [[nodiscard]] bool SelectableRowsEnabled() const noexcept {
+        return m_options.selectableRows || (!m_devMode && !m_options.HasAnyProbe());
+    }
 
     // ── ★★ P3.5（2026-10-24）：设置面板 / 无参启动 / 凭据注入（规格 §8.5）──
     // 显隐切换 = 瞬时 SetVisible + 父容器 Arrange（无动画，理由同 SetSidebarVisible）；

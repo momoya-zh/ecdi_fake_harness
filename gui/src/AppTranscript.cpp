@@ -250,7 +250,7 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildBlockRow(const Block& block, RowR
             .borderWidth = rec.baseBorderW,
             .borderColor = kUserBorder});
         // ★★ P4 G：user 行同款只读 TextBox 化（见下方 assistant 分支注释）。
-        if (m_options.selectableRows) {
+        if (SelectableRowsEnabled()) {
             auto box = std::make_unique<ECDI::TextBox>();
             rec.label = box.get();
             box->SetText(block.text);
@@ -307,7 +307,7 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildBlockRow(const Block& block, RowR
         //   「编辑 no-op 但方向键/选区/Ctrl+A/C 照常」（TextBox.h:50 契约）⇒ 转录
         //   可选中/复制不需要框架新能力。视觉与 Label 版同形：透明底/无边框/
         //   无 caret/同字体同色。默认关闭 ⇒ 基线路径零变化。
-        if (m_options.selectableRows) {
+        if (SelectableRowsEnabled()) {
             auto box = std::make_unique<ECDI::TextBox>();
             rec.label = box.get();
             box->SetReadOnly(true);
@@ -575,7 +575,7 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildBlockRow(const Block& block, RowR
     //   作业增量路径（ApplyJobToRow 的 label->SetText）对只读 TextBox 同样成立：
     //   只读挡的是用户编辑，不挡程序化 SetText。reasoning 折叠体刻意不进
     //   （思维链默认折叠、复制场景弱），探针与债务行都如实记这个边界。
-    if (m_options.selectableRows) {
+    if (SelectableRowsEnabled()) {
         auto box = std::make_unique<ECDI::TextBox>();
         rec.label = box.get();
         box->SetText(bodyText);
@@ -2144,7 +2144,7 @@ std::unique_ptr<ECDI::Widget> HarnessApp::MakeAssistantTextWidget(const std::str
                                                                   const ECDI::Font& font,
                                                                   const ECDI::Color& color,
                                                                   const ECDI::Color& bg) const {
-    if (m_options.selectableRows) {
+    if (SelectableRowsEnabled()) {
         auto box = std::make_unique<ECDI::TextBox>();
         box->SetReadOnly(true);
         box->SetTextColor(color);
@@ -2401,7 +2401,7 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildCodeBlockWidget(const MarkdownSeg
     if (auto* vb = scroll->GetVerticalScrollBar()) {
         vb->SetStyle(ECDI::ScrollBarStyleOverride{.thickness = kCodeBarThickness});
     }
-    if (m_options.selectableRows) {
+    if (SelectableRowsEnabled()) {
         auto codeBox = std::make_unique<ECDI::TextBox>();
         codeBox->SetReadOnly(true);
         codeBox->SetShowFocusRect(false);

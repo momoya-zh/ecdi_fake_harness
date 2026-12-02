@@ -410,14 +410,28 @@ void HarnessApp::BuildSidebar(ECDI::Panel& main) {
         sep->SetStyle(ECDI::PanelStyleOverride{
             .background = kLine, .borderWidth = 0.0f});
         side->AddChild(std::move(sep));
-        // ★ 2026-11-01：行高 = 上下 padding(8×2) + 行盒(19) = 35。
-        //   原 24 只够旧行盒 16 ⇒ 子标签被行容器的裁剪区切掉 3px（文字底部发虚）。
-        auto row = uikit::Row(172, 35, 8, 8);
-        row->AddChild(uikit::DotCell(14, kPanel2, uikit::kRowMinH, nullptr));
-        auto who = uikit::Label("本地工作区", 100, 16, kDarkMuted, harness::kFontSmall);
-        row->AddChild(std::move(who));
-        auto dots = uikit::Label("· · ·", 40, 16, kDarkMuted, harness::kFontSmall);
-        row->AddChild(std::move(dots));
+        // ★ 2026-12-02：把原静态「本地工作区」身份行改为真实设置入口，保持 35px
+        //   容器高以守住 880×460 最小窗纵向预算。
+        auto row = uikit::Row(172, 35, 0, 3, true);
+        auto settingsEntry = std::make_unique<uikit::TipButton>(
+            "连接设置 · Ctrl+,",
+            "打开提供商与模型连接设置（Ctrl+,）",
+            [this](uikit::TipButton* tb) { ShowTooltipFor(tb, tb->tip()); },
+            [this](uikit::TipButton*) { HideTooltip(); });
+        settingsEntry->SetStretch(1);
+        settingsEntry->SetSize(166, 29);
+        settingsEntry->SetFont(harness::SansFont(harness::kFontSmall));
+        settingsEntry->SetTextColor(kDarkMuted);
+        settingsEntry->SetStyle(ECDI::ButtonStyleOverride{
+            .background = kSidebarBg,
+            .border = kSidebarBg,
+            .borderWidth = 0.0f,
+            .cornerRadius = kRadiusBtn,
+            .pressedBackground = kToolHeaderPressed,
+            .hoverBackground = kToolHeaderHover,
+            .textAlignment = ECDI::TextAlignment::Center});
+        settingsEntry->SetOnClick([this] { OpenSettingsPanel(); });
+        row->AddChild(std::move(settingsEntry));
         side->AddChild(std::move(row));
     }
 

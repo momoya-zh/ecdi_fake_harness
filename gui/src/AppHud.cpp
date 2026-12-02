@@ -1381,6 +1381,10 @@ void HarnessApp::SetDevMode(bool dev) {
     //     拆树留给 `OnReplayTick` 顶部（同 `m_sidebarDirty` 的 UAF 纪律）。
     m_historyDirty = true;
     m_sidebarDirty = true;
+    if (!m_options.HasAnyProbe() && !m_options.selectableRows && m_content && m_sess) {
+        SyncRowViewState();
+        RebuildTranscriptView();
+    }
     Relayout();
     m_hudDirty = true;
     RefreshHud();
