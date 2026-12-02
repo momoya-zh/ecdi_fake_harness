@@ -236,6 +236,39 @@ public:
     const ECDI::Color& Background() const noexcept { return m_style.background.value; }
 };
 
+// 单边分隔面板：仅绘制指定边（top/bottom/left/right）的 1px 细线，
+// 避免相邻区域各自全框 1px 描边拼出 2px 粗缝。
+class EdgePanel : public ECDI::Panel {
+public:
+    struct Edges {
+        bool top = false;
+        bool bottom = false;
+        bool left = false;
+        bool right = false;
+    };
+
+    EdgePanel(const ECDI::Color& lineColor, Edges edges)
+        : m_lineColor(lineColor), m_edges(edges) {}
+
+protected:
+    void OnPaint(ECDI::PaintContext& ctx, int x, int y) override {
+        ECDI::Panel::OnPaint(ctx, x, y);
+        const float fx = static_cast<float>(x);
+        const float fy = static_cast<float>(y);
+        const float fw = static_cast<float>(GetWidth());
+        const float fh = static_cast<float>(GetHeight());
+        if (fw <= 0.0f || fh <= 0.0f) return;
+        if (m_edges.top)    ctx.DrawRect(ECDI::Rect{fx, fy, fw, 1.0f}, m_lineColor);
+        if (m_edges.bottom) ctx.DrawRect(ECDI::Rect{fx, fy + fh - 1.0f, fw, 1.0f}, m_lineColor);
+        if (m_edges.left)   ctx.DrawRect(ECDI::Rect{fx, fy, 1.0f, fh}, m_lineColor);
+        if (m_edges.right)  ctx.DrawRect(ECDI::Rect{fx + fw - 1.0f, fy, 1.0f, fh}, m_lineColor);
+    }
+
+private:
+    ECDI::Color m_lineColor;
+    Edges m_edges;
+};
+
 // ★★ P4 Phase E（2026-10-25）：带 tooltip 的按钮。
 //   ECDI 无 Tooltip 原语（源码仓核实：只有 TrayIcon 的 szTip），OnMouseEnter/
 //   OnMouseLeave 是 protected virtual ⇒ 挂提示只能子类化。enter/leave/点击经
@@ -367,7 +400,7 @@ private:
 //   按钮的圆角底 / hover 120ms 色过渡 / pressed 态 / 点击消费 全在 Button 里实现了，
 //   纯 Widget 派生要把这些重写一遍（ThemedCaptionButton 那么做是因为系统 CaptionButton
 //   是 final 且无样式 API，它必须整体替换——**不是**通用范式）。
-enum class Icon { None, Hamburger, PanelLeft, PanelRight, Share, Dots, Sun, Moon, ChevronDown, Plus };
+enum class Icon { None, Hamburger, PanelLeft, PanelRight, Share, Dots, Sun, Moon, ChevronDown, Plus, Expand };
 
 class IconButton : public TipButton {
 public:
@@ -456,6 +489,13 @@ private:
         case Icon::Plus:
             line(-5.0f, 0.0f, 5.0f, 0.0f);
             line(0.0f, -5.0f, 0.0f, 5.0f);
+            break;
+        case Icon::Expand:
+            line(-4.5f,  4.5f,  4.5f, -4.5f);
+            line( 0.5f, -4.5f,  4.5f, -4.5f);
+            line( 4.5f, -4.5f,  4.5f, -0.5f);
+            line(-4.5f,  4.5f, -0.5f,  4.5f);
+            line(-4.5f,  4.5f, -4.5f,  0.5f);
             break;
         case Icon::None:
             break;

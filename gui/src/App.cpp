@@ -459,6 +459,42 @@ bool HarnessApp::HandleGlobalKeyDown(const ECDI::KeyDownEvent& event) {
         }
         return false;
     }
+    if (m_modelPopupOpen) {
+        if (key == ECDI::KeyCode::Down && !m_modelPopupEntries.empty()) {
+            const int n = static_cast<int>(m_modelPopupEntries.size());
+            UpdateModelPopupSelection((m_modelPopupSelIdx + 1) % n);
+            return true;
+        }
+        if (key == ECDI::KeyCode::Up && !m_modelPopupEntries.empty()) {
+            const int n = static_cast<int>(m_modelPopupEntries.size());
+            UpdateModelPopupSelection(m_modelPopupSelIdx <= 0 ? n - 1 : m_modelPopupSelIdx - 1);
+            return true;
+        }
+        if (key == ECDI::KeyCode::Enter &&
+            m_modelPopupSelIdx >= 0 &&
+            static_cast<size_t>(m_modelPopupSelIdx) < m_modelPopupEntries.size()) {
+            const std::string pid = m_modelPopupEntries[static_cast<size_t>(m_modelPopupSelIdx)].providerId;
+            const std::string name = m_modelPopupEntries[static_cast<size_t>(m_modelPopupSelIdx)].modelName;
+            SetModelPopupOpen(false);
+            RequestModelSwitch(pid, name);
+            return true;
+        }
+    }
+    if (event.IsAltDown() && !event.IsCtrlDown() &&
+        !m_previewOpen && !m_settingsVisible && !m_modelPopupOpen &&
+        !m_thinkingPopupOpen && !m_moreMenuOpen &&
+        m_sess && m_hud.dockedAskBar && m_hud.dockedAskBar->IsVisible() &&
+        !m_dockedAskId.empty()) {
+        if (key == ECDI::KeyCode::Y || key == ECDI::KeyCode::N) {
+            const char* ans = (key == ECDI::KeyCode::Y) ? "allow" : "deny";
+            for (RowRec& r : m_sess->rows) {
+                if (r.ask && r.askId == m_dockedAskId && r.answer.empty()) {
+                    MarkAnswered(r, ans);
+                    return true;
+                }
+            }
+        }
+    }
     if (!event.IsCtrlDown()) return false;
     if (event.IsShiftDown() && key == ECDI::KeyCode::D) {
         SetDevMode(!m_devMode);

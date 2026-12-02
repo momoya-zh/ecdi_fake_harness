@@ -1083,16 +1083,19 @@ InlineRuns ParseInlineRuns(const std::string& text, const InlineCodeStyle& codeS
         if (code) {
             st.family = codeStyle.family;
             st.foreground = codeStyle.color;
+            if (codeStyle.background.has_value()) {
+                st.background = codeStyle.background;
+            }
         }
         return st;
     };
     // ★★ 无覆盖的 run **不产出 span**。这里少一个判断就会毁掉整条基线：
-    //   纯文本段落会得到一条「五个维度全 nullopt」的 span ⇒ `HasInlineStyles` 恒真
+    //   纯文本段落会得到一条「各维度全 nullopt」的 span ⇒ `HasInlineStyles` 恒真
     //   ⇒ 渲染侧永远走 `SetStyledText`，「无构造 ⇒ 原文直出」当场失效
     //   （探针只显示成「spans.size() 比期望多」，症状离病因很远）。
     auto isPlainStyle = [](const ECDI::SpanStyle& st) {
         return !st.family.has_value() && !st.weight.has_value() && !st.foreground.has_value() &&
-               !st.italic.has_value() && !st.size.has_value();
+               !st.italic.has_value() && !st.size.has_value() && !st.background.has_value();
     };
     auto flushRun = [&](size_t endCp) {
         if (runValid && endCp > runStart && !isPlainStyle(runStyle)) {

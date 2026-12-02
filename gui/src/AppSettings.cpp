@@ -978,6 +978,8 @@ void HarnessApp::CloseModelPopup() {
     m_hud.modelPopupList = nullptr;
     m_hud.modelSearch = nullptr;
     m_hud.modelPopupFoot = nullptr;
+    m_modelPopupEntries.clear();
+    m_modelPopupSelIdx = -1;
 }
 
 void HarnessApp::SetModelPopupOpen(bool open) {
@@ -1028,6 +1030,8 @@ void HarnessApp::SetModelPopupOpen(bool open) {
         m_hud.modelPopupList = nullptr;
         m_hud.modelSearch = nullptr;
         m_hud.modelPopupFoot = nullptr;
+        m_modelPopupEntries.clear();
+        m_modelPopupSelIdx = -1;
     };
     if (!m_window->ShowOverlay(std::move(pop), options)) {
         // 失败 ⇒ 状态必须回退，否则模型位说「开着」而屏幕上没有（下一次 ESC 会
@@ -1037,9 +1041,33 @@ void HarnessApp::SetModelPopupOpen(bool open) {
         m_hud.modelPopupList = nullptr;
         m_hud.modelSearch = nullptr;
         m_hud.modelPopupFoot = nullptr;
+        m_modelPopupEntries.clear();
+        m_modelPopupSelIdx = -1;
         return;
     }
     RepositionModelPopup();   // ShowOverlay 之后才有真实几何可读
+    RequestRepaint();
+}
+
+void HarnessApp::UpdateModelPopupSelection(int newIdx) {
+    if (m_modelPopupEntries.empty()) {
+        m_modelPopupSelIdx = -1;
+        return;
+    }
+    m_modelPopupSelIdx = std::clamp(newIdx, 0, static_cast<int>(m_modelPopupEntries.size()) - 1);
+    for (size_t i = 0; i < m_modelPopupEntries.size(); ++i) {
+        ECDI::Button* btn = m_modelPopupEntries[i].btn;
+        if (!btn) continue;
+        const bool sel = (static_cast<int>(i) == m_modelPopupSelIdx);
+        btn->SetStyle(ECDI::ButtonStyleOverride{
+            .background = sel ? kToolHeaderHover : kPanel2,
+            .border = sel ? kDarkAccent : kLine,
+            .borderWidth = 1.0f,
+            .cornerRadius = kRadiusBtn,
+            .pressedBackground = kToolHeaderPressed,
+            .hoverBackground = kToolHeaderHover,
+            .textAlignment = ECDI::TextAlignment::Left});
+    }
     RequestRepaint();
 }
 
@@ -1048,6 +1076,8 @@ void HarnessApp::RebuildModelPopupList() {
     while (m_hud.modelPopupList->GetChildCount() > 0) {
         m_hud.modelPopupList->RemoveChild(m_hud.modelPopupList->GetChildAt(0));
     }
+    m_modelPopupEntries.clear();
+    m_modelPopupSelIdx = -1;
     const std::string q = m_hud.modelSearch ? m_hud.modelSearch->GetText() : "";
     // 同名检测：跨**提供商**相同 model 名 ⇒ 标黄 + 「同名×N」（同名跨家切换容易
     // 误点，这是唯一的防呆读数）。
@@ -1072,6 +1102,7 @@ void HarnessApp::RebuildModelPopupList() {
     int y = 0;
     int rows = 0;
     int hidden = 0;
+    int activeIdx = -1;
     for (const auto& pc : m_appConfig.providers) {
         // ★ 搜索命中：provider 的 id/显示名，或**任一**模型名。
         const bool provHit = q.empty() ||
@@ -1126,16 +1157,21 @@ void HarnessApp::RebuildModelPopupList() {
                 SetModelPopupOpen(false);
                 RequestModelSwitch(pid, name);
             });
+            if (isActive && activeIdx < 0) activeIdx = static_cast<int>(m_modelPopupEntries.size());
+            m_modelPopupEntries.push_back(ModelPopupEntry{row.get(), pc.id, m.name, dup > 1});
             m_hud.modelPopupList->AddChild(std::move(row));
             ++rows;
         }
+    }
+    if (!m_modelPopupEntries.empty()) {
+        UpdateModelPopupSelection(activeIdx >= 0 ? activeIdx : 0);
     }
     // 底注：溢出时说明还剩几项，否则回到常规说明。
     if (m_hud.modelPopupFoot) {
         m_hud.modelPopupFoot->SetText(
             hidden > 0
                 ? "另有 " + std::to_string(hidden) + " 项未显示——用搜索缩小范围"
-                : "仅 idle 发出 · 运行中自动排队（本轮输出完生效）");
+                : "↑↓ 选择 · Enter 切换 · 运行中自动排队");
     }
     if (rows == 0) {
         auto l = std::make_unique<ECDI::Label>("（无匹配——换个关键词，或去设置里加模型）");

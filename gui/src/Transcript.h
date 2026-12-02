@@ -11,6 +11,7 @@
 #include "ECDI/Widget/TextSpan.h"     // TextSpan / SpanStyle（码点索引空间）
 
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -220,10 +221,8 @@ std::vector<MarkdownSegment> ParseMarkdownSegments(const std::string& text);
 //     粗体 `**x**` / `__x__`      → `SpanStyle::weight = 700`
 //     斜体 `*x*` / `_x_`          → `SpanStyle::italic = true`（Phase 45）
 //     粗斜体 `***x***` / `___x___` → `weight = 700` + `italic = true`
-//     行内 code `` `x` ``          → `SpanStyle::family` + `foreground`
+//     行内 code `` `x` ``          → `SpanStyle::family` + `foreground` + `background`（Phase 48 / #90）
 //   `size` 覆盖虽然 Phase 45 已开，但本批**留位不用**（保版心行高稳定）。
-//   `background` 框架没有（`SpanStyle` 无此字段）⇒ 行内 code 画不出底色，
-//   已登记 `REQ-21`，见 `docs/ecdi-capability-requests.md`。
 //
 // ★ 为什么解析器住在这里而不是渲染侧：与 `ParseMarkdownSegments` 同一条纪律——
 //   纯函数、零副作用、探针可直接调。渲染侧只负责「把 spans 交给控件」。
@@ -232,8 +231,9 @@ std::vector<MarkdownSegment> ParseMarkdownSegments(const std::string& text);
 
 /// 行内 code 的视觉参数（由调用方按主题给；解析器只做拼接，不做取色）
 struct InlineCodeStyle {
-    std::string  family;                    // 等宽族（本仓恒 `kMonoFamily` = "Consolas"）
-    ECDI::Color  color;                     // 行内 code 前景色
+    std::string                 family;                         // 等宽族（本仓恒 `kMonoFamily` = "Consolas"）
+    ECDI::Color                 color;                          // 行内 code 前景色
+    std::optional<ECDI::Color>  background = std::nullopt;      // 行内 code 底色（可选，probeContrast 留空）
 };
 
 /// 行内解析结果：干净文本 + 已规范化的样式区间

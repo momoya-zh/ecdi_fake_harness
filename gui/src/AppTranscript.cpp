@@ -537,12 +537,15 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildBlockRow(const Block& block, RowR
             .borderColor = toolPlainBg});
         header->SetStretch(1);   // 标题弹性吃剩余宽，⤢ 靠右
         headRow->AddChild(std::move(header));
-        auto pv = std::make_unique<ECDI::Button>("⤢");
+        auto pv = std::make_unique<uikit::IconButton>(
+            uikit::Icon::Expand, "预览文件",
+            [this](uikit::TipButton* tb) { ShowTooltipFor(tb, tb->tip()); },
+            [this](uikit::TipButton*) { HideTooltip(); });
+        pv->SetSize(26, 24);
         pv->SetTextColor(Pick(m_options.probeContrast, kDarkMuted, kProbeInk));
         pv->SetFont(harness::SansFont(14.0f));
-        // ★★ 去卡片化后这里**刻意保留 hover**（与文本标题不同）：`⤢` 是个只有字形
-        //   的图标钮，没有文字语义、没有箭头可读，hover 是它唯一的"可点"信号。
-        //   文本标题不需要 hover —— 它左边有 `›`/`︿` 箭头，点下去展开体真的出现。
+        // ★★ 去卡片化后这里**刻意保留 hover**（与文本标题不同）：预览按钮是个
+        //   纯图标钮，hover 是它唯一的"可点"信号。
         pv->SetStyle(ECDI::ButtonStyleOverride{
             .background = toolPlainBg,
             .border = toolPlainBg,
@@ -1985,10 +1988,10 @@ void HarnessApp::RefreshEmptyGuide() {
     if (!m_hud.emptyGuide) {
         auto panel = std::make_unique<ECDI::Panel>();
         panel->SetStyle(ECDI::PanelStyleOverride{
-            .background = kPanel2,
-            .cornerRadius = harness::kRadiusCard,
-            .borderWidth = 1.0f,
-            .borderColor = kLine});
+            .background = kContentBg,
+            .cornerRadius = 0.0f,
+            .borderWidth = 0.0f,
+            .borderColor = kContentBg});
         panel->SetLayout(std::make_unique<ECDI::VerticalLayout>(8, false, 18));
         auto title = std::make_unique<ECDI::Label>("开始新对话");
         title->SetTextColor(kDarkInk);
@@ -2128,6 +2131,9 @@ void HarnessApp::ApplyInlineText(ECDI::TextWidget& widget, const std::string& te
     InlineCodeStyle codeStyle;
     codeStyle.family = harness::kMonoFamily;
     codeStyle.color = Pick(m_options.probeContrast, kDarkAccent, kProbeInk);
+    if (!m_options.probeContrast) {
+        codeStyle.background = kToolHeaderBg;
+    }
 
     const InlineRuns runs = ParseInlineRuns(text, codeStyle);
     if (HasInlineStyles(runs)) {

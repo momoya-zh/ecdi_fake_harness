@@ -226,14 +226,14 @@ inline Theme MakeLight() {
     t.contentBg  = ECDI::Color::FromRGBA8(255, 255, 255, 255);
     t.panel2     = ECDI::Color::FromRGBA8(243, 243, 245, 255);
     t.line       = ECDI::Color::FromRGBA8(232, 232, 236, 255);
-    // 文字（--ink #23262e / --muted #6b7078 / --blue #596de8）
+    // 文字与强调色（浅色统一为极简炭灰中性色系）
     t.darkInk    = ECDI::Color::FromRGBA8(32, 32, 36, 255);
     t.darkMuted  = ECDI::Color::FromRGBA8(105, 105, 113, 255);
     t.darkAccent = ECDI::Color::FromRGBA8(40, 40, 46, 255);
     t.accentInk  = ECDI::Color::FromRGBA8(40, 40, 46, 255);
-    // 状态（--green #28966b；error 取深一档保证白底可读）
+    // 状态（--green #28966b；runDark 与浅色中性强调色对齐；error 取深一档保证白底可读）
     t.okDark     = ECDI::Color::FromRGBA8(36, 125, 89, 255);
-    t.runDark    = ECDI::Color::FromRGBA8(89, 109, 232, 255);
+    t.runDark    = ECDI::Color::FromRGBA8(40, 40, 46, 255);
     t.errorDark  = ECDI::Color::FromRGBA8(180, 66, 58, 255);
     t.warn       = ECDI::Color::FromRGBA8(138, 100, 32, 255);   // --amber-strong
     t.warnInk    = ECDI::Color::FromRGBA8(255, 255, 255, 255);  // 琥珀实心钮上的白字
@@ -272,8 +272,8 @@ inline Theme MakeLight() {
     t.denyInk   = ECDI::Color::FromRGBA8(122, 90, 30, 255);
     t.denyHover = ECDI::Color::FromRGBA8(246, 236, 216, 255);
     t.allowHover = ECDI::Color::FromRGBA8(116, 84, 26, 255);   // 比常态**深**一档：白字要一直读得清
-    // 按钮
-    t.btnPrimary        = ECDI::Color::FromRGBA8(24, 24, 27, 255);   // #4c60d7，白字 5.30:1
+    // 按钮（浅色主钮采用极简炭黑填充 + 白字）
+    t.btnPrimary        = ECDI::Color::FromRGBA8(24, 24, 27, 255);
     t.btnPrimaryHover   = ECDI::Color::FromRGBA8(55, 55, 60, 255);
     t.btnPrimaryPressed = ECDI::Color::FromRGBA8(10, 10, 12, 255);
     t.btnPrimaryInk     = ECDI::Color::FromRGBA8(255, 255, 255, 255);

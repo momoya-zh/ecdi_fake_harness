@@ -1476,6 +1476,7 @@ private:
     void CloseModelPopup();              // 关 + 四个句柄置空（销毁在帧末，置空必须同步）
     void RepositionModelPopup();         // 锚顶栏 chip：右缘对齐 + 下沿 6px（Relayout 里跟随）
     void RebuildModelPopupList();        // 按搜索词重建行（开窗 + 搜索变化时）
+    void UpdateModelPopupSelection(int newIdx);
     void UpdateModelChip();              // chip 文本（提供商 › 模型 · N% ▾）
     std::unique_ptr<ECDI::Widget> BuildThinkingPopup();
     void SetThinkingPopupOpen(bool open);
@@ -2121,6 +2122,15 @@ private:
     void RunJumpProbe();
     // 脏检查缓存：上次刷新时的 offset（DirtyRefreshJumpButton 用）。
     int m_jumpLastOffsetY = -1;
+
+    struct ModelPopupEntry {
+        ECDI::Button* btn = nullptr;
+        std::string providerId;
+        std::string modelName;
+        bool isDup = false;
+    };
+    std::vector<ModelPopupEntry> m_modelPopupEntries;
+    int m_modelPopupSelIdx = -1;
 
     // ★★ P4 Phase B（--key-probe，2026-10-25）：全局快捷键判据。
     //   形状同 RunJumpProbe：同步跑完即 Exit。

@@ -146,6 +146,8 @@ void HarnessApp::InvalidateViewHandles() {
     m_pendingPromptViews.clear();
     m_agentTabBtns.clear();
     m_renderedAgentBannerId.clear();
+    m_modelPopupEntries.clear();
+    m_modelPopupSelIdx = -1;
     m_hud = Hud{};
     m_counting = nullptr;
     m_scroll = nullptr;
@@ -296,11 +298,11 @@ void HarnessApp::RebuildUi() {
 
 // 顶栏 HUD（hi-fi .titlebar）：≡ | harness | 会话 chip | 后端 chip | … | 行模式 chip | 圆点+状态
 void HarnessApp::BuildTopBar(ECDI::Widget& root) {
-    auto bar = std::make_unique<ECDI::Panel>();
+    auto bar = std::make_unique<uikit::EdgePanel>(kLine, uikit::EdgePanel::Edges{.bottom = true});
     bar->SetSize(1000, 36);
     bar->SetStyle(ECDI::PanelStyleOverride{
         .background = harness::kDarkTopBg,
-        .borderWidth = 1.0f, .borderColor = kLine});
+        .borderWidth = 0.0f});
     bar->SetLayout(std::make_unique<ECDI::HorizontalLayout>(10, true, 8));
 
     // ★★ Step 2（2026-10-19）：`≡` 原本是 `Label`——**点不到**（Label 没有
@@ -543,12 +545,12 @@ void HarnessApp::BuildTopBar(ECDI::Widget& root) {
 
 // 状态栏（hi-fi .statusbar）：圆点+状态 | 消息数 | tokens | 重绘（Composer 已收进中栏）
 void HarnessApp::BuildBottom(ECDI::Widget& root) {
-    auto status = std::make_unique<ECDI::Panel>();
+    auto status = std::make_unique<uikit::EdgePanel>(kLine, uikit::EdgePanel::Edges{.top = true});
     m_hud.statusBar = status.get();
     status->SetSize(1000, 26);
     status->SetStyle(ECDI::PanelStyleOverride{
         .background = harness::kDarkTopBg,
-        .borderWidth = 1.0f, .borderColor = kLine});
+        .borderWidth = 0.0f});
     status->SetLayout(std::make_unique<ECDI::HorizontalLayout>(14, true, 6));
 
     status->AddChild(uikit::DotCell(7, kOkDark, 14, &m_hud.sbDot));

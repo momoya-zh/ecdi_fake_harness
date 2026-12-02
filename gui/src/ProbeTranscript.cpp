@@ -1772,6 +1772,31 @@ void HarnessApp::RunMdProbe() {
         add("render-table-inline-code-no-clip", ok, note);
     }
 
+    // 31. inline-code-background：REQ-21（SpanStyle::background）透传至行内 code span，非 code 与未设底色均不污染
+    {
+        const ECDI::Color fg = ECDI::Color::FromRGBA8(1, 2, 3);
+        const ECDI::Color bg = ECDI::Color::FromRGBA8(10, 20, 30);
+        InlineCodeStyle csWithBg;
+        csWithBg.family = "Consolas";
+        csWithBg.color = fg;
+        csWithBg.background = bg;
+        const InlineRuns r1 = ParseInlineRuns("运行 `git status` 和 **粗体**", csWithBg);
+        const bool withBgOk =
+            r1.spans.size() == 2 &&
+            r1.spans[0].style.background.has_value() && *r1.spans[0].style.background == bg &&
+            !r1.spans[1].style.background.has_value();
+
+        InlineCodeStyle csNoBg;
+        csNoBg.family = "Consolas";
+        csNoBg.color = fg;
+        const InlineRuns r2 = ParseInlineRuns("运行 `git status`", csNoBg);
+        const bool noBgOk = r2.spans.size() == 1 && !r2.spans[0].style.background.has_value();
+
+        add("inline-code-background", withBgOk && noBgOk,
+            "withBgOk=" + std::to_string(withBgOk ? 1 : 0) +
+            " noBgOk=" + std::to_string(noBgOk ? 1 : 0));
+    }
+
     if (m_application) m_application->Exit();
 }
 

@@ -51,22 +51,22 @@
 
 | 规范 Token | 语义说明 | Dark (RGBA8) | Light (RGBA8 / Hex) | 现有代码映射 (`Theme.h`) |
 |---|---|---|---|---|
-| **Color.Accent** | 品牌主强调色、运行中指示、焦点高亮边框 | `(91, 157, 255, 255)` | `(89, 109, 232, 255)` `#596de8` | `kDarkAccent` / `kRunDark` |
-| **Color.OnAccent.Text** | 浅底/透明底上的强调文字链接 | `(207, 225, 255, 255)` | `(76, 96, 215, 255)` `#4c60d7` | `kAccentInk` |
-| **Color.PrimaryBtn** | 主操作按钮填充（发送 / 确认） | `(91, 157, 255, 255)` | `(76, 96, 215, 255)` `#4c60d7` | `kBtnPrimary` |
-| **Color.PrimaryBtn.Hover** | 主操作按钮悬停态 | `(124, 177, 255, 255)` | `(91, 110, 224, 255)` | `kBtnPrimaryHover` |
-| **Color.PrimaryBtn.Pressed** | 主操作按钮按下态 | `(74, 138, 240, 255)` | `(63, 82, 196, 255)` | `kBtnPrimaryPressed` |
-| **Color.OnPrimaryBtn** | 主操作按钮前景文字（必须满足 ≥ 4.5:1） | `(11, 18, 32, 255)` | `(255, 255, 255, 255)` `#ffffff` | `kBtnPrimaryInk` |
-| **Color.OnSurface.Primary** | 正文、标题、输入框文本（Light 下对比度 > 15:1） | `(230, 233, 239, 255)` | `(35, 38, 46, 255)` `#23262e` | `kDarkInk` |
-| **Color.OnSurface.Secondary** | 次要信息、时间戳、分组标题、常规图标（Light ≥ 4.5:1） | `(154, 162, 177, 255)` | `(107, 112, 120, 255)` `#6b7078` | `kDarkMuted` |
-| **Color.OnSurface.Disabled** | 禁用按钮与不可交互文本 | `(96, 102, 114, 255)` | `(168, 173, 184, 255)` | `kBtnDisabledInk` |
+| **Color.Accent** | 强调色、活跃标记、分割条悬停高亮（浅色统一极简炭灰，深色冷蓝） | `(110, 160, 255, 255)` | `(40, 40, 46, 255)` `#28282e` | `kDarkAccent` / `kRunDark` |
+| **Color.OnAccent.Text** | 浅底/透明底上的强调文字链接 | `(205, 222, 255, 255)` | `(40, 40, 46, 255)` `#28282e` | `kAccentInk` |
+| **Color.PrimaryBtn** | 主操作按钮填充（发送 / 确认，两主题统一高对比极简中性风） | `(236, 236, 238, 255)` | `(24, 24, 27, 255)` `#18181b` | `kBtnPrimary` |
+| **Color.PrimaryBtn.Hover** | 主操作按钮悬停态 | `(255, 255, 255, 255)` | `(55, 55, 60, 255)` `#37373c` | `kBtnPrimaryHover` |
+| **Color.PrimaryBtn.Pressed** | 主操作按钮按下态 | `(200, 200, 205, 255)` | `(10, 10, 12, 255)` `#0a0a0c` | `kBtnPrimaryPressed` |
+| **Color.OnPrimaryBtn** | 主操作按钮前景文字（必须满足 ≥ 4.5:1） | `(20, 20, 22, 255)` | `(255, 255, 255, 255)` `#ffffff` | `kBtnPrimaryInk` |
+| **Color.OnSurface.Primary** | 正文、标题、输入框文本（Light 下对比度 > 15:1） | `(236, 236, 238, 255)` | `(32, 32, 36, 255)` `#202024` | `kDarkInk` |
+| **Color.OnSurface.Secondary** | 次要信息、时间戳、分组标题、常规图标（Light ≥ 4.5:1） | `(150, 150, 158, 255)` | `(105, 105, 113, 255)` `#696971` | `kDarkMuted` |
+| **Color.OnSurface.Disabled** | 禁用按钮与不可交互文本 | `(100, 100, 108, 255)` | `(170, 170, 178, 255)` | `kBtnDisabledInk` |
 
 ### 3.2 对话与决策语义色（Conversation & Decision）
 
 | 规范 Token | 语义说明 | Dark | Light | 现有代码映射 |
 |---|---|---|---|---|
-| **Color.UserBubble.Bg** | 用户消息气泡填充（淡淡的冷蓝倾向，区分于智能体） | `(38, 52, 73, 255)` | `(238, 240, 255, 255)` | `kUserBg` |
-| **Color.UserBubble.Border** | 用户消息气泡描边 | `(58, 80, 110, 255)` | `(216, 221, 250, 255)` | `kUserBorder` |
+| **Color.UserBubble.Bg** | 用户消息气泡填充（中性微灰，区分于智能体平铺正文） | `(42, 42, 46, 255)` | `(242, 242, 245, 255)` | `kUserBg` |
+| **Color.UserBubble.Border** | 用户消息气泡描边 | `(54, 54, 59, 255)` | `(231, 231, 236, 255)` | `kUserBorder` |
 | **Color.Success** | 完成状态点、已允许审计标记、tool 成功态 | `(63, 191, 127, 255)` | `(36, 125, 89, 255)` | `kOkDark` |
 | **Color.Error** | 错误提示、已拒绝标记、失败状态 | `(224, 86, 74, 255)` | `(180, 66, 58, 255)` | `kErrorDark` |
 | **Color.Warning** | 未知 `kind` 边框提示、同名模型警告、权限按钮强调 | `(224, 163, 60, 255)` | `(138, 100, 32, 255)` | `kWarn`（前景 `kWarnInk`：深 `(34,26,12)` / 浅白） |

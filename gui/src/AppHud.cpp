@@ -344,8 +344,15 @@ void HarnessApp::Relayout() {
                 if (r.headerBtn) {
                     const int headW = r.ask ? std::max(80, innerW - kRowPadX - 168)
                                             : innerW - 2 * kRowPadX;
-                    r.headerBtn->SetSize(headW, kHeaderH);
-                    r.headerBtn->SetPosition(kRowPadX, 2);
+                    if (r.headerBtn->GetParent() && r.headerBtn->GetParent() != r.panel) {
+                        ECDI::Widget* headRow = r.headerBtn->GetParent();
+                        headRow->SetSize(headW, kHeaderH);
+                        headRow->SetPosition(kRowPadX, 2);
+                        headRow->Arrange();
+                    } else {
+                        r.headerBtn->SetSize(headW, kHeaderH);
+                        r.headerBtn->SetPosition(kRowPadX, 2);
+                    }
                 }
                 if (r.body) {
                     if ((r.expanded || r.ask) && (r.lastBodyW != bodyW || r.lastBodyH != bodyH)) {
@@ -1206,7 +1213,7 @@ void HarnessApp::SyncHeadTitlesWidth() {
     const int contExtra = (m_hud.continueBtn && m_hud.continueBtn->IsVisible())
                               ? (m_hud.continueBtn->GetWidth() + 8)
                               : 0;
-    const int reserved = 2 * harness::kPadFrame + btnW * 3 + 8 * 4 + 10 + contExtra;
+    const int reserved = 2 * 8 + btnW * 3 + 8 * 4 + 10 + contExtra;
 
     int tw = head->GetWidth() - reserved;
     if (tw > cap) tw = cap;
@@ -1628,7 +1635,7 @@ void HarnessApp::RefreshHud() {
             if (m_devMode) {
                 m_promptBar->SetHint("Enter 发送 · Shift+Enter 换行", kDarkMuted);
             } else if (stateText == "waiting" || m_sess->waitForAnswer) {
-                m_promptBar->SetHint("● 请先在上方对话中点击「允许」或「拒绝」", kWarn);
+                m_promptBar->SetHint("● 请点击「允许 / 拒绝」，或按 Alt+Y 允许 / Alt+N 拒绝", kWarn);
             } else if (stateText == "running") {
                 m_promptBar->SetHint("● 正在生成回复… 可点击右侧「停止」中断", kDarkMuted);
             } else {

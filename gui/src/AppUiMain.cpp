@@ -245,7 +245,7 @@ void HarnessApp::BuildSidebar(ECDI::Panel& main) {
     side->SetSize(m_sidebarWidth, 100);
     side->SetStyle(ECDI::PanelStyleOverride{
         .background = kSidebarBg,
-        .borderWidth = 1.0f, .borderColor = kLine});
+        .borderWidth = 0.0f});
     side->SetLayout(std::make_unique<ECDI::VerticalLayout>(harness::kRowGapSide, true,
                                                            harness::kSidebarPad));
 
@@ -447,13 +447,14 @@ void HarnessApp::BuildConversationHead() {
     //   这一整批图标在两个主题的 face 里**都没有字形**（`.scratch/symcand.py` 实测）
     //   ⇒ 落地为**文字按钮**（诚实降级：不画没有字形的图标）。
     {
-        auto head = std::make_unique<ECDI::Panel>();
-        head->SetSize(600, 76);
+        auto head = std::make_unique<uikit::EdgePanel>(
+            m_options.probeContrast ? kProbeBg : kLine,
+            uikit::EdgePanel::Edges{.bottom = true});
+        head->SetSize(600, 60);
         head->SetStyle(ECDI::PanelStyleOverride{
             .background = m_options.probeContrast ? kProbeBg : kContentBg,
-            .borderWidth = 1.0f,
-            .borderColor = m_options.probeContrast ? kProbeBg : kLine});
-        head->SetLayout(std::make_unique<ECDI::HorizontalLayout>(8, true, harness::kPadFrame));
+            .borderWidth = 0.0f});
+        head->SetLayout(std::make_unique<ECDI::HorizontalLayout>(8, true, 8));
 
         // 标题（拉丁 = 夹具名，可用 Semibold 出口）+ 元信息
         auto titles = std::make_unique<ECDI::Panel>();
@@ -486,9 +487,12 @@ void HarnessApp::BuildConversationHead() {
         head->AddChild(std::move(grow));
 
         // ★★ L2 持久化：只读会话顶部「继续」按钮
-        auto contBtn = std::make_unique<ECDI::Button>("⎘ 继续");
+        auto contBtn = std::make_unique<uikit::TipButton>(
+            "继续", "基于当前只读记录新建对话继续",
+            [this](uikit::TipButton* tb) { ShowTooltipFor(tb, tb->tip()); },
+            [this](uikit::TipButton*) { HideTooltip(); });
         m_hud.continueBtn = contBtn.get();
-        contBtn->SetSize(64, 24);
+        contBtn->SetSize(56, 24);
         contBtn->SetFont(harness::SansFont(harness::kFontSmall));
         contBtn->SetTextColor(kBtnPrimaryInk);
         contBtn->SetStyle(ECDI::ButtonStyleOverride{
@@ -1190,7 +1194,7 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildModelPopup() {
     list->SetPosition(kModelPopupPadX, kModelPopupListY);
     pop->AddChild(std::move(list));
     auto foot = std::make_unique<ECDI::Label>(
-        "仅 idle 发出 · 运行中自动排队（本轮输出完生效）");
+        "↑↓ 选择 · Enter 切换 · 运行中自动排队");
     m_hud.modelPopupFoot = foot.get();
     foot->SetTextColor(kDarkMuted);
     foot->SetFont(harness::SansFont(harness::kFontMicro));
@@ -1377,7 +1381,10 @@ void HarnessApp::BuildDockedAskBar() {
     });
     card->AddChild(std::move(locate));
 
-    auto allow = std::make_unique<ECDI::Button>("允许");
+    auto allow = std::make_unique<uikit::TipButton>(
+        "允许", "允许本次操作（Alt+Y）",
+        [this](uikit::TipButton* tb) { ShowTooltipFor(tb, tb->tip()); },
+        [this](uikit::TipButton*) { HideTooltip(); });
     m_hud.dockedAskAllow = allow.get();
     allow->SetSize(60, 28);
     allow->SetTextColor(kBtnPrimaryInk);
@@ -1398,7 +1405,10 @@ void HarnessApp::BuildDockedAskBar() {
     });
     card->AddChild(std::move(allow));
 
-    auto deny = std::make_unique<ECDI::Button>("拒绝");
+    auto deny = std::make_unique<uikit::TipButton>(
+        "拒绝", "拒绝本次操作（Alt+N）",
+        [this](uikit::TipButton* tb) { ShowTooltipFor(tb, tb->tip()); },
+        [this](uikit::TipButton*) { HideTooltip(); });
     m_hud.dockedAskDeny = deny.get();
     deny->SetSize(60, 28);
     deny->SetTextColor(kDarkInk);
@@ -1527,11 +1537,10 @@ void HarnessApp::BuildInspector(ECDI::Panel& main) {
     insp->SetSize(m_inspectorWidth, 100);
     insp->SetStyle(ECDI::PanelStyleOverride{
         .background = kInspBg,
-        .borderWidth = 1.0f, .borderColor = kLine});
-    // ★ UI #1：检视栏容器外层留 1px 描边内边距，内部铺满 ScrollView；
-    //   各卡片摆进 ScrollView::GetContentView()，小屏/展开多卡时竖向可滚，
-    //   宽度随 SyncInspectorLayout() 扣掉 kScrollBarThickness 自动回弹。
-    insp->SetLayout(std::make_unique<ECDI::VerticalLayout>(0, true, 1));
+        .borderWidth = 0.0f});
+    // ★ UI #1：检视栏容器不再重复描边（由 left/right SplitterBar 画 1px 分隔线），
+    //   内部铺满 ScrollView；各卡片摆进 ScrollView::GetContentView()。
+    insp->SetLayout(std::make_unique<ECDI::VerticalLayout>(0, true, 0));
     auto sv = std::make_unique<ECDI::ScrollView>();
     m_hud.inspectorSv = sv.get();
     sv->SetSize(std::max(1, m_inspectorWidth - 2), 100);

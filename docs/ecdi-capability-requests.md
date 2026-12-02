@@ -38,7 +38,7 @@
 
 ---
 
-## §2 条目（★ REQ-01/02/03/04 = harness 侧，**均已闭合**；**REQ-03 于 2026-10-24 以「推 + 拉兜底」落地——`PostToUi` 首个框架外真实消费者**；REQ-05 已闭合；**REQ-08 已闭合（2026-10-16，Phase 33）**；**REQ-06 已裁决结案（2026-10-17，③ 记为已知现状）**；**REQ-09 已闭合（2026-10-17，ECDI 当日修复 + 验收 8/8）**；**REQ-10 ✅ **已闭合（2026-10-24 当日：ECDI Phase 36 全链收口——三批 `762c483`/`e394514`/`e163357` + 五链 497/497 + 五处台账同步；`Font` 表达力；★ 2026-10-24 ECDI 侧核验属实并登记 deferred #70）**；**REQ-11 ✅ 已闭合（2026-10-30 对账补记：ECDI 侧 `#71` 已于 2026-10-25 实施——GDI 链 `DrawText` / `DrawFocusRect` 补 alpha 消费；★ 原「推后」判据**未触发**即被 ECDI 侧主动关闭，如实留痕）**；**REQ-12 已闭合（2026-10-21 当日：ECDI 订正多行 preferred 语义 + 本仓收敛回框架）**；**REQ-13 已闭合（2026-10-23，ECDI 落地 `Window::SetMinimumSize` + 本仓收敛删回弹绕行）**；**REQ-14 ✅ 已闭合（2026-10-27 当日：ECDI Phase 37 `VerticalAlignment`/`TextBoxStyle::verticalAlign`/`GetTextTopInset` 落地 + 本仓 7 框收敛 + `--valign-probe` 7/7 进门；★ 判据走公开 `GetCaretClientGeometry`，padding 代数消去）**；**REQ-15 ✅ 已闭合（2026-10-31 当日：ECDI Phase 38 兑现编辑器内软折行 + 本仓两处开启 SetWordWrap(true) + --grow-probe 三相 12/12 进门闭合）**；**REQ-16 ✅ 已闭合（2026-11-01 当日：ECDI Button::AnimateBackgroundTo 修正快速移出时漏 Cancel 旧动画导致 hover 残留缺陷 + ECDI 侧单测 Widget.ButtonFastHoverLeaveCancelsAnimation 闭合）**）；**REQ-20 🔄 开放（2026-11-07 登记：段内内联样式 styled spans 能力缺口；★ 同日 ECDI 裁决已回：重启条件成立、富文本另立项 = ECDI deferred **#88**，Phase 号待排；块级全套先行见 rich-content-plan §G）**；**★ 2026-11-08 ECDI 侧已交付、本仓待消费**：ECDI `#88` / Phase 44（`008daff` batch2）落地 `TextWidget::SetStyledText(const std::string&, const std::vector<TextSpan>&)` + `SpanStyle` + `TextSpan`（`third_party/ecdi/include/ECDI/Widget/TextSpan.h`）。**★★ 验收口径必须收窄**：`SpanStyle` 只有 `family`/`weight`/`foreground` 三个 optional，头注释明文「严禁包含 size（闸门 3）或**斜体**（闸门 2 / L44-8）」⇒ 本仓能兑现的是**粗体**（`weight=700`）与**行内 code**（`family=Consolas`+`foreground`）两件，**斜体永远不生效**、**字号不可变**。§G 原文「粗体/斜体/行内 code 三件套」须按此改写。链路已核验：`ECDI.lib` 符号表含 `SetStyledText` 与 `ClampAndValidateSpans`，安装头与 ECDI 源树 **102/102 逐字节相同**，重链 35/35 成功、demo 基线 8/19/43 不变。**本仓尚未改任何与 styled spans 相关的代码。** ★★ **2026-11-09 更新**：本仓**已消费**——粗体（`**x**` / `__x__`）与行内 code（`` `x` ``）上线（`ParseInlineRuns` + `--md-probe` 11 个 inline 相 + `ApplyInlineText` 三路接入），**斜体按用户裁定暂不做**（`*x*` 按原文保留），`size` 留位不用；同批登记 **REQ-21**（`SpanStyle` 缺 `background` ⇒ 行内 code 无底色）。详见 `rich-content-plan.md` §H；**REQ-22 🔄 开放（2026-11-11 登记：`Widget::AutoSize` 浮点高度 `static_cast<int>` 向零截断导致的亚像素裁切风险 / 框架欠缺 rounding policy）**；**REQ-23 🔄 开放（2026-11-14 登记：GDI 链混合字体 `RunSlice` 未按基线对齐，行内 code `Consolas` 相对 `Noto Sans SC` 偏高 ~2–3px）**；**REQ-24 🔄 开放（2026-11-14 登记：GDI 链 `Noto Sans SC @ 15` 的 `tmHeight(21) > LineHeight(18)` 导致单行/末行字母下伸部 `g/j/p/q/y` 被 `PushClip` 裁切）**。
+## §2 条目（★ REQ-01/02/03/04 = harness 侧，**均已闭合**；**REQ-03 于 2026-10-24 以「推 + 拉兜底」落地——`PostToUi` 首个框架外真实消费者**；REQ-05 已闭合；**REQ-08 已闭合（2026-10-16，Phase 33）**；**REQ-06 已裁决结案（2026-10-17，③ 记为已知现状）**；**REQ-09 已闭合（2026-10-17，ECDI 当日修复 + 验收 8/8）**；**REQ-10 ✅ **已闭合（2026-10-24 当日：ECDI Phase 36 全链收口——三批 `762c483`/`e394514`/`e163357` + 五链 497/497 + 五处台账同步；`Font` 表达力；★ 2026-10-24 ECDI 侧核验属实并登记 deferred #70）**；**REQ-11 ✅ 已闭合（2026-10-30 对账补记：ECDI 侧 `#71` 已于 2026-10-25 实施——GDI 链 `DrawText` / `DrawFocusRect` 补 alpha 消费；★ 原「推后」判据**未触发**即被 ECDI 侧主动关闭，如实留痕）**；**REQ-12 已闭合（2026-10-21 当日：ECDI 订正多行 preferred 语义 + 本仓收敛回框架）**；**REQ-13 已闭合（2026-10-23，ECDI 落地 `Window::SetMinimumSize` + 本仓收敛删回弹绕行）**；**REQ-14 ✅ 已闭合（2026-10-27 当日：ECDI Phase 37 `VerticalAlignment`/`TextBoxStyle::verticalAlign`/`GetTextTopInset` 落地 + 本仓 7 框收敛 + `--valign-probe` 7/7 进门；★ 判据走公开 `GetCaretClientGeometry`，padding 代数消去）**；**REQ-15 ✅ 已闭合（2026-10-31 当日：ECDI Phase 38 兑现编辑器内软折行 + 本仓两处开启 SetWordWrap(true) + --grow-probe 三相 12/12 进门闭合）**；**REQ-16 ✅ 已闭合（2026-11-01 当日：ECDI Button::AnimateBackgroundTo 修正快速移出时漏 Cancel 旧动画导致 hover 残留缺陷 + ECDI 侧单测 Widget.ButtonFastHoverLeaveCancelsAnimation 闭合）**）；**REQ-20 🔄 开放（2026-11-07 登记：段内内联样式 styled spans 能力缺口；★ 同日 ECDI 裁决已回：重启条件成立、富文本另立项 = ECDI deferred **#88**，Phase 号待排；块级全套先行见 rich-content-plan §G）**；**★ 2026-11-08 ECDI 侧已交付、本仓待消费**：ECDI `#88` / Phase 44（`008daff` batch2）落地 `TextWidget::SetStyledText(const std::string&, const std::vector<TextSpan>&)` + `SpanStyle` + `TextSpan`（`third_party/ecdi/include/ECDI/Widget/TextSpan.h`）。**★★ 验收口径必须收窄**：`SpanStyle` 只有 `family`/`weight`/`foreground` 三个 optional，头注释明文「严禁包含 size（闸门 3）或**斜体**（闸门 2 / L44-8）」⇒ 本仓能兑现的是**粗体**（`weight=700`）与**行内 code**（`family=Consolas`+`foreground`）两件，**斜体永远不生效**、**字号不可变**。§G 原文「粗体/斜体/行内 code 三件套」须按此改写。链路已核验：`ECDI.lib` 符号表含 `SetStyledText` 与 `ClampAndValidateSpans`，安装头与 ECDI 源树 **102/102 逐字节相同**，重链 35/35 成功、demo 基线 8/19/43 不变。**本仓尚未改任何与 styled spans 相关的代码。** ★★ **2026-11-09 更新**：本仓**已消费**——粗体（`**x**` / `__x__`）与行内 code（`` `x` ``）上线（`ParseInlineRuns` + `--md-probe` 11 个 inline 相 + `ApplyInlineText` 三路接入），**斜体按用户裁定暂不做**（`*x*` 按原文保留），`size` 留位不用；同批登记 **REQ-21**（`SpanStyle` 缺 `background` ⇒ 行内 code 无底色）。详见 `rich-content-plan.md` §H；**REQ-21 ✅ 已闭合（2026-12-02 对账闭合：ECDI `#90` / Phase 48 `7f1f49a` 已入 `third_party/ecdi`，本仓 `InlineCodeStyle::background` 已接入 `SpanStyle::background`）**；**REQ-22 ✅ 已闭合（2026-12-02 对账闭合：ECDI `#93` `36bb02d` 已落地 `std::ceil` rounding policy）**；**REQ-23 ✅ 已闭合（2026-12-02 对账闭合：ECDI `#91` `36bb02d` 已扩维 `LineBoxGuardActive` 对齐 GDI 混排基线）**；**REQ-24 ✅ 已闭合（2026-12-02 对账闭合：ECDI `#92` `36bb02d` 已引入 `TextMeasurer::Descent` 防止 GDI `Noto Sans SC` 下伸部裁切）**。
 > ★ 2026-10-13 晚补记：思维链（reasoning）暴露的**协议空白**与一条**候选 ECDI 需求被复核否决**（见 §2 末尾「思维链与未知 kind」小节）。
 > ★★ 2026-10-14 更新：该**协议空白已由协议 v2 闭合**（`kind:"reasoning"` 一等公民 + I8 + §7 渲染形态）；
 > 同时**首次测得**「折叠省下多少」（收起 vs 可见 = 65.0 vs 139.2 文本命令/帧，**2.14×**）。详见同一小节。
@@ -913,15 +913,15 @@ ApplyBorder，焦点两态共用一入口）· 设置 BaseURL/API-key/模型名 
 
 ---
 
-### REQ-21 🔄 `SpanStyle` 缺 `background` —— 行内 code 画不出底色块
+### REQ-21 ✅ `SpanStyle::background` —— 行内 code 底色块（**ECDI `#90` / Phase 48 已交付 · 本仓已接入闭合**）
 
-> 立案：2026-11-09（本仓消费 Phase 44/45 的 styled spans 时暴露）。同批用户裁定
-> 「background 问题先登记」⇒ 行内 code **不等它**，以「等宽 + 前景色」先上线。
+> 立案：2026-11-09（本仓消费 Phase 44/45 的 styled spans 时暴露）。
+> 闭合：2026-12-02 对账确认 ECDI `#90`（Phase 48 `7f1f49a`，合入 `third_party/ecdi`）已实现 `SpanStyle::background`（`background → selection → DrawText`），本仓同步在 `InlineCodeStyle` / `ParseInlineRuns` / `ApplyInlineText` 接入 `kToolHeaderBg` 底色并补齐 `--md-probe` `inline-code-background` 判据。
 
 | 项 | 内容 |
 |---|---|
 | 原编号 | 2026-11-09 富内容 §H 消费时发现（`docs/rich-content-plan.md` §H） |
-| 状态 | 🔄 **开放**（能力缺口；**不阻断**行内 code——本仓已用等宽 + 前景色兑现，底色属「观感维度」缺失） |
+| 状态 | ✅ **已闭合（2026-12-02，ECDI `#90` 交付 + 本仓消费接入）** |
 | 归属 | **ECDI 侧（能力缺口，非缺陷）**。已按 §1.1 核实到安装头：`third_party/ecdi/include/ECDI/Widget/TextSpan.h:15-23` 的 `SpanStyle` 只有 `family` / `weight` / `foreground` / `italic` / `size` **五个 optional，没有 background**（Phase 45 `eb2106a` 后逐字复核） |
 | 缺口（一句话） | markdown 行内 code（`` `x` ``）的标准观感是「等宽 + 浅底色块」，而 span 只能覆盖字族/字重/斜体/字号/前景色——**底色块在框架里没有表达方式** |
 | 消费者证据 | 本仓 2026-11-09 落地的 `ParseInlineRuns`（`gui/src/Transcript.cpp`）产出的 code span；渲染侧 `HarnessApp::ApplyInlineText`（`AppTranscript.cpp`）；判据 `--md-probe` 的 `inline-code` / `inline-mixed` / `inline-code-literal` 三相 |
@@ -932,15 +932,15 @@ ApplyBorder，焦点两态共用一入口）· 设置 BaseURL/API-key/模型名 
 
 ---
 
-### REQ-22 🔄 `Widget::AutoSize` 浮点高度向零截断导致亚像素裁切风险（欠缺 rounding policy）
+### REQ-22 ✅ `Widget::AutoSize` 浮点高度向零截断导致亚像素裁切风险（**ECDI `#93` 已修复闭合**）
 
 > 立案：2026-11-10/11（排查数字列表项多行与引用块底部裁切时暴露与定性）。
-> 归属核实：ECDI 侧框架层缺陷/策略缺失。
+> 闭合：2026-12-02 对账确认 ECDI `#93`（`36bb02d`，`Widget.cpp:580-588` 改为 `std::ceil` + `1e-4f` 浮点噪声容忍）已合入 `third_party/ecdi`。
 
 | 项 | 内容 |
 |---|---|
 | 原编号 | 2026-11-10 富文本多行列表项/段落裁切排查时暴露（`rich-content-plan.md` §H） |
-| 状态 | 🔄 **开放**（框架层设计缺陷 / 欠缺 rounding policy；**不阻断**应用层运行） |
+| 状态 | ✅ **已闭合（2026-12-02 对账：ECDI `#93` `36bb02d` 已入 `third_party/ecdi`）** |
 | 归属 | **ECDI 侧（框架实现）**。已按 §1.1 核实到 ECDI 源码仓：<br>① `Widget.cpp:574-589`：`Widget::AutoSize` 计算控件尺寸，实现通过 `static_cast<int>(preferred.height)` 向零截断，其源码注释自承「v1 无 rounding policy」；<br>② `TextWidget.cpp:625`：`totalHeight = lineHeight * lines.size()`（`float` 类型）；<br>③ `TextWidget.cpp:697-703`：`DrawTextContent` 绘制时按同一个 float `lineHeight` 逐行向下推进 |
 | 缺口（一句话） | 当文本行高落到小数（如在高 DPI / 非整数缩放或特定字号/字族下），`totalHeight` 会有非零小数部分；`Widget::AutoSize` 用 `static_cast<int>` 向零截断使盒高比内容小不到 1px，底层 `PushClip` 导致末行底部被自裁 |
 | 消费者证据 | 本仓转录区渲染 `AppHud.cpp:445`（列表正文）、`:512`（引用正文）、`:529`（段落/标题正文）的 `body->AutoSize()`。在 96 DPI / 整数行高下通常为整数而不触发；但在非整数行高下存在亚像素裁切 |
@@ -951,15 +951,15 @@ ApplyBorder，焦点两态共用一入口）· 设置 BaseURL/API-key/模型名 
 
 ---
 
-### REQ-23 🔄 GDI 链混合字体 `RunSlice` 未按基线对齐（行内 code 偏高 ~2–3px）
+### REQ-23 ✅ GDI 链混合字体 `RunSlice` 未按基线对齐（**ECDI `#91` 已修复闭合**）
 
 > 立案：2026-11-14（用户目视反馈「输出文本的蓝字比正常输出文本高了 2px 的样子」）。
-> 归属核实：ECDI 侧 GDI 文本绘制路径。
+> 闭合：2026-12-02 对账确认 ECDI `#91`（`36bb02d`，`TextWidget.cpp:358-394` 将 `LineBoxGuardActive()` 扩维至任意改变 `Font` 四字段的 span）已合入 `third_party/ecdi`。
 
 | 项 | 内容 |
 |---|---|
 | 原编号 | 2026-11-14 富内容行内 code 视觉排查（`ApplyInlineText`） |
-| 状态 | 🔄 **开放**（GDI 链排版视觉缺陷；**不阻断**使用） |
+| 状态 | ✅ **已闭合（2026-12-02 对账：ECDI `#91` `36bb02d` 已入 `third_party/ecdi`）** |
 | 归属 | **ECDI 侧（GDI `TextWidget` / `RunSlice` 绘制）**。已按 §1.1 核实公共头与双后端对照：<br>① `third_party/ecdi/include/ECDI/Widget/TextSpan.h:15-23` 的 `SpanStyle` 仅含 `family`/`weight`/`foreground`/`italic`/`size` 五个 optional，无基线或垂直偏移维度；<br>② 同一二进制 `harness_gui.exe` + 同一含行内 code 夹具：默认 GDI 链显式偏高，切 `--backend gl`（FreeType 链）基线基本对齐 |
 | 缺口（一句话） | 同一行内混排不同字族的 `RunSlice` 时，GDI 链按 `TA_TOP` 从同一行顶落笔而未按跨字体 `ascent` 差做基线对齐，导致 `tmAscent` 较小的字体视觉上浮 |
 | 实测度量（96 DPI GDI） | `GetOutlineTextMetricsW` 实测：<br>· 正文 `Noto Sans SC @ 15`：`tmAscent=17, tmDescent=4, tmHeight=21`，`otmMacAscent=15, otmMacDescent=-3, lh_mac=18`；<br>· 行内 code `Consolas @ 15`：`tmAscent=14, tmDescent=4, tmHeight=18`，`otmMacAscent=11, otmMacDescent=-4, lh_mac=18`。<br>两者 `lh_mac` 同为 `18`，但 `tmAscent` 相差 **3px**（125% DPI 下约 2.4 DIP），与用户目测「高了 2px 的样子」一致 |
@@ -970,15 +970,15 @@ ApplyBorder，焦点两态共用一入口）· 设置 BaseURL/API-key/模型名 
 
 ---
 
-### REQ-24 🔄 GDI 链 `Noto Sans SC` `tmHeight > LineHeight` 导致 `AutoSize` + `PushClip` 裁切字母下伸部
+### REQ-24 ✅ GDI 链 `Noto Sans SC` `tmHeight > LineHeight` 导致 `AutoSize` + `PushClip` 裁切字母下伸部（**ECDI `#92` 已修复闭合**）
 
 > 立案：2026-11-14（用户截图反馈「还有就是字母的下半部分会被裁切」，复现于 `protocol/fixtures/hostile/seq-gap.jsonl` 的 `seq 4`）。
-> 归属核实：ECDI 侧（`LineHeight` 的 `hhea` 口径与 GDI `TEXTMETRIC` 绘制高度存在 3px 裂口）。
+> 闭合：2026-12-02 对账确认 ECDI `#92`（`36bb02d`，`TextMeasurer::Descent` + `EffectiveBottomOverhang`）已合入 `third_party/ecdi`。
 
 | 项 | 内容 |
 |---|---|
 | 原编号 | 2026-11-14 用户实拍复现（`protocol/fixtures/hostile/seq-gap.jsonl`） |
-| 状态 | 🔄 **开放**（GDI 链垂直裁切缺陷；与 `REQ-22` 成因独立——`REQ-22` 为小数向零截断 `<1px`，本条在 96 DPI 整数行高下即存在 `3px` 差值） |
+| 状态 | ✅ **已闭合（2026-12-02 对账：ECDI `#92` `36bb02d` 已入 `third_party/ecdi`）** |
 | 归属 | **ECDI 侧（`LineHeight` 与 GDI 落墨高度未闭合）**。同一二进制 + `seq-gap.jsonl` 受控对照：<br>· 默认 GDI 链（无论 `Label` 还是 `--selectable-rows` 只读 `TextBox`）均把 `seq` 的 `q` 下伸部底部裁平；<br>· 切换 `--backend gl` 后 `q` 下伸部完整无裁切 |
 | 缺口（一句话） | ECDI `LineHeight()` 统一采用 `hhea` 口径（`otmMacAscent - otmMacDescent + otmMacLineGap`），而 GDI `TextOutW` 按 `TEXTMETRIC.tmAscent + tmDescent` 落墨；对于 `tmHeight > LineHeight` 的字体（如 `Noto Sans SC`），`AutoSize()` 定出的盒高小于实际字形高度，随后 `Widget::Paint` 的 `PushClip` 裁掉底部下伸部 |
 | 实测度量（96 DPI GDI） | `GetOutlineTextMetricsW` 实测：<br>· `Noto Sans SC @ 15`：`lh_mac = 15 - (-3) + 0 = 18`，但 `tmAscent=17, tmDescent=4` ⇒ **`tmHeight = 21`**（超出行盒 **3px**）；<br>· `Noto Sans SC @ 13/14/16` 同型：`lh_mac = 16/17/19` vs `tmHeight = 19/20/24`（分别差 **3/3/5px**）；<br>· 对照 `Microsoft YaHei @ 15`：`lh_mac = 20 == tmHeight = 20`（差 0px，不裁）；`Consolas @ 15`：`lh_mac = 18 == tmHeight = 18`（差 0px，不裁） |
@@ -1138,6 +1138,10 @@ I8 管的是 `thinking` / `analysis` / 拼错的名字 / **缺失字段**——�
 ---
 
 ## §6 修订记录（新在前）
+- **v5.28（2026-12-02）★ `REQ-21`–`REQ-24` 跨仓对账闭合 + `SpanStyle::background` 接入**
+  ① **预装包核验**：核实 `third_party/ecdi`（2026-11-30 库与 Phase 48 头文件）已包含 ECDI `#90`（`7f1f49a`，`SpanStyle::background`）及 `#91/#92/#93`（`36bb02d`，GDI 混排基线对齐、`TextMeasurer::Descent` 下伸保护、`Widget::AutoSize` `std::ceil` 取整）。
+  ② **REQ-21 消费接入**：`Transcript.h` / `Transcript.cpp` 新增 `InlineCodeStyle::background` 并透传至 `SpanStyle::background`；`AppTranscript.cpp` 的 `ApplyInlineText` 在非 `--probe-contrast` 下为行内 code 传入 `kToolHeaderBg`；`ProbeTranscript.cpp` 新增 `--md-probe` 第 31 相 `inline-code-background` 验证透传与负对照。
+  ③ `REQ-21 / 22 / 23 / 24` 全部由「🔄 开放」更新为「✅ 已闭合」。
 - **v5.27（2026-12-01）★ `TODO-06` / `TODO-07` 收口：四处非拥有指针生命周期缺陷修复 + 活树不变量硬门 + `.map` 符号化工具 + Release/ASAN 双验证**
   ① **四处结构性指针生命周期修复**（均位于 `gui/src/`）：
      · `SwitchToSession`（`AppSession.cpp`）：在切走活动会话前先对旧会话调用 `ClearSessionView(*m_sess)`，消除非活动会话长期滞留悬垂 `RowRec` 控件指针的窗口；
