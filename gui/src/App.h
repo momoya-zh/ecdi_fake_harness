@@ -660,9 +660,14 @@ private:
             bool ordered = false;
             int marker = 0;
             bool lastOfList = false;   // 列表末项（下方间距更大，收束整体）
+            bool firstOfFootnote = false;
+            bool lastOfFootnote = false;
             bool codeMeasured = false;
             int cachedCodeMaxLineW = 0;
             int cachedCodeTextH = 0;
+            bool mathMeasured = false;
+            int cachedMathW = 0;
+            int cachedMathH = 0;
         };
         std::vector<SegMeta> segMeta;
         // ★★ 富内容二期第二轮（2026-11-01，T1+T2 裁决）：表格内部布局的**可重跑**元数据。
@@ -1210,6 +1215,10 @@ private:
                                                       const std::string& text, int depth);
     std::unique_ptr<ECDI::Widget> BuildQuoteWidget(const std::string& text);
     std::unique_ptr<ECDI::Widget> BuildHrWidget();
+    std::unique_ptr<ECDI::Widget> BuildFootnoteWidget(const std::string& id,
+                                                      const std::string& text,
+                                                      bool showDivider);
+    std::unique_ptr<ECDI::Widget> BuildMathBlockWidget(const MarkdownSegment& seg);
     // ★★ 2026-11-09（富内容 §H）：段内内联样式接入的**唯一入口**。
     //   ★ 为什么是成员函数而不是文件内静态 helper：正文控件在三条路径上被建起来
     //     （复合渲染的段控件 / 无块级构造时的只读 TextBox / 同位置的 Label），
@@ -1218,13 +1227,14 @@ private:
     //     否则一种中间亮度会污染对比度读数）——那是个成员状态，静态函数拿不到。
     //   ★ 判据仍收在 `Transcript.cpp`（`ParseInlineRuns` / `HasInlineStyles`），
     //     本函数只做「解析结果 → 控件」这一步，不含任何解析规则。
-    void ApplyInlineText(ECDI::TextWidget& widget, const std::string& text) const;
+    void ApplyInlineText(ECDI::TextWidget& widget, const std::string& text);
+    void HandleSpanClick(const ECDI::SpanHit& hit);
     std::unique_ptr<ECDI::Widget> MakeAssistantTextWidget(const std::string& text,
                                                           const ECDI::Font& font,
                                                           const ECDI::Color& color,
-                                                          const ECDI::Color& bg) const;
+                                                          const ECDI::Color& bg);
     void LayoutTableInterior(RowRec::TableRec& t, int availW);
-    std::unique_ptr<ECDI::Widget> MakeStreamingChunkWidget(const std::string& text) const;
+    std::unique_ptr<ECDI::Widget> MakeStreamingChunkWidget(const std::string& text);
     void SyncStreamingAssistantText(RowRec& rec, const std::string& text);
     void CollapseStreamingChunksToSingleLabel(RowRec& rec, const Block& block);
     void UpgradeAssistantRowToMarkdown(RowRec& rec, const Block& block,

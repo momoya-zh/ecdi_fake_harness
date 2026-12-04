@@ -2,7 +2,7 @@
 
 > **定位**：本项目对 ECDI 的**能力需求 / 缺陷登记**的唯一落点。
 > 依据项目铁律——**任何对 ECDI 框架的修改都不在本仓库做**，这里只登记需求、只给证据、只判归属（见 `P1-gui-implementation-spec.md` §1.2）。
-> 状态：**v5.27**（2026-12-01；v1.0 建立于 2026-10-08。★ 订正：本行自 v2.9 起就落后于 §6，v2.9/v3.0 均未回写此处，见 §6 v3.1 ⑧）。
+> 状态：**v5.29**（2026-12-04；v1.0 建立于 2026-10-08。★ 订正：本行自 v2.9 起就落后于 §6，v2.9/v3.0 均未回写此处，见 §6 v3.1 ⑧）。
 > ★ 建立缘由：`P1-gui-implementation-spec.md:243` 与 `P1.5-child-process-spec.md` 都写「登记进账本」，
 >   但**该账本此前并不存在**——P1 期的 8 条发现（F1–F8）只散在 `.workbuddy/memory/` 的当日日志里。本文件补齐这一缺失的交付物。
 
@@ -38,7 +38,7 @@
 
 ---
 
-## §2 条目（★ REQ-01/02/03/04 = harness 侧，**均已闭合**；**REQ-03 于 2026-10-24 以「推 + 拉兜底」落地——`PostToUi` 首个框架外真实消费者**；REQ-05 已闭合；**REQ-08 已闭合（2026-10-16，Phase 33）**；**REQ-06 已裁决结案（2026-10-17，③ 记为已知现状）**；**REQ-09 已闭合（2026-10-17，ECDI 当日修复 + 验收 8/8）**；**REQ-10 ✅ **已闭合（2026-10-24 当日：ECDI Phase 36 全链收口——三批 `762c483`/`e394514`/`e163357` + 五链 497/497 + 五处台账同步；`Font` 表达力；★ 2026-10-24 ECDI 侧核验属实并登记 deferred #70）**；**REQ-11 ✅ 已闭合（2026-10-30 对账补记：ECDI 侧 `#71` 已于 2026-10-25 实施——GDI 链 `DrawText` / `DrawFocusRect` 补 alpha 消费；★ 原「推后」判据**未触发**即被 ECDI 侧主动关闭，如实留痕）**；**REQ-12 已闭合（2026-10-21 当日：ECDI 订正多行 preferred 语义 + 本仓收敛回框架）**；**REQ-13 已闭合（2026-10-23，ECDI 落地 `Window::SetMinimumSize` + 本仓收敛删回弹绕行）**；**REQ-14 ✅ 已闭合（2026-10-27 当日：ECDI Phase 37 `VerticalAlignment`/`TextBoxStyle::verticalAlign`/`GetTextTopInset` 落地 + 本仓 7 框收敛 + `--valign-probe` 7/7 进门；★ 判据走公开 `GetCaretClientGeometry`，padding 代数消去）**；**REQ-15 ✅ 已闭合（2026-10-31 当日：ECDI Phase 38 兑现编辑器内软折行 + 本仓两处开启 SetWordWrap(true) + --grow-probe 三相 12/12 进门闭合）**；**REQ-16 ✅ 已闭合（2026-11-01 当日：ECDI Button::AnimateBackgroundTo 修正快速移出时漏 Cancel 旧动画导致 hover 残留缺陷 + ECDI 侧单测 Widget.ButtonFastHoverLeaveCancelsAnimation 闭合）**）；**REQ-20 🔄 开放（2026-11-07 登记：段内内联样式 styled spans 能力缺口；★ 同日 ECDI 裁决已回：重启条件成立、富文本另立项 = ECDI deferred **#88**，Phase 号待排；块级全套先行见 rich-content-plan §G）**；**★ 2026-11-08 ECDI 侧已交付、本仓待消费**：ECDI `#88` / Phase 44（`008daff` batch2）落地 `TextWidget::SetStyledText(const std::string&, const std::vector<TextSpan>&)` + `SpanStyle` + `TextSpan`（`third_party/ecdi/include/ECDI/Widget/TextSpan.h`）。**★★ 验收口径必须收窄**：`SpanStyle` 只有 `family`/`weight`/`foreground` 三个 optional，头注释明文「严禁包含 size（闸门 3）或**斜体**（闸门 2 / L44-8）」⇒ 本仓能兑现的是**粗体**（`weight=700`）与**行内 code**（`family=Consolas`+`foreground`）两件，**斜体永远不生效**、**字号不可变**。§G 原文「粗体/斜体/行内 code 三件套」须按此改写。链路已核验：`ECDI.lib` 符号表含 `SetStyledText` 与 `ClampAndValidateSpans`，安装头与 ECDI 源树 **102/102 逐字节相同**，重链 35/35 成功、demo 基线 8/19/43 不变。**本仓尚未改任何与 styled spans 相关的代码。** ★★ **2026-11-09 更新**：本仓**已消费**——粗体（`**x**` / `__x__`）与行内 code（`` `x` ``）上线（`ParseInlineRuns` + `--md-probe` 11 个 inline 相 + `ApplyInlineText` 三路接入），**斜体按用户裁定暂不做**（`*x*` 按原文保留），`size` 留位不用；同批登记 **REQ-21**（`SpanStyle` 缺 `background` ⇒ 行内 code 无底色）。详见 `rich-content-plan.md` §H；**REQ-21 ✅ 已闭合（2026-12-02 对账闭合：ECDI `#90` / Phase 48 `7f1f49a` 已入 `third_party/ecdi`，本仓 `InlineCodeStyle::background` 已接入 `SpanStyle::background`）**；**REQ-22 ✅ 已闭合（2026-12-02 对账闭合：ECDI `#93` `36bb02d` 已落地 `std::ceil` rounding policy）**；**REQ-23 ✅ 已闭合（2026-12-02 对账闭合：ECDI `#91` `36bb02d` 已扩维 `LineBoxGuardActive` 对齐 GDI 混排基线）**；**REQ-24 ✅ 已闭合（2026-12-02 对账闭合：ECDI `#92` `36bb02d` 已引入 `TextMeasurer::Descent` 防止 GDI `Noto Sans SC` 下伸部裁切）**。
+## §2 条目（★ REQ-01/02/03/04 = harness 侧，**均已闭合**；**REQ-03 于 2026-10-24 以「推 + 拉兜底」落地——`PostToUi` 首个框架外真实消费者**；REQ-05 已闭合；**REQ-08 已闭合（2026-10-16，Phase 33）**；**REQ-06 已裁决结案（2026-10-17，③ 记为已知现状）**；**REQ-09 已闭合（2026-10-17，ECDI 当日修复 + 验收 8/8）**；**REQ-10 ✅ **已闭合（2026-10-24 当日：ECDI Phase 36 全链收口——三批 `762c483`/`e394514`/`e163357` + 五链 497/497 + 五处台账同步；`Font` 表达力；★ 2026-10-24 ECDI 侧核验属实并登记 deferred #70）**；**REQ-11 ✅ 已闭合（2026-10-30 对账补记：ECDI 侧 `#71` 已于 2026-10-25 实施——GDI 链 `DrawText` / `DrawFocusRect` 补 alpha 消费；★ 原「推后」判据**未触发**即被 ECDI 侧主动关闭，如实留痕）**；**REQ-12 已闭合（2026-10-21 当日：ECDI 订正多行 preferred 语义 + 本仓收敛回框架）**；**REQ-13 已闭合（2026-10-23，ECDI 落地 `Window::SetMinimumSize` + 本仓收敛删回弹绕行）**；**REQ-14 ✅ 已闭合（2026-10-27 当日：ECDI Phase 37 `VerticalAlignment`/`TextBoxStyle::verticalAlign`/`GetTextTopInset` 落地 + 本仓 7 框收敛 + `--valign-probe` 7/7 进门；★ 判据走公开 `GetCaretClientGeometry`，padding 代数消去）**；**REQ-15 ✅ 已闭合（2026-10-31 当日：ECDI Phase 38 兑现编辑器内软折行 + 本仓两处开启 SetWordWrap(true) + --grow-probe 三相 12/12 进门闭合）**；**REQ-16 ✅ 已闭合（2026-11-01 当日：ECDI Button::AnimateBackgroundTo 修正快速移出时漏 Cancel 旧动画导致 hover 残留缺陷 + ECDI 侧单测 Widget.ButtonFastHoverLeaveCancelsAnimation 闭合）**）；**REQ-20 🔄 开放（2026-11-07 登记：段内内联样式 styled spans 能力缺口；★ 同日 ECDI 裁决已回：重启条件成立、富文本另立项 = ECDI deferred **#88**，Phase 号待排；块级全套先行见 rich-content-plan §G）**；**★ 2026-11-08 ECDI 侧已交付、本仓待消费**：ECDI `#88` / Phase 44（`008daff` batch2）落地 `TextWidget::SetStyledText(const std::string&, const std::vector<TextSpan>&)` + `SpanStyle` + `TextSpan`（`third_party/ecdi/include/ECDI/Widget/TextSpan.h`）。**★★ 验收口径必须收窄**：`SpanStyle` 只有 `family`/`weight`/`foreground` 三个 optional，头注释明文「严禁包含 size（闸门 3）或**斜体**（闸门 2 / L44-8）」⇒ 本仓能兑现的是**粗体**（`weight=700`）与**行内 code**（`family=Consolas`+`foreground`）两件，**斜体永远不生效**、**字号不可变**。§G 原文「粗体/斜体/行内 code 三件套」须按此改写。链路已核验：`ECDI.lib` 符号表含 `SetStyledText` 与 `ClampAndValidateSpans`，安装头与 ECDI 源树 **102/102 逐字节相同**，重链 35/35 成功、demo 基线 8/19/43 不变。**本仓尚未改任何与 styled spans 相关的代码。** ★★ **2026-11-09 更新**：本仓**已消费**——粗体（`**x**` / `__x__`）与行内 code（`` `x` ``）上线（`ParseInlineRuns` + `--md-probe` 11 个 inline 相 + `ApplyInlineText` 三路接入），**斜体按用户裁定暂不做**（`*x*` 按原文保留），`size` 留位不用；同批登记 **REQ-21**（`SpanStyle` 缺 `background` ⇒ 行内 code 无底色）。详见 `rich-content-plan.md` §H；**REQ-21 ✅ 已闭合（2026-12-02 对账闭合：ECDI `#90` / Phase 48 `7f1f49a` 已入 `third_party/ecdi`，本仓 `InlineCodeStyle::background` 已接入 `SpanStyle::background`）**；**REQ-22 ✅ 已闭合（2026-12-02 对账闭合：ECDI `#93` `36bb02d` 已落地 `std::ceil` rounding policy）**；**REQ-23 ✅ 已闭合（2026-12-02 对账闭合：ECDI `#91` `36bb02d` 已扩维 `LineBoxGuardActive` 对齐 GDI 混排基线）**；**REQ-24 ✅ 已闭合（2026-12-02 对账闭合：ECDI `#92` `36bb02d` 已引入 `TextMeasurer::Descent` 防止 GDI `Noto Sans SC` 下伸部裁切）**；**REQ-25 ✅ 已闭合（2026-12-04 交付并消费：ECDI Phase 50 落地 `SpanStyle::strikethrough` / `underline` / `cursor`、`TextSpan::id`、`SpanHit`、`Widget::GetCursorAt` 与 `TextWidget` / `TextBox` 装饰绘制及点击回调；本仓 `ParseInlineRuns` 接入 `~~删除线~~` 与 `[label](url)`，并补全 `--md-probe` 四相验证）**。
 > ★ 2026-10-13 晚补记：思维链（reasoning）暴露的**协议空白**与一条**候选 ECDI 需求被复核否决**（见 §2 末尾「思维链与未知 kind」小节）。
 > ★★ 2026-10-14 更新：该**协议空白已由协议 v2 闭合**（`kind:"reasoning"` 一等公民 + I8 + §7 渲染形态）；
 > 同时**首次测得**「折叠省下多少」（收起 vs 可见 = 65.0 vs 139.2 文本命令/帧，**2.14×**）。详见同一小节。
@@ -881,7 +881,7 @@ ApplyBorder，焦点两态共用一入口）· 设置 BaseURL/API-key/模型名 
 | 项 | 内容 |
 |---|---|
 | 原编号 | 2026-11-05 15:18 用户裁定「并入 REQ-19，记作能力缺口」（**不另立 REQ-20**） |
-| 状态 | 🔄 **开放**（能力缺口；本仓有绕行、**不阻断使用**） |
+| 状态 | 🔄 **开放**（能力缺口；本仓有绕行、**不阻断使用**；注：`AppTranscript.cpp` 的超链接点击现暂用同款 `ShellExecuteW` 绕行） |
 | 归属 | **ECDI 侧（能力面缺失，非错误行为）**。已按 §1.1 核实：ECDI 全库（`include/` + `src/`）**零** `ShellExecute` 引用（只用到 `shellapi.h` 的 `Shell_NotifyIconW` / `SHGetFileInfoW` / 拖放族）；而平台层「把系统能力包成方法」**已是既有做法**——`PlatformWindow.h:72/76` 的 `GetClipboardText` / `SetClipboardText` ⇒ 本条要的是**沿用同一范式再加一个方法**，不是新范式 |
 | ★ 最干净的对照（同一文件、20 行之内） | `gui/src/AppPreview.cpp` 预览面板 foot 栏两个**相邻**按钮：**「复制路径」**（`:263-265`）走 `m_window->GetPlatformWindow().SetClipboardText(...)` —— **零 Win32**；**「在资源管理器中显示」**（`:241-250`）只能 `ShellExecuteW(nullptr, L"open", L"explorer.exe", L"/select,\"…\"", nullptr, SW_SHOWNORMAL)`，并为它付 `#include <windows.h>` + `<shellapi.h>`（`:39-40`）。★ 同一个栏、同一个文件、同一个用途族，一个走框架一个走 OS ⇒ 归属无争议 |
 | 代价 | ① 应用要懂 **`ShellExecuteW` 的返回值域**（`<=32` 判失败、`SE_ERR_*` 语义）才能写错误分支；② `explorer.exe /select` 是 Windows 专有 ⇒ 换平台即失效，而框架其它地方都做了跨平台收敛；③ 探针只能断言路径/参数构造、**不能真开 shell**（有副作用）⇒ 该路径天然缺机读覆盖（`AppPreview.cpp:9-10` 已自述） |
@@ -986,6 +986,21 @@ ApplyBorder，焦点两态共用一入口）· 设置 BaseURL/API-key/模型名 
 | 建议修法 | 由 ECDI 侧择一闭合（同时保 `REQ-05` 的 GDI/GL 行距一致性）：<br>ⓐ GDI 绘制侧将字形垂直定位对齐到 `hhea` 基线/盒内（消除 `tmAscent` 多出的上空隙——注意这同时也有助于收敛 `REQ-23` 与 `REQ-06`）；或<br>ⓑ `AutoSize()` / `TextWidget` 在 GDI 链下为外包矩形与 `PushClip` 预留 `max(0, tmHeight - LineHeight)` 下伸保护余量（不改多行 `lineHeight` 步进） |
 | 边界（不夸大） | 仅触发于 `TEXTMETRIC.tmHeight > hhea LineHeight` 的字体（典型为 Google `Noto Sans SC` 等 `WinMetrics` 大于 `hhea` 的字库）在单行或多行末行；`Microsoft YaHei` / `Consolas` 不触发。本仓遵循 `REQ-22` 确立的「不在 `AppHud.cpp` 堆硬编码余量」原则，不自行加 `+3/+6` 补丁 |
 | 验收判据 | ① ECDI 侧：GDI 链用 `Noto Sans SC @ 15` 渲染含 `g/j/p/q/y` 的单行与多行 `Label`/`TextBox` 时，底部下伸部无裁切；② 回归门：`REQ-05` 的 GDI/GL 行距一致性与既有夹具结构读数不退化；③ 负对照：`Microsoft YaHei` 布局高度不变 |
+
+---
+
+### REQ-25 ✅ `SpanStyle` 文本装饰（`strikethrough` / `underline`）与行内 span 交互命中缺口（**ECDI Phase 50 已交付 + 本仓已消费闭合**）
+
+> 立案：2026-12-02（用户反馈转录中 `~~删除线~~` 与 `[超链接示例](https://example.com)` 未渲染，按 §1.1 核对安装头后登记）。
+> 闭合：2026-12-04（ECDI Phase 50 交付 `ECDI.lib` 与头文件，本仓完成解析、点击联动与 `--md-probe` 4 相验证）。
+
+| 项 | 内容 |
+|---|---|
+| 原编号 | 2026-12-02 Markdown 转录缺口复核（`docs/rich-content-plan.md` §H.1 / §I） |
+| 状态 | ✅ **已闭合（2026-12-04）**（ECDI Phase 50 交付，本仓已消费验证） |
+| 归属 | **ECDI 侧（已交付）** + **harness 侧（已消费）**。ECDI Phase 50 落地：<br>① `TextSpan.h`：`SpanStyle` 末尾追加 `strikethrough`、`underline`、`cursor`，`TextSpan` 追加 `id`，新增 `SpanHit`；<br>② `Widget.h` / `Window.cpp`：新增 `Widget::GetCursorAt(int, int)`，由 `Window::OnQueryCursor` 转换局部坐标调用；<br>③ `TextWidget` / `TextBox`：新增 `EmitRunDecorations`（GDI/GL 双端同源 floor 量化）、`HitTestCodepoint`、`HitTestSpan`、`SetOnSpanClick` 及左键点击/拖拽阈值互斥。 |
+| 本仓消费 | ① `Transcript.h/.cpp`：`ParseInlineRuns` 新增 `~~x~~`（`strikethrough = true`）与 `[label](url)`（`underline = true`、`cursor = Hand`、`id = url`，严格校验 `http://`/`https://`/`mailto:` 白名单）；<br>② `AppTranscript.cpp`：`ApplyInlineText` 绑定 `SetOnSpanClick` 至 `HandleSpanClick`（非探针态走 `ShellExecuteW` 打开并附失败 notice，探针态拦截记录至 `mdProbeClickedLinks`）。 |
+| 验收判据 | ① ECDI 侧：MinGW 与 Clang 双工具链 `ecdi_tests` 6 项新增单测全部通过；<br>② 本仓侧：`--md-probe` 新增 `inline-strikethrough`、`inline-link`、`render-span-label-click`、`render-span-textbox-click-and-select` 4 相全绿，且既有用例无回归。 |
 
 ---
 
@@ -1138,6 +1153,12 @@ I8 管的是 `thinking` / `analysis` / 拼错的名字 / **缺失字段**——�
 ---
 
 ## §6 修订记录（新在前）
+- **v5.29（2026-12-04）★ `REQ-25` 消费闭环：接入 ECDI Phase 50 文本装饰与行内 span 点击**
+  ① **预装包接入**：`third_party/ecdi` 已更新至 Phase 50（`SpanStyle::strikethrough`/`underline`/`cursor`、`TextSpan::id`、`SpanHit`、`Widget::GetCursorAt`、`TextWidget`/`TextBox` 装饰绘制与点击回调）。
+  ② **解析器扩展**：`Transcript.h/.cpp` 的 `ParseInlineRuns` 新增 `~~删除线~~` 与 `[label](url)`（支持嵌套样式合并、括号平衡 URL、可选标题与 `IsAllowedLinkUrl` 协议白名单）。
+  ③ **点击联动**：`AppTranscript.cpp` 的 `ApplyInlineText` 为含非空 `id` 的控件绑定 `SetOnSpanClick` → `HandleSpanClick`（非探针态走 `ShellExecuteW` 打开，探针态记录至 `mdProbeClickedLinks`）。
+  ④ **探针与全量回归**：`ProbeTranscript.cpp` 新增 `--md-probe` 第 38–41 相（`inline-strikethrough`、`inline-link`、`render-span-label-click`、`render-span-textbox-click-and-select`）；沙盒外执行 `python tools/regress.py` 全量回归 `RESULT: PASS`（`--md-probe` 41/41 green、7 夹具基线不变）。
+  ⑤ `REQ-25` 状态更新为「✅ 已闭合」。
 - **v5.28（2026-12-02）★ `REQ-21`–`REQ-24` 跨仓对账闭合 + `SpanStyle::background` 接入**
   ① **预装包核验**：核实 `third_party/ecdi`（2026-11-30 库与 Phase 48 头文件）已包含 ECDI `#90`（`7f1f49a`，`SpanStyle::background`）及 `#91/#92/#93`（`36bb02d`，GDI 混排基线对齐、`TextMeasurer::Descent` 下伸保护、`Widget::AutoSize` `std::ceil` 取整）。
   ② **REQ-21 消费接入**：`Transcript.h` / `Transcript.cpp` 新增 `InlineCodeStyle::background` 并透传至 `SpanStyle::background`；`AppTranscript.cpp` 的 `ApplyInlineText` 在非 `--probe-contrast` 下为行内 code 传入 `kToolHeaderBg`；`ProbeTranscript.cpp` 新增 `--md-probe` 第 31 相 `inline-code-background` 验证透传与负对照。

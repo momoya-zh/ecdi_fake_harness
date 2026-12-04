@@ -27,6 +27,8 @@
 #undef DrawText
 #endif
 
+#include "MathRenderer.h"
+
 #include "ECDI/Platform/PlatformWindow.h"   // 同上：Relayout 里设标题/定时器
 #include "ECDI/Theme/PanelStyle.h"
 #include "ECDI/Window/OverlayTypes.h"       // ★ 2026-10-30：tooltip 走浮层根（OverlayOptions）
@@ -418,6 +420,12 @@ void HarnessApp::Relayout() {
                         case MarkdownSegmentKind::Table:
                             gapAfter = 12;
                             break;
+                        case MarkdownSegmentKind::Footnote:
+                            gapAfter = meta.lastOfFootnote ? 10 : 4;
+                            break;
+                        case MarkdownSegmentKind::MathBlock:
+                            gapAfter = 12;
+                            break;
                         default:
                             gapAfter = 10;
                             break;
@@ -427,6 +435,89 @@ void HarnessApp::Relayout() {
                         w->SetSize(std::max(40, innerW - 2 * kRowPadX), 1);
                         w->SetPosition(kRowPadX, curY + 4);
                         curY += 1 + 4 + gapAfter;
+                    } else if (meta.kind == MarkdownSegmentKind::Footnote) {
+                        const int availW = std::max(40, innerW - 2 * kRowPadX);
+                        if (w->GetChildCount() >= 3) {
+                            auto* div = w->GetChildAt(0);
+                            auto* badge = w->GetChildAt(1);
+                            auto* body = dynamic_cast<ECDI::TextWidget*>(w->GetChildAt(2));
+                            if (!div || !badge || !body) {
+                                w->SetPosition(kRowPadX, curY);
+                                curY += w->GetHeight() + gapAfter;
+                                continue;
+                            }
+                            int topY = 0;
+                            if (meta.firstOfFootnote) {
+                                div->SetPosition(0, 4);
+                                div->SetSize(std::min(180, availW), 1);
+                                topY = 12;
+                            }
+                            badge->AutoSize();
+                            const int slotW = std::max(28, badge->GetWidth() + 8);
+                            body->SetWordWrap(true);
+                            body->SetSize(std::max(20, availW - slotW), body->GetHeight());
+                            body->AutoSize();
+                            const int singleLineH = uikit::LineBox(13.0f);
+                            const int bodyH = std::max(singleLineH, body->GetHeight());
+                            body->SetSize(body->GetWidth(), bodyH);
+                            badge->SetSize(slotW, singleLineH);
+                            badge->SetPosition(0, topY);
+                            body->SetPosition(slotW, topY);
+                            w->SetSize(availW, topY + bodyH);
+                            w->SetPosition(kRowPadX, curY);
+                            curY += topY + bodyH + gapAfter;
+                        } else {
+                            w->SetPosition(kRowPadX, curY);
+                            curY += w->GetHeight() + gapAfter;
+                        }
+                    } else if (meta.kind == MarkdownSegmentKind::MathBlock) {
+                        if (w->GetChildCount() >= 2) {
+                            auto* sv = dynamic_cast<ECDI::ScrollView*>(w->GetChildAt(0));
+                            auto* copyBtn = w->GetChildAt(1);
+                            const int cardW = std::max(40, innerW - 2 * kRowPadX);
+                            const int viewW = cardW - 2;
+                            if (sv) {
+                                auto& cv = sv->GetContentView();
+                                if (cv.GetChildCount() > 0) {
+                                    if (auto* formula = dynamic_cast<harness::math::MathFormulaWidget*>(cv.GetChildAt(0))) {
+                                        if (!meta.mathMeasured) {
+                                            if (m_window) {
+                                                const ECDI::Size sz = formula->MeasureFormula(m_window->GetTextMeasurer());
+                                                meta.cachedMathW = std::max(40, static_cast<int>(sz.width + 0.999f));
+                                                meta.cachedMathH = std::max(28, static_cast<int>(sz.height + 0.999f));
+                                            } else {
+                                                meta.cachedMathW = std::max(60, static_cast<int>(formula->Latex().size()) * 9 + 28);
+                                                meta.cachedMathH = 44;
+                                            }
+                                            meta.mathMeasured = true;
+                                        }
+                                        const int contentW = std::max(viewW, meta.cachedMathW);
+                                        const int contentH = meta.cachedMathH;
+                                        formula->SetPosition(0, 0);
+                                        formula->SetSize(contentW, contentH);
+                                        sv->SetContentExtent(contentW, contentH);
+                                    }
+                                }
+                                if (copyBtn) {
+                                    copyBtn->SetSize(48, 20);
+                                    copyBtn->SetPosition(cardW - 48 - 8, 6);
+                                }
+                                const int topPad = (meta.cachedMathW > viewW - 2 * (48 + 16)) ? 28 : 10;
+                                const int barFoot = (meta.cachedMathW > viewW) ? (4 + 2) : 0;
+                                sv->SetSize(viewW, meta.cachedMathH + barFoot);
+                                sv->SetPosition(1, 1 + topPad);
+                                const int cardH = 1 + topPad + meta.cachedMathH + barFoot + 10 + 1;
+                                w->SetSize(cardW, cardH);
+                                w->SetPosition(kRowPadX, curY);
+                                curY += cardH + gapAfter;
+                            } else {
+                                w->SetPosition(kRowPadX, curY);
+                                curY += w->GetHeight() + gapAfter;
+                            }
+                        } else {
+                            w->SetPosition(kRowPadX, curY);
+                            curY += w->GetHeight() + gapAfter;
+                        }
                     } else if (meta.kind == MarkdownSegmentKind::ListItem) {
                         const int indentStep = 26;
                         const int slotW = 26;

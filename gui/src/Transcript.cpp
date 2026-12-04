@@ -1,6 +1,7 @@
 ﻿#include "Transcript.h"
 
 #include "Iso8601.h"
+#include "MathRenderer.h"
 
 // ★★ 2026-11-09（富内容 §H）：行内解析要按**框架同一份** UTF-8 步进口径走
 //   （`DecodeCodepointAt` 的「非法前导按 1 字节跳」与 `CodepointIndexToByteOffset`
@@ -350,6 +351,8 @@ static constexpr int kListIndentSpaces = 2;
 enum class LineKind {
     Plain,
     Fence,        // ``` 或 ~~~（开与合都是它，由状态机区分）
+    MathFence,    // $$ ... $$（单行或围栏）
+    FootnoteDef,  // [^id]: 正文
     Heading,
     ListItem,
     Quote,
@@ -366,6 +369,10 @@ struct LineTag {
     int listDepth = 0;
     std::string fenceMarker;    // "```" 或 "~~~"（开围栏时记下，闭合必须同字符且长度 ≥ 原长）
     std::string fenceInfo;      // 开围栏的信息串（trim 后）
+    std::string mathInlineBody; // MathFence：单行或首行尾随正文
+    bool mathSingleLine = false;
+    std::string footnoteId;     // FootnoteDef：标签
+    std::string footnoteBody;   // FootnoteDef：首行正文
 };
 
 static bool IsAllOf(const std::string& s, char c) {
@@ -410,6 +417,46 @@ static LineTag ClassifyLine(const std::string& line) {
             tag.fenceMarker = body.substr(0, n);
             tag.fenceInfo = TrimCopy(body.substr(n));
             return tag;
+        }
+    }
+
+    // ①-b 块级公式围栏：$$ ... $$（单行或多行；缩进 < 4）
+    if (indent < 4 && body.size() >= 2 && body[0] == '$' && body[1] == '$') {
+        const std::string rest = TrimCopy(body.substr(2));
+        if (rest.size() >= 2 && rest.substr(rest.size() - 2) == "$$") {
+            const std::string inside = TrimCopy(rest.substr(0, rest.size() - 2));
+            if (!inside.empty()) {
+                tag.kind = LineKind::MathFence;
+                tag.mathSingleLine = true;
+                tag.mathInlineBody = inside;
+                return tag;
+            }
+        } else {
+            tag.kind = LineKind::MathFence;
+            tag.mathSingleLine = false;
+            tag.mathInlineBody = rest;
+            return tag;
+        }
+    }
+
+    // ①-c 脚注定义：[^id]: 正文（缩进 < 4）
+    if (indent < 4 && body.size() >= 5 && body[0] == '[' && body[1] == '^') {
+        const size_t closePos = body.find("]:", 2);
+        if (closePos != std::string::npos && closePos > 2 && closePos - 2 <= 32) {
+            bool validId = true;
+            for (size_t k = 2; k < closePos; ++k) {
+                const unsigned char ch = static_cast<unsigned char>(body[k]);
+                if (ch <= ' ' || ch == '[' || ch == ']' || ch == '^') {
+                    validId = false;
+                    break;
+                }
+            }
+            if (validId) {
+                tag.kind = LineKind::FootnoteDef;
+                tag.footnoteId = body.substr(2, closePos - 2);
+                tag.footnoteBody = TrimCopy(body.substr(closePos + 2));
+                return tag;
+            }
         }
     }
 
@@ -530,6 +577,7 @@ std::vector<MarkdownSegment> ParseMarkdownSegments(const std::string& text) {
     }
 
     std::vector<MarkdownSegment> segments;
+    std::vector<MarkdownSegment> collectedFootnotes;
     std::string pendingParagraph;
 
     auto flushParagraph = [&]() {
@@ -601,6 +649,104 @@ std::vector<MarkdownSegment> ParseMarkdownSegments(const std::string& text) {
             seg.text = code;
             seg.lang = tag.fenceInfo;
             segments.push_back(std::move(seg));
+            continue;
+        }
+
+        // 块级数学公式：$$ ... $$（单行或围栏）
+        if (!isTableStart && tag.kind == LineKind::MathFence) {
+            flushParagraph();
+            if (tag.mathSingleLine) {
+                MarkdownSegment seg;
+                seg.kind = MarkdownSegmentKind::MathBlock;
+                seg.text = tag.mathInlineBody;
+                segments.push_back(std::move(seg));
+                ++i;
+                continue;
+            }
+            const size_t openLineIdx = i;
+            ++i;
+            std::string mathBody = tag.mathInlineBody;
+            std::string trailingText;
+            bool closed = false;
+            while (i < lines.size()) {
+                const LineTag inner = ClassifyLine(lines[i]);
+                if (inner.kind == LineKind::MathFence && !inner.mathSingleLine) {
+                    closed = true;
+                    trailingText = inner.mathInlineBody;
+                    ++i;
+                    break;
+                }
+                if (!mathBody.empty()) mathBody += "\n";
+                mathBody += lines[i];
+                ++i;
+            }
+            if (!closed) {
+                std::string raw = lines[openLineIdx];
+                for (size_t k = openLineIdx + 1; k < i; ++k) {
+                    raw += "\n" + lines[k];
+                }
+                MarkdownSegment seg;
+                seg.kind = MarkdownSegmentKind::Paragraph;
+                seg.text = std::move(raw);
+                segments.push_back(std::move(seg));
+                continue;
+            }
+            const std::string trimmedMath = TrimCopy(mathBody);
+            if (!trimmedMath.empty()) {
+                MarkdownSegment seg;
+                seg.kind = MarkdownSegmentKind::MathBlock;
+                seg.text = trimmedMath;
+                segments.push_back(std::move(seg));
+            }
+            if (!trailingText.empty()) {
+                pendingParagraph = trailingText;
+            }
+            continue;
+        }
+
+        // 脚注定义：收集后统一追加到消息末尾
+        if (!isTableStart && tag.kind == LineKind::FootnoteDef) {
+            flushParagraph();
+            std::string fnText = tag.footnoteBody;
+            ++i;
+            while (i < lines.size()) {
+                const LineTag cont = ClassifyLine(lines[i]);
+                if (cont.kind == LineKind::Blank) {
+                    if (i + 1 < lines.size()) {
+                        int nextIndent = 0;
+                        const std::string& nl = lines[i + 1];
+                        size_t p = 0;
+                        while (p < nl.size() && (nl[p] == ' ' || nl[p] == '\t')) {
+                            nextIndent += (nl[p] == '\t') ? 4 : 1;
+                            ++p;
+                        }
+                        if (nextIndent >= 4 && p < nl.size()) {
+                            fnText += "\n" + TrimCopy(nl);
+                            i += 2;
+                            continue;
+                        }
+                    }
+                    break;
+                }
+                int lineIndent = 0;
+                size_t p = 0;
+                while (p < lines[i].size() && (lines[i][p] == ' ' || lines[i][p] == '\t')) {
+                    lineIndent += (lines[i][p] == '\t') ? 4 : 1;
+                    ++p;
+                }
+                if (lineIndent >= 2 && cont.kind == LineKind::Plain) {
+                    if (!fnText.empty()) fnText += "\n";
+                    fnText += TrimCopy(lines[i]);
+                    ++i;
+                    continue;
+                }
+                break;
+            }
+            MarkdownSegment seg;
+            seg.kind = MarkdownSegmentKind::Footnote;
+            seg.footnoteId = tag.footnoteId;
+            seg.text = fnText;
+            collectedFootnotes.push_back(std::move(seg));
             continue;
         }
 
@@ -718,6 +864,10 @@ std::vector<MarkdownSegment> ParseMarkdownSegments(const std::string& text) {
 
     flushParagraph();
 
+    for (auto& fn : collectedFootnotes) {
+        segments.push_back(std::move(fn));
+    }
+
     // ★★ 基线不变量（2026-11-08 重写时保留并**扩大**）：
     //   若整段文本没有任何**块级构造**产出的段（即所有段都是 Paragraph），
     //   则回退成「单个 Paragraph，内容逐字等于原 text」。
@@ -784,17 +934,34 @@ bool HasMarkdownBlocks(const std::vector<MarkdownSegment>& segs) {
 //   R9 行内 code 的族与色由调用方给（`InlineCodeStyle`）——解析器不知道主题。
 namespace {
 
-enum class InlineMark { Bold, Italic, Code };
+enum class InlineMark { Bold, Italic, Code, Strikethrough, Link, Footnote, Math };
 
-// 扫描期 token：Text 携带原文片段与码点数；Open/Close 携带原文标记字节
+// 扫描期 token：Text 携带原文片段与码点数；Open/Close 携带原文标记字节；Atom 为自包含内联原子
 struct InlineToken {
-    enum class Kind { Text, Open, Close } kind = Kind::Text;
-    InlineMark  mark = InlineMark::Bold;   // Open/Close 有效
-    std::string bytes;                     // Text：原文片段（可含多字节序列）
-    std::string markText;                  // Open/Close：原文标记字节（`**` / `__` / `*` / `_` / `` ` ``）
-    size_t      cpCount = 0;               // Text：该片段码点数
+    enum class Kind { Text, Open, Close, Atom } kind = Kind::Text;
+    InlineMark  mark = InlineMark::Bold;   // Open/Close/Atom 有效
+    std::string bytes;                     // Text/Atom：原文或渲染后片段（可含多字节序列）
+    std::string markText;                  // Open/Close：原文标记字节（`**` / `__` / `*` / `_` / `` ` `` / `~~`）
+    size_t      cpCount = 0;               // Text/Atom：该片段码点数
     bool        literal = false;           // 遍 1 结论：这个标记不成立 ⇒ 按字面输出
+    bool        atomNoFont = false;        // Atom(Math)：含 CJK 时不覆写 Cambria Math
+    std::string linkUrl;                   // Atom(Link)：已校验的 URL
+    std::vector<ECDI::TextSpan> subSpans;  // Atom(Link)：标签内部相对 [0, cpCount) 的子样式区间
 };
+
+size_t CountCodepoints(const std::string& utf8) {
+    size_t cps = 0;
+    size_t i = 0;
+    const size_t n = utf8.size();
+    while (i < n) {
+        char32_t decoded = 0;
+        size_t len = ECDI::DecodeCodepointAt(utf8.c_str() + i, n - i, decoded);
+        if (len == 0 || len > n - i) len = n - i;
+        ++cps;
+        i += len;
+    }
+    return cps;
+}
 
 bool IsAsciiAlnum(unsigned char c) {
     return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
@@ -808,9 +975,118 @@ bool IsEscapableByte(unsigned char c) {
     return c == '*' || c == '_' || c == '`' || c == '\\';
 }
 
-} // namespace
+bool StartsWithCaseInsensitive(const std::string& s, const char* prefix, size_t prefixLen) {
+    if (s.size() < prefixLen) return false;
+    for (size_t i = 0; i < prefixLen; ++i) {
+        const unsigned char a = static_cast<unsigned char>(s[i]);
+        const unsigned char b = static_cast<unsigned char>(prefix[i]);
+        const unsigned char la = (a >= 'A' && a <= 'Z') ? static_cast<unsigned char>(a - 'A' + 'a') : a;
+        const unsigned char lb = (b >= 'A' && b <= 'Z') ? static_cast<unsigned char>(b - 'A' + 'a') : b;
+        if (la != lb) return false;
+    }
+    return true;
+}
 
-InlineRuns ParseInlineRuns(const std::string& text, const InlineCodeStyle& codeStyle) {
+bool TryParseLinkAt(const std::string& text, size_t pos,
+                    std::string& outLabel, std::string& outUrl, size_t& outNextPos) {
+    const size_t n = text.size();
+    if (pos >= n || text[pos] != '[') return false;
+
+    // 1. 扫描标签部分 [...]，支持转义与行内 `...`，拒绝换行与未转义嵌套 '['
+    size_t closeBracket = std::string::npos;
+    bool inLabelCode = false;
+    for (size_t j = pos + 1; j < n; ++j) {
+        const char ch = text[j];
+        if (ch == '\n' || ch == '\r') return false;
+        if (ch == '\\' && j + 1 < n) {
+            ++j;
+            continue;
+        }
+        if (ch == '`') {
+            inLabelCode = !inLabelCode;
+            continue;
+        }
+        if (!inLabelCode) {
+            if (ch == '[') return false;
+            if (ch == ']') {
+                closeBracket = j;
+                break;
+            }
+        }
+    }
+    if (closeBracket == std::string::npos || closeBracket == pos + 1) return false;
+    if (closeBracket + 1 >= n || text[closeBracket + 1] != '(') return false;
+
+    // 2. 扫描目标部分 (...)：支持 <url> 或括号配平 URL + 可选引号 title
+    size_t p = closeBracket + 2;
+    while (p < n && (text[p] == ' ' || text[p] == '\t')) ++p;
+    if (p >= n || text[p] == '\n' || text[p] == '\r') return false;
+
+    std::string url;
+    size_t afterUrl = p;
+    if (text[p] == '<') {
+        size_t q = p + 1;
+        while (q < n && text[q] != '>') {
+            if (text[q] == '\n' || text[q] == '\r' || text[q] == '<') return false;
+            ++q;
+        }
+        if (q >= n || text[q] != '>') return false;
+        url = text.substr(p + 1, q - (p + 1));
+        afterUrl = q + 1;
+    } else {
+        int parenDepth = 0;
+        size_t q = p;
+        while (q < n) {
+            const char ch = text[q];
+            if (ch == '\n' || ch == '\r' || ch == ' ' || ch == '\t') break;
+            if (ch == '(') {
+                if (parenDepth >= 8) return false;
+                ++parenDepth;
+            } else if (ch == ')') {
+                if (parenDepth == 0) break;
+                --parenDepth;
+            }
+            ++q;
+        }
+        if (parenDepth != 0) return false;
+        url = text.substr(p, q - p);
+        afterUrl = q;
+    }
+
+    // 剥离 URL 末尾空白并检查可选 title 或直接闭合 ')'
+    while (!url.empty() && (url.back() == ' ' || url.back() == '\t')) url.pop_back();
+    while (!url.empty() && (url.front() == ' ' || url.front() == '\t')) url.erase(url.begin());
+
+    size_t r = afterUrl;
+    size_t wsCount = 0;
+    while (r < n && (text[r] == ' ' || text[r] == '\t')) {
+        ++r;
+        ++wsCount;
+    }
+    if (r < n && (text[r] == '"' || text[r] == '\'')) {
+        if (wsCount == 0) return false; // title 前必须有空白分隔
+        const char quote = text[r];
+        ++r;
+        while (r < n && text[r] != quote) {
+            if (text[r] == '\n' || text[r] == '\r') return false;
+            if (text[r] == '\\' && r + 1 < n) ++r;
+            ++r;
+        }
+        if (r >= n || text[r] != quote) return false;
+        ++r;
+        while (r < n && (text[r] == ' ' || text[r] == '\t')) ++r;
+    }
+
+    if (r >= n || text[r] != ')') return false;
+    if (!IsAllowedLinkUrl(url)) return false;
+
+    outLabel = text.substr(pos + 1, closeBracket - (pos + 1));
+    outUrl = std::move(url);
+    outNextPos = r + 1;
+    return true;
+}
+
+InlineRuns ParseInlineRunsImpl(const std::string& text, const InlineCodeStyle& codeStyle, bool allowLinks) {
     const size_t n = text.size();
 
     // ── 遍 0：扫描成 token 流（连续字面字符合并成一个 Text token）────────
@@ -832,6 +1108,7 @@ InlineRuns ParseInlineRuns(const std::string& text, const InlineCodeStyle& codeS
     bool inCode = false;     // R5：code span 内的标记一律字面
     int  boldDepth = 0;      // 扫描期粗体深度
     int  italicDepth = 0;    // 扫描期斜体深度
+    int  strikeDepth = 0;    // 扫描期删除线深度
     size_t i = 0;
     while (i < n) {
         const unsigned char c = static_cast<unsigned char>(text[i]);
@@ -839,6 +1116,12 @@ InlineRuns ParseInlineRuns(const std::string& text, const InlineCodeStyle& codeS
         // R1：反斜杠转义 —— 反斜杠自身不保留，被转义的字符按字面输出
         if (c == '\\' && i + 1 < n && IsEscapableByte(static_cast<unsigned char>(text[i + 1]))) {
             appendText(text.c_str() + i + 1, 1, 1);   // 可转义集合全是 ASCII ⇒ 1 字节 = 1 码点
+            i += 2;
+            continue;
+        }
+        if (!inCode && c == '\\' && i + 1 < n &&
+            (text[i + 1] == '$' || text[i + 1] == '~' || text[i + 1] == '[')) {
+            appendText(text.c_str() + i + 1, 1, 1);
             i += 2;
             continue;
         }
@@ -851,6 +1134,146 @@ InlineRuns ParseInlineRuns(const std::string& text, const InlineCodeStyle& codeS
             t.kind = inCode ? InlineToken::Kind::Close : InlineToken::Kind::Open;
             inCode = !inCode;
             tokens.push_back(std::move(t));
+            ++i;
+            continue;
+        }
+
+        // 脚注引用：[^id]（仅在非 code span 内；后跟 ':' 则是定义行而非引用）
+        if (!inCode && c == '[' && i + 2 < n && text[i + 1] == '^') {
+            size_t close = i + 2;
+            bool valid = true;
+            while (close < n && text[close] != ']' && (close - (i + 2)) <= 32) {
+                const unsigned char ch = static_cast<unsigned char>(text[close]);
+                if (ch <= ' ' || ch == '[' || ch == '^') {
+                    valid = false;
+                    break;
+                }
+                ++close;
+            }
+            if (valid && close > i + 2 && close < n && text[close] == ']' &&
+                !(close + 1 < n && text[close + 1] == ':')) {
+                const std::string id = text.substr(i + 2, close - (i + 2));
+                InlineToken t;
+                t.kind = InlineToken::Kind::Atom;
+                t.mark = InlineMark::Footnote;
+                t.bytes = "[" + id + "]";
+                t.cpCount = CountCodepoints(t.bytes);
+                tokens.push_back(std::move(t));
+                i = close + 1;
+                continue;
+            }
+        }
+
+        // 行内超链接：[label](url)（非 code span 内、非图片 ![...](...)，不嵌套链接）
+        if (allowLinks && !inCode && c == '[' && (i == 0 || text[i - 1] != '!')) {
+            std::string label;
+            std::string url;
+            size_t nextPos = i;
+            if (TryParseLinkAt(text, i, label, url, nextPos)) {
+                InlineRuns inner = ParseInlineRunsImpl(label, codeStyle, false);
+                const size_t innerCps = CountCodepoints(inner.text);
+                if (innerCps > 0) {
+                    InlineToken t;
+                    t.kind = InlineToken::Kind::Atom;
+                    t.mark = InlineMark::Link;
+                    t.bytes = std::move(inner.text);
+                    t.cpCount = innerCps;
+                    t.linkUrl = std::move(url);
+                    t.subSpans = std::move(inner.spans);
+                    tokens.push_back(std::move(t));
+                    i = nextPos;
+                    continue;
+                }
+            }
+        }
+
+        // 删除线标记：`~~`（仅在非 code span 内；单 `~` 如 `~10ms` 及 `~~~`+ 保持字面）
+        if (!inCode && c == '~') {
+            size_t runLen = 0;
+            while (i + runLen < n && text[i + runLen] == '~') {
+                ++runLen;
+            }
+            if (runLen == 2) {
+                const size_t after = i + 2;
+                const bool hasRight = after < n;
+                const bool rightBlank = hasRight && IsBlankByte(static_cast<unsigned char>(text[after]));
+                const bool hasLeft = i > 0;
+                const bool leftBlank = hasLeft && IsBlankByte(static_cast<unsigned char>(text[i - 1]));
+
+                const bool canOpen = hasRight && !rightBlank;
+                const bool canClose = hasLeft && !leftBlank;
+
+                if (canClose && strikeDepth > 0) {
+                    InlineToken t;
+                    t.mark = InlineMark::Strikethrough;
+                    t.kind = InlineToken::Kind::Close;
+                    t.markText.assign(2, '~');
+                    --strikeDepth;
+                    tokens.push_back(std::move(t));
+                    i += 2;
+                    continue;
+                }
+                if (canOpen) {
+                    InlineToken t;
+                    t.mark = InlineMark::Strikethrough;
+                    t.kind = InlineToken::Kind::Open;
+                    t.markText.assign(2, '~');
+                    ++strikeDepth;
+                    tokens.push_back(std::move(t));
+                    i += 2;
+                    continue;
+                }
+            }
+            appendText(text.c_str() + i, runLen, runLen);
+            i += runLen;
+            continue;
+        }
+
+        // 行内公式：$...$（仅在非 code span 内；货币如 $5 / $10 不误触发）
+        if (!inCode && c == '$') {
+            if (i + 1 < n && text[i + 1] == '$') {
+                appendText("$$", 2, 2);
+                i += 2;
+                continue;
+            }
+            const bool prevIsDigit = (i > 0 && text[i - 1] >= '0' && text[i - 1] <= '9');
+            const bool nextIsBlank = (i + 1 >= n) || IsBlankByte(static_cast<unsigned char>(text[i + 1]));
+            if (!prevIsDigit && !nextIsBlank) {
+                size_t close = std::string::npos;
+                for (size_t j = i + 1; j < n; ++j) {
+                    const char ch = text[j];
+                    if (ch == '\n' || ch == '\r') break;
+                    if (ch == '\\' && j + 1 < n && text[j + 1] == '$') {
+                        ++j;
+                        continue;
+                    }
+                    if (ch == '$') {
+                        if (j + 1 < n && text[j + 1] == '$') break;
+                        const bool leftBlank = IsBlankByte(static_cast<unsigned char>(text[j - 1]));
+                        const bool rightIsDigit = (j + 1 < n && text[j + 1] >= '0' && text[j + 1] <= '9');
+                        if (j > i + 1 && !leftBlank && !rightIsDigit) {
+                            close = j;
+                        }
+                        break;
+                    }
+                }
+                if (close != std::string::npos) {
+                    const std::string rawLatex = text.substr(i + 1, close - i - 1);
+                    const std::string rendered = harness::math::RenderMathToUnicode(rawLatex);
+                    if (!rendered.empty()) {
+                        InlineToken t;
+                        t.kind = InlineToken::Kind::Atom;
+                        t.mark = InlineMark::Math;
+                        t.bytes = rendered;
+                        t.cpCount = CountCodepoints(rendered);
+                        t.atomNoFont = harness::math::ContainsCjkCodepoint(rendered);
+                        tokens.push_back(std::move(t));
+                        i = close + 1;
+                        continue;
+                    }
+                }
+            }
+            appendText("$", 1, 1);
             ++i;
             continue;
         }
@@ -1072,14 +1495,16 @@ InlineRuns ParseInlineRuns(const std::string& text, const InlineCodeStyle& codeS
 
     auto styleOfLive = [&]() {
         ECDI::SpanStyle st;
-        bool bold = false, italic = false, code = false;
+        bool bold = false, italic = false, code = false, strike = false;
         for (InlineMark m : live) {
             if (m == InlineMark::Bold) bold = true;
             else if (m == InlineMark::Italic) italic = true;
-            else code = true;
+            else if (m == InlineMark::Code) code = true;
+            else if (m == InlineMark::Strikethrough) strike = true;
         }
         if (bold) st.weight = static_cast<std::uint16_t>(700);
         if (italic) st.italic = true;
+        if (strike) st.strikethrough = true;
         if (code) {
             st.family = codeStyle.family;
             st.foreground = codeStyle.color;
@@ -1095,7 +1520,8 @@ InlineRuns ParseInlineRuns(const std::string& text, const InlineCodeStyle& codeS
     //   （探针只显示成「spans.size() 比期望多」，症状离病因很远）。
     auto isPlainStyle = [](const ECDI::SpanStyle& st) {
         return !st.family.has_value() && !st.weight.has_value() && !st.foreground.has_value() &&
-               !st.italic.has_value() && !st.size.has_value() && !st.background.has_value();
+               !st.italic.has_value() && !st.size.has_value() && !st.background.has_value() &&
+               !st.strikethrough.has_value() && !st.underline.has_value() && !st.cursor.has_value();
     };
     auto flushRun = [&](size_t endCp) {
         if (runValid && endCp > runStart && !isPlainStyle(runStyle)) {
@@ -1121,6 +1547,68 @@ InlineRuns ParseInlineRuns(const std::string& text, const InlineCodeStyle& codeS
             cp += t.cpCount;
             continue;
         }
+        if (t.kind == InlineToken::Kind::Atom) {
+            flushRun(cp);
+            if (t.mark == InlineMark::Link) {
+                ECDI::SpanStyle base = styleOfLive();
+                base.foreground = codeStyle.linkColor.value_or(codeStyle.color);
+                base.underline = true;
+                base.cursor = ECDI::CursorShape::Hand;
+                runs.text.append(t.bytes);
+
+                size_t cur = 0;
+                for (const ECDI::TextSpan& sub : t.subSpans) {
+                    if (sub.cpCount == 0 || sub.startCp >= t.cpCount) continue;
+                    const size_t s0 = std::max(cur, sub.startCp);
+                    const size_t s1 = std::min(t.cpCount, sub.startCp + sub.cpCount);
+                    if (s0 > cur) {
+                        runs.spans.push_back(ECDI::TextSpan{cp + cur, s0 - cur, base, t.linkUrl});
+                    }
+                    if (s1 > s0) {
+                        ECDI::SpanStyle merged = base;
+                        if (sub.style.family.has_value()) merged.family = sub.style.family;
+                        if (sub.style.weight.has_value()) merged.weight = sub.style.weight;
+                        if (sub.style.italic.has_value()) merged.italic = sub.style.italic;
+                        if (sub.style.size.has_value()) merged.size = sub.style.size;
+                        if (sub.style.background.has_value()) merged.background = sub.style.background;
+                        if (sub.style.strikethrough.has_value()) merged.strikethrough = sub.style.strikethrough;
+                        runs.spans.push_back(ECDI::TextSpan{cp + s0, s1 - s0, merged, t.linkUrl});
+                    }
+                    cur = std::max(cur, s1);
+                }
+                if (cur < t.cpCount) {
+                    runs.spans.push_back(ECDI::TextSpan{cp + cur, t.cpCount - cur, base, t.linkUrl});
+                }
+                cp += t.cpCount;
+                continue;
+            }
+            ECDI::SpanStyle st = styleOfLive();
+            if (t.mark == InlineMark::Footnote) {
+                st.foreground = codeStyle.footnoteColor.value_or(codeStyle.color);
+                st.weight = static_cast<std::uint16_t>(700);
+                st.size = 12.0f;
+                if (codeStyle.background.has_value()) {
+                    st.background = codeStyle.background;
+                }
+            } else if (t.mark == InlineMark::Math) {
+                st.italic = true;
+                if (!t.atomNoFont) {
+                    st.family = std::string("Cambria Math");
+                }
+                if (codeStyle.mathColor.has_value()) {
+                    st.foreground = codeStyle.mathColor;
+                }
+                if (codeStyle.mathBackground.has_value()) {
+                    st.background = codeStyle.mathBackground;
+                }
+            }
+            runs.text.append(t.bytes);
+            if (t.cpCount > 0 && !isPlainStyle(st)) {
+                runs.spans.push_back(ECDI::TextSpan{cp, t.cpCount, st});
+            }
+            cp += t.cpCount;
+            continue;
+        }
         if (t.literal) {                           // R6：标记不成立 ⇒ 原样写回
             beginChar();
             runs.text.append(t.markText);
@@ -1138,6 +1626,34 @@ InlineRuns ParseInlineRuns(const std::string& text, const InlineCodeStyle& codeS
     flushRun(cp);
 
     return runs;
+}
+
+} // namespace
+
+bool IsAllowedLinkUrl(const std::string& url) {
+    if (url.empty() || url.size() > 2048) return false;
+    for (unsigned char c : url) {
+        if (c <= 0x20 || c == 0x7F) return false;
+    }
+    if (StartsWithCaseInsensitive(url, "http://", 7)) {
+        if (url.size() <= 7) return false;
+        const char hostFirst = url[7];
+        return hostFirst != '/' && hostFirst != '?' && hostFirst != '#';
+    }
+    if (StartsWithCaseInsensitive(url, "https://", 8)) {
+        if (url.size() <= 8) return false;
+        const char hostFirst = url[8];
+        return hostFirst != '/' && hostFirst != '?' && hostFirst != '#';
+    }
+    if (StartsWithCaseInsensitive(url, "mailto:", 7)) {
+        const size_t at = url.find('@', 7);
+        return at != std::string::npos && at > 7 && at + 1 < url.size();
+    }
+    return false;
+}
+
+InlineRuns ParseInlineRuns(const std::string& text, const InlineCodeStyle& codeStyle) {
+    return ParseInlineRunsImpl(text, codeStyle, true);
 }
 
 // ★★ 与 `HasMarkdownBlocks` 同一条纪律：判据唯一实现，渲染侧只调这里。

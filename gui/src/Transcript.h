@@ -166,9 +166,7 @@ struct MarkdownTable {
 //   ★ 为什么是「段种」而不是「样式位」：ECDI 一控件一套字体（`TextWidget.h`
 //     的 TextStyle 唯一来源）⇒ 每个段种迟早要落成**独立控件**，字体各给各的。
 //     所以段种必须携带着自己的**全部渲染参数**，而不是靠一个 style 位回去查表。
-//   ★ 链接刻意**不在**本枚举里：REQ-19-B（OpenExternal）仍开放，用户 2026-11-08
-//     裁定「等 REQ-19-B 落地再做链接」⇒ 本批 `[x](y)` 按原文进 Paragraph，
-//     不解析、不假装支持。加进来却点不开，比不渲染更糟。
+//     * **链接（REQ-25）**：`[x](y)` 现已由段内解析器 `ParseInlineRuns` 处理（underline + Hand 光标 + id=url）。
 enum class MarkdownSegmentKind {
     Paragraph,
     Table,
@@ -176,12 +174,14 @@ enum class MarkdownSegmentKind {
     CodeBlock,    // 围栏代码块：lang = 信息串（可为空），text = 围栏内原文（保留换行与缩进）
     ListItem,     // 列表的**一项**：ordered/marker/depth + text；连续项由解析器各自产出一条
     Quote,        // 引用块：text = 合并后的正文（`>` 已剥离）
-    Hr            // 分隔线：`---` / `***` / `___`
+    Hr,           // 分隔线：`---` / `***` / `___`
+    Footnote,     // 脚注定义：footnoteId = 标签（如 "1"），text = 正文
+    MathBlock     // 块级公式：text = $$ ... $$ 内的 LaTeX 原文
 };
 
 struct MarkdownSegment {
     MarkdownSegmentKind kind = MarkdownSegmentKind::Paragraph;
-    std::string text;             // Paragraph / Heading / CodeBlock / ListItem / Quote 有效
+    std::string text;             // Paragraph / Heading / CodeBlock / ListItem / Quote / Footnote / MathBlock 有效
     MarkdownTable table;          // kind == Table 时有效
 
     // ── 块级全套（2026-11-08）的参数位 ─────────────────────────────
@@ -192,6 +192,7 @@ struct MarkdownSegment {
     bool ordered = false;         // ListItem：有序（`1.`）还是无序（`-`/`*`/`+`）
     int marker = 0;               // ListItem：有序项的**原文序号**（不重排，见解析器注释）
     int depth = 0;                // ListItem：0 = 顶层；缩进 2 空格 = 1 级（见 kListIndentSpaces）
+    std::string footnoteId;       // Footnote：脚注标签（`[^1]: ...` → "1"）
 };
 
 // 纯函数解析器（两块职责，均为**零副作用**、可直接在探针与渲染管线中调用）：
@@ -199,7 +200,7 @@ struct MarkdownSegment {
 //   2. 识别块级全套：标题 / 围栏代码块 / 列表项 / 引用块 / 分隔线。
 // 当文本**不含任何**上述构造时，返回单个 Paragraph 片段（内容逐字等于原 text），
 // 与未解析等价 —— 这是本仓的**基线不变量**：7 份既有夹具的渲染路径一字不改。
-// ★ 链接不解析（REQ-19-B 未落地，用户 2026-11-08 裁决）。
+// 行内链接 `[x](y)` 与删除线 `~~x~~` 均在 `ParseInlineRuns` 中解析。
 std::vector<MarkdownSegment> ParseMarkdownSegments(const std::string& text);
 
 // ★★ 2026-11-08（富内容 B+）：**是否值得走复合渲染**的唯一判据。
@@ -222,6 +223,8 @@ std::vector<MarkdownSegment> ParseMarkdownSegments(const std::string& text);
 //     斜体 `*x*` / `_x_`          → `SpanStyle::italic = true`（Phase 45）
 //     粗斜体 `***x***` / `___x___` → `weight = 700` + `italic = true`
 //     行内 code `` `x` ``          → `SpanStyle::family` + `foreground` + `background`（Phase 48 / #90）
+//     删除线 `~~x~~`              → `SpanStyle::strikethrough = true`（Phase 50 / REQ-25）
+//     超链接 `[x](url)`           → `SpanStyle::foreground` + `underline = true` + `cursor = Hand` + `TextSpan::id = url`（Phase 50 / REQ-25）
 //   `size` 覆盖虽然 Phase 45 已开，但本批**留位不用**（保版心行高稳定）。
 //
 // ★ 为什么解析器住在这里而不是渲染侧：与 `ParseMarkdownSegments` 同一条纪律——
@@ -234,6 +237,10 @@ struct InlineCodeStyle {
     std::string                 family;                         // 等宽族（本仓恒 `kMonoFamily` = "Consolas"）
     ECDI::Color                 color;                          // 行内 code 前景色
     std::optional<ECDI::Color>  background = std::nullopt;      // 行内 code 底色（可选，probeContrast 留空）
+    std::optional<ECDI::Color>  footnoteColor = std::nullopt;   // 脚注引用 [^id] 前景色
+    std::optional<ECDI::Color>  mathColor = std::nullopt;       // 行内公式 $...$ 前景色
+    std::optional<ECDI::Color>  mathBackground = std::nullopt;  // 行内公式底色（可选）
+    std::optional<ECDI::Color>  linkColor = std::nullopt;       // 超链接 [x](url) 前景色
 };
 
 /// 行内解析结果：干净文本 + 已规范化的样式区间
@@ -249,10 +256,14 @@ struct InlineRuns {
 
 /// 纯函数行内解析器（零副作用）
 /// @details 支持：`**b**` / `__b__`（粗体）、`*i*` / `_i_`（斜体）、`***bi***`（粗斜体）、
-///          `` `c` ``（行内 code）、反斜杠转义（`\*` `\_` `` \` `` `\\` ⇒ 字面字符，反斜杠本身不保留）。
+///          `~~s~~`（删除线）、`[label](url)`（超链接，仅白名单 http/https/mailto）、
+///          `` `c` ``（行内 code）、反斜杠转义（`\*` `\_` `` \` `` `\~` `\[` `\\` ⇒ 字面字符，反斜杠本身不保留）。
 ///          规则细节见 `Transcript.cpp` 实现处的注释块（flanking / intraword /
 ///          未闭合回落 / code 内不解析），每一条都对应 `--md-probe` 的一个相。
 [[nodiscard]] InlineRuns ParseInlineRuns(const std::string& text, const InlineCodeStyle& codeStyle);
+
+/// 校验超链接 URL 是否属于允许的协议白名单（http:// / https:// / mailto:），无空白与控制字符
+[[nodiscard]] bool IsAllowedLinkUrl(const std::string& url);
 
 /// 行内构造的存在性判据（与 `HasMarkdownBlocks` 同一条纪律：单一真相源）
 /// @details 供渲染侧决定「要不要走 SetStyledText」，**不**重复解析逻辑。

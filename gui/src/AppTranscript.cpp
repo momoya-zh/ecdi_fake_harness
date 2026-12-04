@@ -25,11 +25,15 @@
 #define NOMINMAX
 #endif
 #include <Windows.h>
+#include <shellapi.h>  // ShellExecuteW（REQ-19-B 仍开放，暂与 AppPreview.cpp 同源绕行）
 #ifdef DrawText
 #undef DrawText
 #endif
 
+#include "MathRenderer.h"
+
 #include "ECDI/Core/Logger.h"
+#include "ECDI/Core/String.h"
 #include "ECDI/Core/UTF8.h"
 #include "ECDI/Theme/PanelStyle.h"
 #include "ECDI/Widget/CollapsiblePanel.h"
@@ -2127,10 +2131,12 @@ void HarnessApp::AddNoticeRow(const std::string& text, const ECDI::Color& color)
 // ★ 无行内构造时走原来的 `SetText`（逐字节同旧行为）⇒ 7 份既有夹具的渲染路径不变。
 // ★ 行内 code 的颜色取主题强调蓝；`--probe-contrast` 下退化为正文色——那是**对比度
 //   量具**，给行内 code 上一种中间亮度只会污染读数，不构成"更清晰的界面"。
-void HarnessApp::ApplyInlineText(ECDI::TextWidget& widget, const std::string& text) const {
+void HarnessApp::ApplyInlineText(ECDI::TextWidget& widget, const std::string& text) {
     InlineCodeStyle codeStyle;
     codeStyle.family = harness::kMonoFamily;
     codeStyle.color = Pick(m_options.probeContrast, kDarkAccent, kProbeInk);
+    codeStyle.footnoteColor = Pick(m_options.probeContrast, kDarkAccent, kProbeInk);
+    codeStyle.linkColor = Pick(m_options.probeContrast, kDarkAccent, kProbeInk);
     if (!m_options.probeContrast) {
         codeStyle.background = kToolHeaderBg;
     }
@@ -2138,9 +2144,36 @@ void HarnessApp::ApplyInlineText(ECDI::TextWidget& widget, const std::string& te
     const InlineRuns runs = ParseInlineRuns(text, codeStyle);
     if (HasInlineStyles(runs)) {
         widget.SetStyledText(runs.text, runs.spans);
+        bool hasInteractiveSpan = false;
+        for (const auto& sp : runs.spans) {
+            if (!sp.id.empty()) {
+                hasInteractiveSpan = true;
+                break;
+            }
+        }
+        if (hasInteractiveSpan) {
+            widget.SetOnSpanClick([this](const ECDI::SpanHit& hit) { HandleSpanClick(hit); });
+        } else {
+            widget.SetOnSpanClick(nullptr);
+        }
         return;
     }
+    widget.SetOnSpanClick(nullptr);
     widget.SetText(text);
+}
+
+void HarnessApp::HandleSpanClick(const ECDI::SpanHit& hit) {
+    if (hit.id.empty() || !IsAllowedLinkUrl(hit.id)) return;
+    if (m_options.HasAnyProbe()) {
+        m_probeState.mdProbeClickedLinks.push_back(hit.id);
+        return;
+    }
+    const std::wstring wurl = ECDI::UTF8ToWide(hit.id);
+    const INT_PTR rc = reinterpret_cast<INT_PTR>(
+        ShellExecuteW(nullptr, L"open", wurl.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
+    if (rc <= 32) {
+        AddNoticeRow("无法打开链接: " + hit.id + "（代码 " + std::to_string(rc) + "）", kErrorDark);
+    }
 }
 
 // 建一个「正文型」文本控件：Paragraph / Heading / ListItem / Quote 共用，
@@ -2149,7 +2182,7 @@ void HarnessApp::ApplyInlineText(ECDI::TextWidget& widget, const std::string& te
 std::unique_ptr<ECDI::Widget> HarnessApp::MakeAssistantTextWidget(const std::string& text,
                                                                   const ECDI::Font& font,
                                                                   const ECDI::Color& color,
-                                                                  const ECDI::Color& bg) const {
+                                                                  const ECDI::Color& bg) {
     if (SelectableRowsEnabled()) {
         auto box = std::make_unique<ECDI::TextBox>();
         box->SetReadOnly(true);
@@ -2251,6 +2284,26 @@ void HarnessApp::BuildAssistantMarkdownWidgets(ECDI::Panel& panel, RowRec& rec,
             }
         } else if (seg.kind == MarkdownSegmentKind::Hr) {
             auto w = BuildHrWidget();
+            if (w) {
+                rec.segments.push_back(w.get());
+                pushMeta(seg.kind);
+                panel.AddChild(std::move(w));
+            }
+        } else if (seg.kind == MarkdownSegmentKind::Footnote) {
+            const bool firstFn =
+                (si == 0 || segs[si - 1].kind != MarkdownSegmentKind::Footnote);
+            const bool lastFn =
+                (si + 1 >= segs.size() || segs[si + 1].kind != MarkdownSegmentKind::Footnote);
+            auto w = BuildFootnoteWidget(seg.footnoteId, seg.text, firstFn);
+            if (w) {
+                rec.segments.push_back(w.get());
+                RowRec::SegMeta& m = pushMeta(seg.kind);
+                m.firstOfFootnote = firstFn;
+                m.lastOfFootnote = lastFn;
+                panel.AddChild(std::move(w));
+            }
+        } else if (seg.kind == MarkdownSegmentKind::MathBlock) {
+            auto w = BuildMathBlockWidget(seg);
             if (w) {
                 rec.segments.push_back(w.get());
                 pushMeta(seg.kind);
@@ -2499,6 +2552,100 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildHrWidget() {
     return line;
 }
 
+std::unique_ptr<ECDI::Widget> HarnessApp::BuildFootnoteWidget(const std::string& id,
+                                                              const std::string& text,
+                                                              bool showDivider) {
+    auto row = std::make_unique<ECDI::Panel>();
+    row->SetStyle(ECDI::PanelStyleOverride{
+        .background = ECDI::Color(0, 0, 0, 0),
+        .cornerRadius = 0.0f,
+        .borderWidth = 0.0f});
+
+    auto divider = std::make_unique<ECDI::Panel>();
+    divider->SetStyle(ECDI::PanelStyleOverride{
+        .background = Pick(m_options.probeContrast, kLine, kProbeInk),
+        .cornerRadius = 0.0f,
+        .borderWidth = 0.0f});
+    divider->SetVisible(showDivider);
+
+    auto badge = std::make_unique<ECDI::Label>("[" + id + "]");
+    badge->SetFont(harness::SansFont(12.5f, 700));
+    badge->SetTextColor(Pick(m_options.probeContrast, kDarkAccent, kProbeInk));
+
+    const ECDI::Color plainBg = Pick(m_options.probeContrast, kContentBg, kProbeBg);
+    auto body = MakeAssistantTextWidget(
+        text, harness::SansFont(13.0f, 400),
+        Pick(m_options.probeContrast, kDarkMuted, kProbeInk), plainBg);
+
+    row->AddChild(std::move(divider));
+    row->AddChild(std::move(badge));
+    row->AddChild(std::move(body));
+    return row;
+}
+
+std::unique_ptr<ECDI::Widget> HarnessApp::BuildMathBlockWidget(const MarkdownSegment& seg) {
+    const ECDI::Color cardBg = Pick(m_options.probeContrast, kCardBg, kProbeBg);
+    const ECDI::Color lineCol = Pick(m_options.probeContrast, kLine, kProbeInk);
+
+    auto card = std::make_unique<ECDI::Panel>();
+    card->SetStyle(ECDI::PanelStyleOverride{
+        .background = cardBg,
+        .cornerRadius = kRadiusCard,
+        .borderWidth = 1.0f,
+        .borderColor = lineCol});
+
+    auto scroll = std::make_unique<ECDI::ScrollView>();
+    scroll->SetScrollStep(28);
+    if (auto* hb = scroll->GetHorizontalScrollBar()) {
+        hb->SetStyle(ECDI::ScrollBarStyleOverride{.thickness = kCodeBarThickness});
+    }
+    if (auto* vb = scroll->GetVerticalScrollBar()) {
+        vb->SetStyle(ECDI::ScrollBarStyleOverride{.thickness = kCodeBarThickness});
+    }
+
+    auto formula = std::make_unique<harness::math::MathFormulaWidget>(
+        seg.text, Pick(m_options.probeContrast, kDarkInk, kProbeInk), 17.0f);
+    scroll->GetContentView().AddChild(std::move(formula));
+    scroll->SetContentExtent(1, 1);
+
+    auto copyBtn = std::make_unique<ECDI::Button>("复制");
+    copyBtn->SetFont(harness::SansFont(12.0f, 400));
+    copyBtn->SetTextColor(Pick(m_options.probeContrast, kDarkMuted, kProbeInk));
+    copyBtn->SetStyle(ECDI::ButtonStyleOverride{
+        .background = cardBg,
+        .border = cardBg,
+        .borderWidth = 0.0f,
+        .cornerRadius = kRadiusBtn,
+        .pressedBackground = kToolHeaderPressed,
+        .hoverBackground = kToolHeaderHover});
+    const std::string rawLatex = seg.text;
+    copyBtn->SetOnClick([this, rawLatex, copyBtnRaw = copyBtn.get()] {
+        if (m_window) {
+            m_window->GetPlatformWindow().SetClipboardText(rawLatex);
+        }
+        copyBtnRaw->SetText("已复制");
+        const auto now = std::chrono::steady_clock::now();
+        bool updated = false;
+        for (auto& kv : m_copiedBtns) {
+            if (kv.first == copyBtnRaw) {
+                kv.second = now;
+                updated = true;
+                break;
+            }
+        }
+        if (!updated) {
+            m_copiedBtns.emplace_back(copyBtnRaw, now);
+        }
+        if (m_promptBar) {
+            m_promptBar->SetHint("已复制公式到剪贴板", Pick(m_options.probeContrast, kDarkMuted, kProbeInk));
+        }
+    });
+
+    card->AddChild(std::move(scroll));
+    card->AddChild(std::move(copyBtn));
+    return card;
+}
+
 // ★ 表格滚动条薄化（2026-11-01 用户裁决）：4px = 默认厚度 12 的 1/3。
 //   双条都要设（设计裁决：全仓条宽统一，见 `kScrollBarThickness` 的注释）。
 //   ★★ 2026-11-01 订正（ECDI `#84` / Phase 43，`daed47c`）：本条原写作「上游
@@ -2544,6 +2691,8 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildTableWidget(const MarkdownTable& 
     InlineCodeStyle inlineCodeStyle;
     inlineCodeStyle.family = harness::kMonoFamily;
     inlineCodeStyle.color = Pick(m_options.probeContrast, kDarkAccent, kProbeInk);
+    inlineCodeStyle.footnoteColor = Pick(m_options.probeContrast, kDarkAccent, kProbeInk);
+    inlineCodeStyle.linkColor = Pick(m_options.probeContrast, kDarkAccent, kProbeInk);
     // 建表时 Label 尚未挂窗，AutoSize 拿不到测量器（preferred 回落当前尺寸=0）⇒ 显式实测设尺寸。
     // ★ 必须按 ParseInlineRuns 的 spans 叠加样式字体逐段测量：行内 code（Consolas）与粗体比
     //   正文字体（Noto Sans SC）更宽，按纯 bodyFont 测会低估列宽导致短标识符误折行。
@@ -2906,7 +3055,7 @@ void HarnessApp::LayoutTableInterior(RowRec::TableRec& t, int availW) {
     t.sv->SetContentExtent(totalW, totalH);
 }
 
-std::unique_ptr<ECDI::Widget> HarnessApp::MakeStreamingChunkWidget(const std::string& text) const {
+std::unique_ptr<ECDI::Widget> HarnessApp::MakeStreamingChunkWidget(const std::string& text) {
     const ECDI::Color plainBg = Pick(m_options.probeContrast, kContentBg, kProbeBg);
     const ECDI::Color ink = Pick(m_options.probeContrast, kDarkInk, kProbeInk);
     return MakeAssistantTextWidget(text, harness::SansFont(harness::kFontBody, 400), ink, plainBg);

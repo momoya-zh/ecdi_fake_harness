@@ -195,9 +195,10 @@ ECDI 侧链路已核对可用（`TextWidget::SetStyledText` 在 `ECDI.lib` 符�
 
 1. ✅ **`REQ-20` 内联样式**——**2026-11-09/10 本仓已消费**（粗体 + 行内 code + 斜体 + 粗斜体均已上线；
    `size` 留位），见 **§H**。
-2. **链接**——等 `REQ-19-B`（OpenExternal）。`[x](y)` 当前按原文显示。
+2. ✅ **链接 / 删除线（`REQ-25` 已闭合，2026-12-04）**——ECDI Phase 50 已交付 `SpanStyle::strikethrough`/`underline`/`cursor`、`TextSpan::id` 与点击命中回调；本仓 `ParseInlineRuns` 与 `ApplyInlineText` 已接入 `~~x~~` 与 `[x](y)`（`REQ-19-B` 仍开放，暂同 `AppPreview.cpp` 走 `ShellExecuteW` 打开白名单 URL）。
 3. ✅ **C 项（文件导入与暂存胶囊）**——**2026-11-10/11 已闭环**：见 **§C.1**。
-4. **`REQ-21`（新）**——`SpanStyle` 缺 `background` ⇒ 行内 code 无底色块。已登记、不等它。
+4. ✅ **`REQ-21`（已闭合）**——`SpanStyle::background` 已由 ECDI `#90` / Phase 48 交付并接入行内 code 底色。
+5. ✅ **脚注与数学公式（2026-12-02 已落地）**——`[^id]` / `[^id]: ...` 与 `$...$` / `$$...$$`（含块级 2D 自绘排版）已上线，见 **§I**。
 
 ---
 
@@ -211,10 +212,11 @@ ECDI 侧链路已核对可用（`TextWidget::SetStyledText` 在 `ECDI.lib` 符�
 | 构造 | 语法 | 兑现方式 | 状态 |
 |---|---|---|---|
 | 粗体 | `**x**` / `__x__` | `SpanStyle::weight = 700` | ✅ 上线 |
-| 行内 code | `` `x` `` | `family = "Consolas"` + `foreground = 强调蓝` | ✅ 上线（**无底色**，见 REQ-21） |
+| 行内 code | `` `x` `` | `family = "Consolas"` + `foreground = 强调蓝` + `background = kToolHeaderBg` | ✅ 上线（`REQ-21` 已闭合） |
 | 斜体 | `*x*` / `_x_` | `SpanStyle::italic = true`（Phase 45） | ✅ 上线（含 `***x***` / `___x___` 粗斜体） |
-| 字号覆盖 | `SpanStyle::size` | —— | ⏸️ **留位不用**（保版心行高稳定） |
-| 删除线 / 链接 | `~~x~~` / `[x](y)` | —— | ❌ 不做（无 span 维度 / 等 REQ-19-B） |
+| 脚注引用 / 行内公式 | `[^1]` / `$...$` | 强调色加粗 `[1]` / Unicode 数学 + `Cambria Math` 斜体 | ✅ 上线（2026-12-02，见 §I） |
+| 字号覆盖 | `SpanStyle::size` | —— | ⏸️ **留位不用**（正文保版心行高稳定；`[^1]` 仅微缩至 12 DIP） |
+| 删除线 / 链接 | `~~x~~` / `[x](y)` | `strikethrough` / `underline` + `cursor=Hand` + `TextSpan::id` + `SetOnSpanClick` | ✅ 上线（2026-12-04，`REQ-25` 已闭合） |
 
 ### H.2 实现落点
 
@@ -225,7 +227,7 @@ ECDI 侧链路已核对可用（`TextWidget::SetStyledText` 在 `ECDI.lib` 符�
 | 判据 | `HasInlineStyles(runs)`（`Transcript.cpp`） | 与 `HasMarkdownBlocks` 同一条纪律：唯一实现，渲染侧只调 |
 | 渲染接入 | `HarnessApp::ApplyInlineText`（`AppTranscript.cpp`） | **唯一入口**，三路正文共用：复合渲染的段控件（`makeText`）/ 无块级构造的只读 `TextBox` / `Label` |
 | 流式升级 | `AppStream.cpp` 的 `block_end` 分支 | 只有行内样式（无块级构造）的块，流式期仍是原文；块结束时**就地** `ApplyInlineText` + `Relayout`（不重建整行——行内只换 text/spans，重建会冲掉滚动与选中） |
-| 判据 | `--md-probe` 相 11–28 · `--table-probe` 相 1–7 | `inline-bold` · `inline-code` · `inline-mixed`（嵌套扁平化）· `inline-unclosed` · `inline-escape` · `inline-negative`（flanking/intraword/零内容三合一负臂）· `inline-cp-cjk`（★ 码点索引专项）· `inline-code-literal` · `inline-identity`（基线）· `render-inline` · `render-inline-negative` · `inline-italic` · `inline-bold-italic` · `inline-italic-negative` · `render-inline-italic` · `render-list-inline` · `render-selectable-rich`（`--selectable-rows` 下列表/引用只读 `TextBox`）· `render-codeblock-extent`（代码块实测高度与长行横滚 extent）· `table-inline-cells`（表头/表体行内样式与去标记自然列宽） |
+| 判据 | `--md-probe` 相 11–28、38–41 · `--table-probe` 相 1–7 | `inline-bold` · `inline-code` · `inline-mixed`（嵌套扁平化）· `inline-unclosed` · `inline-escape` · `inline-negative`（flanking/intraword/零内容三合一负臂）· `inline-cp-cjk`（★ 码点索引专项）· `inline-code-literal` · `inline-identity`（基线）· `render-inline` · `render-inline-negative` · `inline-italic` · `inline-bold-italic` · `inline-italic-negative` · `render-inline-italic` · `render-list-inline` · `render-selectable-rich`（`--selectable-rows` 下列表/引用只读 `TextBox`）· `render-codeblock-extent`（代码块实测高度与长行横滚 extent）· `table-inline-cells`（表头/表体行内样式与去标记自然列宽）· `inline-strikethrough` · `inline-link` · `render-span-label-click` · `render-span-textbox-click-and-select` |
 
 ### H.3 为什么解析器是「三遍式」而不是「区间查找 + 字符串替换」
 
@@ -259,6 +261,21 @@ ECDI 侧链路已核对可用（`TextWidget::SetStyledText` 在 `ECDI.lib` 符�
 3. **行内 code 无底色**——`REQ-21`，等 ECDI。
 4. **`size` 留位不用**——保版心行高稳定（斜体已于 2026-11-10 消费上线）。
 5. **表格单元格 / 引用块 / 列表项 / 代码块（断点补齐已关闭）**：引用块与列表项正文已接通 `ApplyInlineText` 及 `--selectable-rows` 只读 `TextBox`；表头与表格单元格已接通 `ApplyInlineText` 并按去标记文本测算自然列宽（保留 `Label` 以维持对齐与斑马线绘制）；代码块保持原文不解析行内语法，且已在 `Relayout` 补齐真实换行测量与 `ScrollView::SetContentExtent` 更新。
+
+---
+
+## I. 脚注与数学公式转录（2026-12-02）
+
+1. **脚注（`[^id]` + `[^id]: ...`）**：
+   - 块级 `ParseMarkdownSegments` 识别 `[^id]: 正文`（含缩进续行），统一收集至消息末尾并输出 `MarkdownSegmentKind::Footnote`（按出现顺序保留）；
+   - 行内 `ParseInlineRuns` 识别非 `:` 定义行的 `[^id]`，输出为强调色加粗 `[id]`（严格按 `ECDI::DecodeCodepointAt` 计算 UTF-8 码点偏移）；
+   - 渲染侧 `BuildFootnoteWidget` 在底部脚注区首条上方绘短分隔线，每条采用左标 `[id]` + 右正文（复用 `MakeAssistantTextWidget`，支持行内样式与选中复制）。
+2. **数学公式（行内 `$...$` + 块级 `$$...$$`）**：
+   - `gui/src/MathRenderer.h/.cpp` 提供零外部依赖的 LaTeX 子集递归下降解析器 `ParseMathAst`（含深度上限保护）、行内 Unicode 转换 `RenderMathToUnicode` 与块级 2D `PaintContext` 排版控件 `MathFormulaWidget`；
+   - 行内 `$...$` 带货币护栏（`$5`/`$10` 不误触发，`\$` 可转义），渲染为 Unicode 数学字符 + `Cambria Math` 斜体（含 CJK 时保留 `Noto Sans SC` 避免 GL 缺字）；
+   - 块级 `$$...$$`（单行或多行围栏，未闭合回落 `Paragraph`）输出 `MarkdownSegmentKind::MathBlock`，以 `MathFormulaWidget` 自绘分式横线、积分/求和上下限、矢量根号、上下标、定界符与矩阵，外包横向滚动卡片与 LaTeX 原文复制按钮。
+3. **验证门禁**：`--md-probe` 新增 6 相（`footnote-parse`、`footnote-inline`、`math-inline-parse`、`math-block-parse`、`math-ast-2d`、`render-footnote-and-math`）。
+
 
 
 

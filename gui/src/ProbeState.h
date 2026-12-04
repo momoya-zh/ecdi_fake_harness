@@ -282,6 +282,7 @@ struct ProbeState {
     std::vector<TableProbeRec> tableProbeLog;
     bool tableProbeDone = false;
     std::vector<MdProbeRec> mdProbeLog;          // ★ 2026-11-08：块级全套解析判据
+    std::vector<std::string> mdProbeClickedLinks; // ★ 2026-12-04（REQ-25）：探针期拦截的链接点击 URL 列表
     bool mdProbeDone = false;
     std::vector<CopyProbeRec> copyProbeLog;
     bool copyProbeDone = false;

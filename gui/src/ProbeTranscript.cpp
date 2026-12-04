@@ -9,6 +9,7 @@
 #include "App.h"
 #include "Credentials.h"
 #include "AppInternal.h"
+#include "MathRenderer.h"
 #include "ThemeUsing.h"
 
 #ifndef NOMINMAX
@@ -34,6 +35,7 @@
 #include "ECDI/EventSystem/Input/Mouse/MouseButton.h"
 #include "ECDI/EventSystem/Input/Mouse/MouseButtonDownEvent.h"
 #include "ECDI/EventSystem/Input/Mouse/MouseButtonUpEvent.h"
+#include "ECDI/EventSystem/Input/Mouse/MouseMoveEvent.h"
 #include "ECDI/EventSystem/Input/Mouse/MouseWheelEvent.h"
 #include "ECDI/Layout/Layout.h"
 #include "ECDI/Platform/PlatformWindow.h"
@@ -1795,6 +1797,406 @@ void HarnessApp::RunMdProbe() {
         add("inline-code-background", withBgOk && noBgOk,
             "withBgOk=" + std::to_string(withBgOk ? 1 : 0) +
             " noBgOk=" + std::to_string(noBgOk ? 1 : 0));
+    }
+
+    // 32. footnote-parse：块级脚注定义收集到底部、支持缩进续行、保持相对顺序
+    {
+        const std::string src =
+            "脚注示例[^1]。\n\n"
+            "[^1]: 这是一条脚注\n"
+            "  续行内容\n\n"
+            "中间正文\n\n"
+            "[^2]: 第二条";
+        auto segs = ParseMarkdownSegments(src);
+        bool ok = HasMarkdownBlocks(segs) && segs.size() == 4 &&
+                  segs[0].kind == MarkdownSegmentKind::Paragraph &&
+                  segs[1].kind == MarkdownSegmentKind::Paragraph &&
+                  segs[2].kind == MarkdownSegmentKind::Footnote && segs[2].footnoteId == "1" &&
+                  segs[2].text.find("\n续行内容") != std::string::npos &&
+                  segs[3].kind == MarkdownSegmentKind::Footnote && segs[3].footnoteId == "2" &&
+                  segs[3].text == "第二条";
+        add("footnote-parse", ok, "segs=" + std::to_string(segs.size()));
+    }
+
+    // 33. footnote-inline：行内脚注引用 [^id] 渲染为强调色加粗 [id] 且 CJK 码点偏移精确
+    {
+        InlineCodeStyle cs;
+        cs.family = "Consolas";
+        cs.color = ECDI::Color::FromRGBA8(10, 20, 30);
+        cs.footnoteColor = ECDI::Color::FromRGBA8(50, 100, 200);
+        const InlineRuns r = ParseInlineRuns("脚注示例[^1]和[^note]。", cs);
+        const bool ok =
+            r.text == "脚注示例[1]和[note]。" &&
+            r.spans.size() == 2 &&
+            r.spans[0].startCp == 4 && r.spans[0].cpCount == 3 &&
+            r.spans[0].style.weight.has_value() && *r.spans[0].style.weight == 700 &&
+            r.spans[0].style.foreground.has_value() && *r.spans[0].style.foreground == *cs.footnoteColor &&
+            r.spans[1].startCp == 8 && r.spans[1].cpCount == 6;
+        add("footnote-inline", ok,
+            "text='" + r.text + "' spans=" + std::to_string(r.spans.size()));
+    }
+
+    // 34. math-inline-parse：行内 $...$ 转 Unicode 数学且不误伤货币价格
+    {
+        InlineCodeStyle cs;
+        cs.family = "Consolas";
+        cs.color = ECDI::Color::FromRGBA8(10, 20, 30);
+        const InlineRuns pos = ParseInlineRuns("行内公式：$E = mc^2$，以及 $\\alpha + \\beta = \\pi$。", cs);
+        const std::string expectedPos = "行内公式：E = mc\xC2\xB2，以及 \xCE\xB1 + \xCE\xB2 = \xCF\x80。";
+        const bool posOk =
+            pos.text == expectedPos &&
+            pos.spans.size() == 2 &&
+            pos.spans[0].startCp == 5 && pos.spans[0].cpCount == 7 &&
+            pos.spans[0].style.italic.has_value() && *pos.spans[0].style.italic &&
+            pos.spans[1].startCp == 16 && pos.spans[1].cpCount == 9 &&
+            pos.spans[1].style.italic.has_value() && *pos.spans[1].style.italic;
+
+        const InlineRuns neg = ParseInlineRuns("价格是 $5 到 $10，总共 $100，还有 \\$50", cs);
+        const bool negOk =
+            neg.text == "价格是 $5 到 $10，总共 $100，还有 $50" &&
+            neg.spans.empty();
+
+        add("math-inline-parse", posOk && negOk,
+            "posOk=" + std::to_string(posOk ? 1 : 0) + " negOk=" + std::to_string(negOk ? 1 : 0));
+    }
+
+    // 35. math-block-parse：多行/单行 $$...$$、未闭合回落、围栏代码块内不误判
+    {
+        auto s1 = ParseMarkdownSegments("$$\n\\int_{-\\infty}^{\\infty} e^{-x^2}\\,dx = \\sqrt{\\pi}\n$$");
+        const bool multiOk = s1.size() == 1 && s1[0].kind == MarkdownSegmentKind::MathBlock &&
+                             s1[0].text.find("\\int") != std::string::npos;
+
+        auto s2 = ParseMarkdownSegments("$$a^2 + b^2 = c^2$$");
+        const bool singleOk = s2.size() == 1 && s2[0].kind == MarkdownSegmentKind::MathBlock &&
+                              s2[0].text == "a^2 + b^2 = c^2";
+
+        auto s3 = ParseMarkdownSegments("$$\nx + 1");
+        const bool unclosedOk = s3.size() == 1 && s3[0].kind == MarkdownSegmentKind::Paragraph &&
+                                !HasMarkdownBlocks(s3);
+
+        auto s4 = ParseMarkdownSegments("```\n$$\nx\n$$\n```");
+        const bool fenceOk = s4.size() == 1 && s4[0].kind == MarkdownSegmentKind::CodeBlock;
+
+        add("math-block-parse", multiOk && singleOk && unclosedOk && fenceOk,
+            "multi=" + std::to_string(multiOk ? 1 : 0) +
+            " single=" + std::to_string(singleOk ? 1 : 0) +
+            " unclosed=" + std::to_string(unclosedOk ? 1 : 0) +
+            " fence=" + std::to_string(fenceOk ? 1 : 0));
+    }
+
+    // 36. math-ast-2d：2D AST 节点结构与畸形 LaTeX 容错
+    {
+        using harness::math::MathNode;
+        using harness::math::MathNodeKind;
+        std::function<bool(const MathNode&, MathNodeKind)> hasKind =
+            [&](const MathNode& n, MathNodeKind k) -> bool {
+                if (n.kind == k) return true;
+                for (const auto& c : n.children) if (hasKind(c, k)) return true;
+                for (const auto& r : n.rows) for (const auto& c : r) if (hasKind(c, k)) return true;
+                return false;
+            };
+        std::function<bool(const MathNode&)> hasLimitsSum =
+            [&](const MathNode& n) -> bool {
+                if (n.kind == MathNodeKind::BigOp && n.limitsAboveBelow) return true;
+                for (const auto& c : n.children) if (hasLimitsSum(c)) return true;
+                return false;
+            };
+
+        const MathNode a1 = harness::math::ParseMathAst("\\int_{-\\infty}^{\\infty} e^{-x^2}\\,dx = \\sqrt{\\pi}");
+        const bool a1Ok = hasKind(a1, MathNodeKind::BigOp) &&
+                          hasKind(a1, MathNodeKind::Script) &&
+                          hasKind(a1, MathNodeKind::Sqrt);
+
+        const MathNode a2 = harness::math::ParseMathAst("\\frac{a+b}{c^2} + \\sum_{i=1}^{n} x_i");
+        const bool a2Ok = hasKind(a2, MathNodeKind::Frac) && hasLimitsSum(a2);
+
+        // Resilience on malformed / deeply nested inputs
+        (void)harness::math::ParseMathAst("");
+        (void)harness::math::ParseMathAst("\\frac{a");
+        (void)harness::math::ParseMathAst("{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{x");
+        (void)harness::math::ParseMathAst("\\unknown{1}");
+
+        add("math-ast-2d", a1Ok && a2Ok,
+            "a1Ok=" + std::to_string(a1Ok ? 1 : 0) + " a2Ok=" + std::to_string(a2Ok ? 1 : 0));
+    }
+
+    // 37. render-footnote-and-math：真实控件装配与 Relayout 几何非零校验
+    {
+        bool ok = false;
+        std::string note;
+        if (m_sess && m_scroll) {
+            Block mockBlock;
+            mockBlock.id = "md-probe-fn-math";
+            mockBlock.kind = "assistant";
+            mockBlock.text =
+                "脚注示例[^1]。\n\n"
+                "[^1]: 这是一条脚注，用于测试脚注转录效果。\n\n"
+                "行内公式：$E = mc^2$，块级公式：\n\n"
+                "$$\n"
+                "\\int_{-\\infty}^{\\infty} e^{-x^2}\\,dx = \\sqrt{\\pi}\n"
+                "$$";
+            mockBlock.ended = true;
+
+            RowRec rec;
+            auto panel = BuildBlockRow(mockBlock, rec);
+            rec.panel = panel.get();
+            m_scroll->GetContentView().AddChild(std::move(panel));
+            m_sess->rows.push_back(std::move(rec));
+            Relayout();
+
+            const RowRec& added = m_sess->rows.back();
+            bool hasPara = false, hasMath = false, hasFn = false, allNonZero = !added.segments.empty();
+            for (size_t si = 0; si < added.segMeta.size(); ++si) {
+                const auto k = added.segMeta[si].kind;
+                if (k == MarkdownSegmentKind::Paragraph) hasPara = true;
+                else if (k == MarkdownSegmentKind::MathBlock) hasMath = true;
+                else if (k == MarkdownSegmentKind::Footnote) hasFn = true;
+                if (si < added.segments.size() && added.segments[si]) {
+                    if (added.segments[si]->GetWidth() <= 0 || added.segments[si]->GetHeight() <= 0) {
+                        allNonZero = false;
+                    }
+                }
+            }
+            ok = added.hasMarkdown && hasPara && hasMath && hasFn && allNonZero;
+            note = "segs=" + std::to_string(added.segments.size()) +
+                   " para=" + std::to_string(hasPara ? 1 : 0) +
+                   " math=" + std::to_string(hasMath ? 1 : 0) +
+                   " fn=" + std::to_string(hasFn ? 1 : 0) +
+                   " nonZero=" + std::to_string(allNonZero ? 1 : 0);
+        }
+        add("render-footnote-and-math", ok, note);
+    }
+
+    // 38. inline-strikethrough：~~删除线~~、嵌套 **~~粗删~~** 及 6 类负对照
+    {
+        InlineCodeStyle cs;
+        cs.family = "Consolas";
+        cs.color = ECDI::Color::FromRGBA8(10, 20, 30);
+
+        const InlineRuns pos = ParseInlineRuns("前缀 ~~删除线~~ 与 **~~粗删~~** 尾", cs);
+        const bool posOk =
+            pos.text == "前缀 删除线 与 粗删 尾" &&
+            pos.spans.size() == 2 &&
+            pos.spans[0].startCp == 3 && pos.spans[0].cpCount == 3 &&
+            pos.spans[0].style.strikethrough.has_value() && *pos.spans[0].style.strikethrough &&
+            !pos.spans[0].style.weight.has_value() && pos.spans[0].id.empty() &&
+            pos.spans[1].startCp == 9 && pos.spans[1].cpCount == 2 &&
+            pos.spans[1].style.strikethrough.has_value() && *pos.spans[1].style.strikethrough &&
+            pos.spans[1].style.weight.has_value() && *pos.spans[1].style.weight == 700 &&
+            pos.spans[1].id.empty();
+
+        const InlineRuns neg = ParseInlineRuns(
+            "~10ms 与 a ~~ b 与 ~~~~ 与 ~~未闭合 与 \\~\\~转义\\~\\~ 与 `~~code~~`", cs);
+        bool negOk = (neg.text == "~10ms 与 a ~~ b 与 ~~~~ 与 ~~未闭合 与 ~~转义~~ 与 ~~code~~");
+        for (const auto& sp : neg.spans) {
+            if (sp.style.strikethrough.has_value() && *sp.style.strikethrough) {
+                negOk = false;
+                break;
+            }
+        }
+
+        add("inline-strikethrough", posOk && negOk,
+            "posOk=" + std::to_string(posOk ? 1 : 0) + " negOk=" + std::to_string(negOk ? 1 : 0));
+    }
+
+    // 39. inline-link：[label](url) 白名单、嵌套样式合并、CJK 码点偏移及协议/语法负对照
+    {
+        InlineCodeStyle cs;
+        cs.family = "Consolas";
+        cs.color = ECDI::Color::FromRGBA8(10, 20, 30);
+        cs.linkColor = ECDI::Color::FromRGBA8(30, 120, 220);
+
+        const InlineRuns r1 = ParseInlineRuns("[超链接示例](https://example.com/a_(b))", cs);
+        const bool ok1 =
+            r1.text == "超链接示例" && r1.spans.size() == 1 &&
+            r1.spans[0].startCp == 0 && r1.spans[0].cpCount == 5 &&
+            r1.spans[0].style.underline.has_value() && *r1.spans[0].style.underline &&
+            r1.spans[0].style.cursor.has_value() && *r1.spans[0].style.cursor == ECDI::CursorShape::Hand &&
+            r1.spans[0].style.foreground.has_value() && *r1.spans[0].style.foreground == *cs.linkColor &&
+            r1.spans[0].id == "https://example.com/a_(b)";
+
+        const InlineRuns r2 = ParseInlineRuns("[**加粗链接**](mailto:hi@example.com)", cs);
+        const bool ok2 =
+            r2.text == "加粗链接" && r2.spans.size() == 1 &&
+            r2.spans[0].style.weight.has_value() && *r2.spans[0].style.weight == 700 &&
+            r2.spans[0].style.underline.has_value() && *r2.spans[0].style.underline &&
+            r2.spans[0].style.cursor.has_value() && *r2.spans[0].style.cursor == ECDI::CursorShape::Hand &&
+            r2.spans[0].id == "mailto:hi@example.com";
+
+        const InlineRuns r3 = ParseInlineRuns("~~[废弃](http://old.example.com)~~", cs);
+        const bool ok3 =
+            r3.text == "废弃" && r3.spans.size() == 1 &&
+            r3.spans[0].style.strikethrough.has_value() && *r3.spans[0].style.strikethrough &&
+            r3.spans[0].style.underline.has_value() && *r3.spans[0].style.underline &&
+            r3.spans[0].id == "http://old.example.com";
+
+        const InlineRuns r4 = ParseInlineRuns("[文档](https://example.com/doc \"说明\")", cs);
+        const bool ok4 =
+            r4.text == "文档" && r4.spans.size() == 1 &&
+            r4.spans[0].id == "https://example.com/doc";
+
+        const InlineRuns r5 = ParseInlineRuns("\xF0\x9F\x98\x80[链接](https://example.com)尾", cs);
+        const bool ok5 =
+            r5.text == "\xF0\x9F\x98\x80链接尾" && r5.spans.size() == 1 &&
+            r5.spans[0].startCp == 1 && r5.spans[0].cpCount == 2 &&
+            r5.spans[0].id == "https://example.com";
+
+        const InlineRuns neg = ParseInlineRuns(
+            "[x](javascript:alert(1)) [y](file:///C:/a) [括号](not-url) [未闭](https://a.com "
+            "[](https://a.com) \\[转义](https://a.com) ![图](https://a.com/x.png) `[码](https://a.com)`",
+            cs);
+        bool negOk = true;
+        for (const auto& sp : neg.spans) {
+            if (!sp.id.empty()) {
+                negOk = false;
+                break;
+            }
+        }
+
+        const bool ok = ok1 && ok2 && ok3 && ok4 && ok5 && negOk;
+        add("inline-link", ok,
+            "ok1=" + std::to_string(ok1 ? 1 : 0) + " ok2=" + std::to_string(ok2 ? 1 : 0) +
+            " ok3=" + std::to_string(ok3 ? 1 : 0) + " ok4=" + std::to_string(ok4 ? 1 : 0) +
+            " ok5=" + std::to_string(ok5 ? 1 : 0) + " neg=" + std::to_string(negOk ? 1 : 0));
+    }
+
+    // 40. render-span-label-click：Label 模式下链接 Hand 光标、点击回调触发，纯删除线不触发
+    {
+        bool ok = false;
+        std::string note = "missing sess/scroll/window";
+        if (m_sess && m_scroll && m_window && m_application) {
+            const bool prevSelectable = m_options.selectableRows;
+            m_options.selectableRows = false;
+
+            Block mockBlock;
+            mockBlock.id = "md_probe_span_label";
+            mockBlock.kind = "assistant";
+            mockBlock.text = "前缀 ~~旧文本~~ 与 [示例链接](https://example.com/docs) 尾部";
+            mockBlock.ended = true;
+
+            RowRec rec;
+            auto panel = BuildBlockRow(mockBlock, rec);
+            rec.panel = panel.get();
+            m_scroll->GetContentView().AddChild(std::move(panel));
+            m_sess->rows.push_back(std::move(rec));
+            Relayout();
+            m_scroll->SetContentOffset(0, m_scroll->GetMaxOffsetY());
+            m_options.selectableRows = prevSelectable;
+
+            ECDI::TextWidget* tw = m_sess->rows.back().label;
+            if (tw && tw->GetWidth() > 0 && tw->GetHeight() > 0) {
+                const int w = tw->GetWidth();
+                const int midY = tw->GetHeight() / 2;
+                int linkX = -1;
+                int strikeX = -1;
+                for (int x = 0; x < w; ++x) {
+                    const auto hit = tw->HitTestSpan(ECDI::Point{static_cast<float>(x), static_cast<float>(midY)});
+                    if (!hit.has_value()) continue;
+                    if (hit->id == "https://example.com/docs" &&
+                        tw->GetCursorAt(x, midY) == ECDI::CursorShape::Hand) {
+                        if (linkX < 0) linkX = x;
+                    } else if (hit->id.empty() &&
+                               tw->GetCursorAt(x, midY) != ECDI::CursorShape::Hand) {
+                        if (strikeX < 0) strikeX = x;
+                    }
+                }
+                if (linkX >= 0 && strikeX >= 0) {
+                    m_probeState.mdProbeClickedLinks.clear();
+                    const ECDI::Point abs = tw->GetAbsolutePosition();
+                    SynthesizeClickAt(static_cast<int>(abs.x) + linkX, static_cast<int>(abs.y) + midY);
+                    const bool clickedLink =
+                        m_probeState.mdProbeClickedLinks.size() == 1 &&
+                        m_probeState.mdProbeClickedLinks[0] == "https://example.com/docs";
+                    SynthesizeClickAt(static_cast<int>(abs.x) + strikeX, static_cast<int>(abs.y) + midY);
+                    const bool strikeNoClick = (m_probeState.mdProbeClickedLinks.size() == 1);
+                    ok = clickedLink && strikeNoClick;
+                    note = "linkX=" + std::to_string(linkX) + " strikeX=" + std::to_string(strikeX) +
+                           " clicks=" + std::to_string(m_probeState.mdProbeClickedLinks.size());
+                } else {
+                    note = "scan failed linkX=" + std::to_string(linkX) + " strikeX=" + std::to_string(strikeX);
+                }
+            }
+        }
+        add("render-span-label-click", ok, note);
+    }
+
+    // 41. render-span-textbox-click-and-select：只读 TextBox 模式下链接点击与拖选互斥
+    {
+        bool ok = false;
+        std::string note = "missing sess/scroll/window";
+        if (m_sess && m_scroll && m_window && m_application) {
+            ECDI::Widget* const focusBefore = m_window->GetFocusedWidget();
+            const bool prevSelectable = m_options.selectableRows;
+            m_options.selectableRows = true;
+
+            Block mockBlock;
+            mockBlock.id = "md_probe_span_tb";
+            mockBlock.kind = "assistant";
+            mockBlock.text = "前缀 ~~旧文本~~ 与 [文档链接](https://example.com/tb) 尾部";
+            mockBlock.ended = true;
+
+            RowRec rec;
+            auto panel = BuildBlockRow(mockBlock, rec);
+            rec.panel = panel.get();
+            m_scroll->GetContentView().AddChild(std::move(panel));
+            m_sess->rows.push_back(std::move(rec));
+            Relayout();
+            m_scroll->SetContentOffset(0, m_scroll->GetMaxOffsetY());
+            m_options.selectableRows = prevSelectable;
+
+            auto* tb = dynamic_cast<ECDI::TextBox*>(m_sess->rows.back().label);
+            if (tb && tb->IsReadOnly() && tb->GetWidth() > 0 && tb->GetHeight() > 0) {
+                const int w = tb->GetWidth();
+                const int midY = tb->GetHeight() / 2;
+                int linkX = -1;
+                int strikeX = -1;
+                for (int x = 0; x < w; ++x) {
+                    const auto hit = tb->HitTestSpan(ECDI::Point{static_cast<float>(x), static_cast<float>(midY)});
+                    if (!hit.has_value()) continue;
+                    if (hit->id == "https://example.com/tb" &&
+                        tb->GetCursorAt(x, midY) == ECDI::CursorShape::Hand) {
+                        if (linkX < 0) linkX = x;
+                    } else if (hit->id.empty() &&
+                               tb->GetCursorAt(x, midY) == ECDI::CursorShape::IBeam) {
+                        if (strikeX < 0) strikeX = x;
+                    }
+                }
+                if (linkX >= 0 && strikeX >= 0) {
+                    m_probeState.mdProbeClickedLinks.clear();
+                    const ECDI::Point abs = tb->GetAbsolutePosition();
+                    const int absY = static_cast<int>(abs.y) + midY;
+                    SynthesizeClickAt(static_cast<int>(abs.x) + linkX, absY);
+                    const bool clickedLink =
+                        m_probeState.mdProbeClickedLinks.size() == 1 &&
+                        m_probeState.mdProbeClickedLinks[0] == "https://example.com/tb";
+                    SynthesizeClickAt(static_cast<int>(abs.x) + strikeX, absY);
+                    const bool strikeNoClick = (m_probeState.mdProbeClickedLinks.size() == 1);
+
+                    // 拖选跨越链接：必须产生选区且不得误触发点击回调
+                    const int dragStartX = static_cast<int>(abs.x) + std::max(0, linkX - 2);
+                    const int dragEndX = static_cast<int>(abs.x) + std::min(w - 1, linkX + 20);
+                    ECDI::MouseButtonDownEvent down(m_window, dragStartX, absY, ECDI::MouseButton::Left);
+                    m_application->OnEvent(down);
+                    ECDI::MouseMoveEvent move(
+                        m_window, dragEndX, absY,
+                        static_cast<unsigned int>(ECDI::MouseButton::Left));
+                    m_application->OnEvent(move);
+                    ECDI::MouseButtonUpEvent up(m_window, dragEndX, absY, ECDI::MouseButton::Left);
+                    m_application->OnEvent(up);
+
+                    const bool hasSelection = tb->GetSelection().has_value();
+                    const bool dragNoClick = (m_probeState.mdProbeClickedLinks.size() == 1);
+                    ok = clickedLink && strikeNoClick && hasSelection && dragNoClick;
+                    note = "linkX=" + std::to_string(linkX) + " strikeX=" + std::to_string(strikeX) +
+                           " sel=" + std::to_string(hasSelection ? 1 : 0) +
+                           " clicks=" + std::to_string(m_probeState.mdProbeClickedLinks.size());
+                } else {
+                    note = "scan failed linkX=" + std::to_string(linkX) + " strikeX=" + std::to_string(strikeX);
+                }
+            }
+            m_window->SetFocusedWidget(focusBefore);
+        }
+        add("render-span-textbox-click-and-select", ok, note);
     }
 
     if (m_application) m_application->Exit();
