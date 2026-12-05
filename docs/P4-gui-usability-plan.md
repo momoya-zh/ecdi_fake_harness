@@ -288,3 +288,69 @@ m_devMode = m_options.devMode || !m_options.firstRun || m_options.HasAnyProbe();
 ### 15.3 判据
 
 `--grow / --import / --resize / --overlay / --model / --valign / --mode` 全绿（`ctx-denominator` 为 live 专用 designed-red），外加肉眼一条：1120 窗口下卡片与正文左缘对齐、宽窗口下卡片不再顶到检视栏。
+
+## 16. Phase L —— 权限档位指示（★ 2026-12-05，协议 v7）
+
+**诉求**：`edit` 档意味着「写文件不再弹窗」，这件事必须在界面上**一直看得见**，
+否则用户不知道自己现在处于哪一档——看不见的自动授权比没有自动授权更危险。
+
+### 16.1 落点与形态
+
+- 输入卡下方提示行**最左**：`写入：需确认` ⇄ `写入：自动`（宽固定 96，切换不重排）。
+- **cap 门控**：core 未声明 `caps.permission` ⇒ 整个控件不出现；此时提示行几何
+  与 v6 **逐位相同**（旧夹具零漂移，`--grow/--import/--resize` 读数不动）。
+- `edit` 档文案用 accent 色：这一档「不拦你」这件事本身就是信息。
+
+### 16.2 交互
+
+- 点击 → 发 `mode` 请求 → **收到确认后才改文案**（不乐观更新：失败时回显的是
+  core 当前仍在生效的档）。
+- running/waiting 时点击 → 排队，`state:idle` 后发出（与模型切换同族）。
+- 回放会话（无 core）点击 → 如实提示不可切换，不发请求。
+- 「默认权限模式」在设置面板（`config.json` v6）；会话内切换**只改当前会话**。
+
+### 16.3 判据
+
+`--perm-probe` 5 相：`hello-cap` / `ack-applied` / `cap-off-negative` /
+`cap-restore` / `replay-toggle-refused`。协议侧 I15 由 `validate.py` 与
+`fixtures/hostile/mode-bad-ack.jsonl` 守。
+
+## 17. Phase M —— 待办清单（`todo_write`，★ 2026-12-05，协议零改动）
+
+**诉求**：多步任务里用户只看得到「在改」，看不到「分几步、走到哪」。回合折叠把过程行
+收进摘要条之后，这件事在事后也读不到了。
+
+### 17.1 落点与形态
+
+- **转录内一行**，结构与该工具行**同构**（标题按钮 + 折叠体），不新造行类型：
+  `Relayout` / `ToggleRow` / 滚动 / 命中测试全部沿用既有那套（已被 41 个探针覆盖）。
+- 标题 = 进度：`› 待办 1/3`（accent 色）；失败时 `› 待办（参数无效）`（error 色）；
+  清空时 `› 待办（已清空）`。
+- 正文每行 `[x] 内容` / `[~] 内容` / `[ ] 内容`：**ASCII 方括号**而非 `✓`/`▸`/`○`——
+  等宽字体里三者宽度恒等，符号不会参差。完成项置灰 + 删除线（styled spans）。
+- **默认展开**（只在首次建行时置 `expanded=true`；之后用户收起就是模型的真实意图，
+  重建不再抢回）。
+- **不进检视栏**：那是开发者信息面且已 6 张定高卡；清单属主视图信息。
+
+### 17.2 合并语义（本 Phase 的核心）
+
+`todo_write` 每次整表覆盖，但转录是 append-only ⇒ 一次十步任务会留十条 call + result。
+界面上只保留**最后一条可解析**的清单：
+
+- `ApplyTodoVisibility()` 是唯一实现；它只做「额外隐藏」，**绝不** `SetVisible(true)`
+  ——折叠是更外层的可见性，两者若各自赋值就会互相把对方的行翻出来。
+- 隐藏靠**行级标志** `RowRec::todoHidden`，而不是只藏控件：`Relayout` 的 autosize
+  分支会对未折叠行下发 `SetVisible(true)`，只藏控件的话下次重排就翻出来了。
+  它同时进 `ApplyFoldVisibility` 与 `Relayout` 两处可见性判定。
+- **非法的那次不隐藏**（`参数无效` + 原始 `args` 照贴），但**不**替换有效清单——
+  模型写错参数不该抹掉用户正在看的进度。
+- 清单的 call/result **不参与回合折叠**（`RetagTurns` 排除）：被收进摘要条就等于删了。
+
+### 17.3 判据
+
+`--todo-probe` 4 相：`merge-single`（1 张可见 + 2 行被合并隐藏）/ `list-content`
+（标题 1/3 + 三种状态符号齐备）/ `invalid-shown`（非法 2 行可见且有效清单未被顶掉）/
+`replay-rebuild`（`RebuildTranscriptView` 后三条仍成立）。
+
+**已知不可机检**：删除线本身——`TextWidget` 的 span 状态查询在 ECDI 侧是 protected，
+无公开读法。探针只守「符号生成正确」，不假装测了线条。

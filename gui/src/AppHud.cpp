@@ -199,7 +199,9 @@ void HarnessApp::Relayout() {
         for (RowRec& r : m_sess->rows) {
             r.tabHidden = IsRowHiddenByAgentTab(r);
             if (r.panel) {
-                r.panel->SetVisible(inAgentTab ? !r.tabHidden : (!r.tabHidden && !r.foldHidden));
+                // ★ 2026-12-05：清单合并隐藏（todoHidden）与折叠同属"不占位"。
+                r.panel->SetVisible(inAgentTab ? (!r.tabHidden && !r.todoHidden)
+                                              : (!r.tabHidden && !r.foldHidden && !r.todoHidden));
                 if (r.panel->GetHeight() != kListRowHeight) {
                     r.panel->SetSize(layoutW, kListRowHeight);
                 }
@@ -233,7 +235,11 @@ void HarnessApp::Relayout() {
     for (size_t rowIdx = 0; rowIdx < m_sess->rows.size(); ++rowIdx) {
         RowRec& r = m_sess->rows[rowIdx];
         r.tabHidden = IsRowHiddenByAgentTab(r);
-        const bool rowHidden = inAgentTab ? r.tabHidden : (r.tabHidden || r.foldHidden);
+        // ★ 2026-12-05：`todoHidden` 必须进来——本函数下面有一句
+        //   `if (r.panel && !IsVisible()) SetVisible(true)`，那是给"折叠解除"准备的，
+        //   漏了它就会把被合并的旧清单行重新翻出来（每重排一次翻一次）。
+        const bool rowHidden =
+            inAgentTab ? (r.tabHidden || r.todoHidden) : (r.tabHidden || r.foldHidden || r.todoHidden);
         // ★★ 2026-11-06（回合级折叠）：被折叠过程行**不参与排版**，`y` 也不推进。
         //   ★ 为什么必须在这里跳过、而不是只靠 `SetVisible(false)`：`ListLayout`
         //     会跳过不可见子控件（那是 list 模式那半边的全部理由），但 autosize

@@ -29,6 +29,8 @@ type GuiMsg struct {
 	//   空 = 沿用该提供商已注册的模型（老 GUI 不发这个字段，行为不变）。
 	Provider  string
 	Model     string
+	// ★ v7（协议 §4）：mode 请求的载荷（`"mode":"ask"` / `"edit"`）。
+	Mode string
 	// ★★ 2026-10-27（v4 第三步）：`Context`/`MaxOutput` 改**指针**——为了区分
 	//   「字段省略」与「显式写了 0」。
 	//   为什么必须区分：v4 起两个参数**跟着模型走**（同一个提供商下 M1=200K、
@@ -59,6 +61,7 @@ func ParseGui(line string) GuiMsg {
 		Path      string `json:"path"`
 		Provider  string `json:"provider"`
 		Model     string `json:"model"`
+		Mode      string `json:"mode"`
 		Context        *int64  `json:"context"`
 		MaxOutput      *int64  `json:"maxOutput"`
 		ThinkingStyle  *string `json:"thinkingStyle"`
@@ -69,7 +72,7 @@ func ParseGui(line string) GuiMsg {
 	}
 	return GuiMsg{T: raw.T, Seq: raw.Seq, Text: raw.Text, ID: raw.ID, Choice: raw.Choice,
 		ClientID: raw.ClientID, RequestID: raw.RequestID, Path: raw.Path,
-		Provider: raw.Provider, Model: raw.Model,
+		Provider: raw.Provider, Model: raw.Model, Mode: raw.Mode,
 		Context: raw.Context, MaxOutput: raw.MaxOutput,
 		ThinkingStyle: raw.ThinkingStyle, ThinkingEffort: raw.ThinkingEffort}
 }

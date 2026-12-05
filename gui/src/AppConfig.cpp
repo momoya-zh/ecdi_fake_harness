@@ -220,6 +220,11 @@ bool AppConfig::Load(std::string& error) {
     if (const auto* sw = root.Find("sidebarWidth"); sw && sw->IsNumber()) {
         sidebarWidth = std::clamp(static_cast<int>(sw->number), 140, 400);
     }
+    // ★ v6（协议 v7）：默认权限模式。老配置没有这个字段 ⇒ ask（= v6 行为）。
+    permissionMode = "ask";
+    if (const auto* pm = root.Find("permissionMode"); pm && pm->IsString()) {
+        if (pm->text == "ask" || pm->text == "edit") permissionMode = pm->text;
+    }
     if (const auto* iw = root.Find("inspectorWidth"); iw && iw->IsNumber()) {
         inspectorWidth = std::clamp(static_cast<int>(iw->number), 180, 450);
     }
@@ -352,6 +357,12 @@ bool AppConfig::Save(std::string& error) const {
         v.type = json::Value::Type::Number;
         v.number = static_cast<double>(version);
         root.object["version"] = std::move(v);
+    }
+    {
+        json::Value v;
+        v.type = json::Value::Type::String;
+        v.text = permissionMode;
+        root.object["permissionMode"] = std::move(v);
     }
     json::Value arr;
     arr.type = json::Value::Type::Array;

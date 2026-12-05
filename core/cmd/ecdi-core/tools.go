@@ -109,9 +109,14 @@ func executeToolWithJobs(name string, args map[string]any, root string, jobs *jo
 			return toolResult{OK: false, Output: "后台任务只在主代理可用"}
 		}
 		return jobs.toolList()
+	case "todo_write":
+		// ★ 待办清单（2026-12-05）：零副作用，见 todo.go 文件头三条规矩。
+		//   子代理拿不到这件工具（toolDefsFor 只给根代理），走到这里说明
+		//   有人绕过裁表，仍按正常校验回答——它不改任何东西，故无需闸。
+		return toolTodoWrite(args)
 	}
 	return toolResult{OK: false, Output: fmt.Sprintf(
-		"未知工具 %q（可用：read_file / list_dir / find_files / grep / write_file / edit_file / run_command / job_output / job_kill / job_list）", name)}
+		"未知工具 %q（可用：read_file / list_dir / find_files / grep / write_file / edit_file / run_command / job_output / job_kill / job_list / todo_write）", name)}
 }
 
 // toolDefsFor：上交 API 的工具定义（JSON Schema）。
@@ -215,6 +220,24 @@ func toolDefsFor(agents bool, depth int) []toolDef {
 			toolDef{Name: "job_list",
 				Description: "列出本会话的后台任务（id / 状态 / 时长 / 输出量 / 命令首行）",
 				Parameters:  obj(map[string]any{})},
+			// ── 待办清单（2026-12-05，协议零改动）──
+			// ★ 只给根代理：子代理的任务是「一次只读探查」，它自己那点步骤不值得
+			//   再立一份清单；给了反而会让委派卡上出现第二份互不相干的进度。
+			toolDef{Name: "todo_write",
+				Description: "写/更新本任务的待办清单（整表覆盖）。多步任务（3 步以上、涉及多个文件、" +
+					"或需要先查后改）开工前先写一份；每完成一步就整表重发一次并更新各项 status。" +
+					"单步任务和纯问答不要调用。它只影响界面显示，不改磁盘、不执行命令。",
+				Parameters: obj(map[string]any{
+					"todos": map[string]any{
+						"type": "array",
+						"description": "完整清单（每次整表覆盖，不是增量）。最多 50 项；传 [] 表示清空。" +
+							"同一时刻最多一项 in_progress。",
+						"items": obj(map[string]any{
+							"content": str("这项要做什么（一句话，写成动作）"),
+							"status":  str("pending（未开始）/ in_progress（正在做）/ completed（已完成）"),
+						}, "content", "status"),
+					},
+				}, "todos")},
 		)
 	}
 	// ── 子代理（协议 v5）：只给根代理，且只在 --agents 开启时 ──
@@ -948,8 +971,9 @@ func trimOutput(s string) string { return trimOutputTo(s, runCmdOutLimit) }
 
 // trimOutputTo：同一条截断语义的可配上限版本。
 // ★ 抽出来是为了给 MCP 工具输出复用（mcp.go `clipMCPOutput`）——那些上限
-//   （24KB 命令输出 / 40KB 读文件）是**本仓纪律**：截断必须显式标注，不能让
-//   模型拿着半份结果下结论。MCP 原先没有任何上限，一次大表 dump 就能打爆上下文。
+//
+//	（24KB 命令输出 / 40KB 读文件）是**本仓纪律**：截断必须显式标注，不能让
+//	模型拿着半份结果下结论。MCP 原先没有任何上限，一次大表 dump 就能打爆上下文。
 func trimOutputTo(s string, limit int) string {
 	if len(s) <= limit {
 		return s

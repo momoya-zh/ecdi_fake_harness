@@ -328,13 +328,19 @@ func tailOf(s string, n int) string {
 // 判据都落在**磁盘上真的变没变**：这三件的失败模式不是"报错"，是"静默改错"或
 // "静默没改"。所以每条 RED 用例都要配一条 Green 用例证明判据有区分力。
 
-func TestToolDefs_NineToolsWithSchemas(t *testing.T) {
-	// ★ v6：这张表是「子代理关闭」的那一臂——九件（六件基础 + 三件后台作业），
-	//   没有 task。有 task 的十件表由 TestToolDefsFor_AgentsAddTaskOnlyAtRoot 盖。
+func TestToolDefs_RootToolsWithSchemas(t *testing.T) {
+	// ★ 这张表是「子代理关闭」的那一臂——十件（六件基础 + 三件后台作业 +
+	//   todo_write），没有 task。有 task 的那臂由
+	//   TestToolDefsFor_AgentsAddTaskOnlyAtRoot 盖。
+	//
+	// ★ 2026-12-05：`todo_write` 进来后这张表**故意**逐名枚举（不是断言数量）——
+	//   数量断言在加工具时只会红一次然后被顺手改大，逐名枚举才会逼改的人
+	//   回答「这件工具该不该给根代理（agents 关的那一臂）」。
 	defs := toolDefsFor(false, 0)
 	want := map[string]bool{"read_file": false, "list_dir": false, "find_files": false, "grep": false,
 		"write_file": false, "edit_file": false, "run_command": false,
-		"job_output": false, "job_kill": false, "job_list": false}
+		"job_output": false, "job_kill": false, "job_list": false,
+		"todo_write": false}
 	for _, d := range defs {
 		if _, ok := want[d.Name]; !ok {
 			t.Errorf("多出未预期的工具 %q", d.Name)

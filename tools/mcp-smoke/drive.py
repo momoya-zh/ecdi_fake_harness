@@ -284,7 +284,7 @@ def arm_a(core, llm, port):
         hello = wait_for(c, lambda m: m.get("t") == "hello", 10)
         check("A/hello 到达", hello is not None)
         if hello:
-            check("A/hello.protocol == 6", hello.get("protocol") == 6, hello.get("protocol"))
+            check("A/hello.protocol == 7", hello.get("protocol") == 7, hello.get("protocol"))
             check("A/caps 含 mcp", "mcp" in (hello.get("caps") or []), hello.get("caps"))
             # ★ 2026-11-06：产品面状态快照（GUI 副标/卡片的唯一数据源）。
             mcp = hello.get("mcp")

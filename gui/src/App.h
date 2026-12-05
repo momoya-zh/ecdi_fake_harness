@@ -250,6 +250,7 @@ private:
         ECDI::TextBox* settingsContext = nullptr;  // 上下文容量（token，数字）
         ECDI::TextBox* settingsMaxOut = nullptr;   // 输出上限 max_tokens（数字）
         ECDI::TextBox* settingsThinkingStyle = nullptr;  // 思考协议风格（reasoning_effort / thinking / enable_thinking）
+        ECDI::TextBox* settingsPermissionMode = nullptr; // v6：默认权限模式（ask / edit）
         ECDI::TextBox* settingsThinkingEffort = nullptr; // 默认思考开关/强度（off / on / low / medium / high）
         ECDI::Panel* settingsProviderList = nullptr; // 提供商行容器（RebuildSettingsProviderList）
         // ★★ v4 第三步（2026-10-27）：编辑目标那一家的**模型子列表**容器。
@@ -559,7 +560,7 @@ private:
         //   ★ 为什么折叠/展开时条目数**不变**：摘要条在两种状态下都存在（展开时
         //     它是"收起"的把手），所以切换只翻 `foldHidden`，不增删条目。
         bool foldable = false;         // 属于回合过程（折叠时会被隐藏）
-        bool foldHidden = false;       // 当前因本回合折叠而隐藏
+        bool foldHidden = false;
         // 以下仅 `user` / `Kind::Fold` 条目使用：
         bool turnCollapsed = true;     // user 条目：这个回合现在是折叠的
         std::string foldSummary;       // Fold 条目：摘要条文案（算好的结果，不在渲染时现算）
@@ -630,6 +631,11 @@ private:
         bool foldable = false;                    // 本行属于回合过程（可被折叠）
         bool foldHidden = false;
         bool tabHidden = false;                   // 当前子代理选项卡过滤隐藏（与 foldHidden 正交）
+        // ★ 2026-12-05（待办清单）：本行因「不是最后一条 todo_write」而隐藏。
+        //   ★ 必须是**行级标志**而不是只 SetVisible(false)：`Relayout` 的
+        //     autosize 分支会对未折叠行下发 `SetVisible(true)`，只藏控件的话
+        //     下一次重排就把它翻出来了（list 分支同理）。
+        bool todoHidden = false;
         bool foldBar = false;
         // ★★ 2026-11-08（富内容 B+，rich-content-plan §G.1）：
         //   原 `hasTable` 是二期的字段名，语义是「本行走了复合 markdown 渲染」。
@@ -949,6 +955,16 @@ private:
         //   只靠"没声明就不会有 agent 消息"是**巧合**而不是契约——不合规的 core
         //   完全可以发 agent 消息却不声明能力，那时把卡显示出来就是 GUI 违约。
         bool hasAgentsCap = false;
+        // ── v7（2026-12-05，协议 §3.15）：权限模式 ──
+        //   ★ cap 门控：`hello.caps` 没声明 "permission" ⇒ 不显示档位控件、不发 `mode`。
+        //   ★ `permissionMode` **只信 core 的 `mode` 确认**（成功=已采用，失败=当前仍在生效）：
+        //     乐观更新会让界面在失败后显示一个 core 并没采用的档，
+        //     而「显示自动、实际还在问」只是多点一次；反过来（显示需确认、实际自动写）
+        //     才是真正危险的方向——所以宁可滞后，不猜。
+        bool hasPermissionCap = false;
+        std::string permissionMode = "ask";
+        std::string pendingModeId;    // 已发出未确认的切换请求 id（I15 在途）
+        std::string queuedMode;       // running/waiting 时排队；state 回 idle 后发出
         int ctxCapacity = 0;             // 当下分母：hello.context ⇒ usage.context ⇒ model ack 逐级覆盖
         std::string pendingModelId;      // 已发出未确认的切换请求 id（I11 在途）
         std::string queuedModelProvider; // running/waiting 时排队；state 回 idle 后发出
@@ -1194,6 +1210,16 @@ private:
     void ToggleRow(RowRec& stored, bool reasoning);
     // 行构造的**纯函数**部分：只建控件、不追加时间线、不发副作用（重建可重放）。
     std::unique_ptr<ECDI::Widget> BuildBlockRow(const Block& block, RowRec& rec);
+    // ★ 2026-12-05（`todo_write`，协议零改动）：清单行的建行 / 标题 / 合并可见性。
+    //   实现全在 TodoRow.cpp；这里只是三个入口。
+    std::unique_ptr<ECDI::Widget> BuildTodoRow(const Block& block, RowRec& rec);
+    std::string TodoHeaderText(const Block& block);
+    void ApplyTodoVisibility();
+    // ★ 供合并与探针**共用**的两个只读判定（实现唯一在 TodoRow.cpp）。
+    //   ★ 为什么要导出来：探针若自己重写一遍「归属哪个 call / 能否解析」，
+    //     它测的就是它自己那份实现，而不是界面真正用的那份（本仓反复踩过）。
+    std::string TodoOwnerCallId(const Block& block) const;
+    bool TodoRowIsList(const std::string& callId) const;
     std::unique_ptr<ECDI::Widget> BuildAskRow(const TimelineEntry& entry, RowRec& rec);
     // ★★ 协议 v5（2026-11-05）：提案卡展开体的行构造（BuildAskRow 的 detail 分支调；
     //   重建走同一份 ⇒ 同构）。行数/+−统计写 `rec.proposal`，Relayout 只做乘法。
@@ -1456,6 +1482,11 @@ private:
     // ★ 2026-10-27（v4）：切换粒度是 **(provider, model)**，不是 provider。
     //   早退判断必须比两个字段——只比 provider 的话，同一家换模型会被判
     //   「已是当前模型」而静默拦掉（拆层前的遗留缺陷）。
+    // ★ v7：权限模式（协议 §3.15）。Request = 排队或发送；Sync = 把模型投影到控件。
+    void RequestPermissionMode(const std::string& target);
+    void SendPermissionMode(const std::string& target);
+    void SendPendingModeSwitchIfIdle();
+    void SyncPermissionControl();
     void RequestModelSwitch(const std::string& providerId, const std::string& modelName);
     void SendModelSwitch(const std::string& providerId, const std::string& modelName);
     void SendPendingModelSwitchIfIdle();                   // state=idle 时的排队兑现点
@@ -2217,6 +2248,12 @@ private:
     // ★★ 2026-11-06：MCP 产品面可见性（--mcp-probe）。判据与负对照见 ProbeMcp.cpp 头注。
     void RunMcpProbe();
     // ★★ 2026-11-06：开发者模式与用户模式分流判据（--mode-probe）。见 ProbeMode.cpp。
+    // ★ 2026-12-05：待办清单探针（可见行数 / 标题 / 合并语义 / 重建稳定性）
+    void RunTodoProbe();
+    void AppendTodoProbeSummary(std::string& json);
+    // ★ v7：权限模式探针（cap 门控 + 确认 → 控件文案）
+    void RunPermissionProbe();
+    void AppendPermissionProbeSummary(std::string& json);
     void RunModeProbe();
     void AppendModeProbeSummary(std::string& json);
     // 已 start 且未 end 的子代理数（顶栏胶囊的「N代理」与卡片的"进行中"同源）。

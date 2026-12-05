@@ -445,6 +445,8 @@ void HarnessApp::OnReplayTick() {
                 {&CliOptions::themeProbe, &ProbeState::themeProbeDone, &HarnessApp::RunThemeProbe},
                 {&CliOptions::historyProbe, &ProbeState::historyProbeDone, &HarnessApp::RunHistoryProbe},
                 {&CliOptions::modeProbe, &ProbeState::modeProbeDone, &HarnessApp::RunModeProbe},
+                {&CliOptions::permProbe, &ProbeState::permProbeDone, &HarnessApp::RunPermissionProbe},
+                {&CliOptions::todoProbe, &ProbeState::todoProbeDone, &HarnessApp::RunTodoProbe},
             };
             for (const ProbeStep& step : kSettleSteps) {
                 if (m_options.*step.enabled && !(m_probeState.*step.done)) (this->*step.run)();
@@ -753,12 +755,22 @@ void HarnessApp::RouteLastMessage() {
         } else if (isCall) {
             // 工具调用：标题 = 工具名（+ 可选摘要）——此前 summary 在此被丢弃
             // ★ 2026-10-18：`▸` → `›`（字形可用性实测，见上方 isResult 分支注释）
-            std::string title = "› " + (block->name.empty() ? "tool_call" : block->name);
-            if (!block->summary.empty()) {
-                title += " · ";
-                title += block->summary;
-            } else if (!block->ok) {
-                title += " · 失败";
+            //
+            // ★★ 2026-12-05（待办清单）：`todo_write` 的标题是**进度**，不是
+            //   工具名 + summary。这一支曾把 `BuildTodoRow` 刚建好的「› 待办 1/3」
+            //   覆盖成「› todo_write · 已执行」——`block_end` 与 `block_start`
+            //   在同一 tick 到达，所以首建永远留不下标题。
+            std::string title;
+            if (block->name == "todo_write") {
+                title = TodoHeaderText(*block);
+            } else {
+                title = "› " + (block->name.empty() ? "tool_call" : block->name);
+                if (!block->summary.empty()) {
+                    title += " · ";
+                    title += block->summary;
+                } else if (!block->ok) {
+                    title += " · 失败";
+                }
             }
             row->headerBtn->SetText(title);
             if (!block->ok) row->headerBtn->SetTextColor(kErrorDark);
@@ -826,16 +838,28 @@ void HarnessApp::RouteLastMessage() {
         }
         bool hasModelCap = false;
         bool hasAgentsCap = false;
+        bool hasPermissionCap = false;   // ★ v7
         if (capsValid) {
             for (const auto& cap : caps->array) {
                 if (cap.text == "model") hasModelCap = true;
                 if (cap.text == "agents") hasAgentsCap = true;
+                if (cap.text == "permission") hasPermissionCap = true;
             }
         }
         m_sess->capsStr = capsValid ? joined : std::string();
         m_sess->workspaceCap = capsValid && hasWorkspace;
         m_sess->hasModelCap = capsValid && hasModelCap;
         m_sess->hasAgentsCap = capsValid && hasAgentsCap;   // ★ v5：§3.1 的代理卡门控
+        // ★★ v7（2026-12-05，协议 §3.1 / §3.15）：**cap 门控**的权限模式。
+        //   ① 没声明 `permission` ⇒ 控件不显示、不发 `mode`（对它是未知消息，I5）；
+        //   ② 声明了但字段缺失/非法 ⇒ 按 ask 处理（不猜更宽松的档）。
+        m_sess->hasPermissionCap = capsValid && hasPermissionCap;
+        m_sess->permissionMode = "ask";
+        if (m_sess->hasPermissionCap) {
+            const std::string pm = msg.GetString("permission");
+            if (pm == "ask" || pm == "edit") m_sess->permissionMode = pm;
+        }
+        SyncPermissionControl();
         // spawn 时 GUI 已知道初始提供商（--provider-id 与配置一致）
         if (m_sess->providerId.empty()) {
             if (const auto* def = m_appConfig.DefaultProvider()) {
@@ -925,6 +949,7 @@ void HarnessApp::RouteLastMessage() {
         m_sess->waitForAnswer = false;
         MaybeStartWorkspaceSync();
         SendPendingModelSwitchIfIdle();
+        SendPendingModeSwitchIfIdle();   // ★ v7：排队的权限模式切换在 idle 兑现
         return;
     }
     if (t == "state") {
@@ -939,6 +964,7 @@ void HarnessApp::RouteLastMessage() {
             }
             MaybeStartWorkspaceSync();
             SendPendingModelSwitchIfIdle();   // ★ P3.6：排队的模型切换在 idle 兑现
+            SendPendingModeSwitchIfIdle();    // ★ v7：排队的权限模式切换同理
             // ★★ 2026-11-06（回合级折叠）：**回答结束**就是这里——core 报 idle，
             //   这一回合的结论已经落地。此刻把过程行收成一条摘要。
             //   ★ 为什么挂 `state:idle` 而不是 `block_end`：一个回合有多个 block，
@@ -1094,6 +1120,34 @@ void HarnessApp::RouteLastMessage() {
             UpdateModelChip();   // ★ P4 H：chip 常驻数据跟着切换走
             UpdateThinkingChip();
         }
+        m_hudDirty = true;
+        return;
+    }
+    if (t == "mode") {
+        // ★★ v7 §3.15：权限模式确认（I15 同族：id 匹配 + ok 布尔 + ok:false 带 message）。
+        //   ★ `mode` 字段在**成功与失败**时都表示 core 当前实际生效的档：
+        //     成功 = 刚采用的；失败 = 仍在生效的。GUI 一律照它对齐，不猜、不沿用请求值。
+        //   ★ 回放（没有 writer）也照常吸收：夹具里的 ack 是唯一能自动验证
+        //     「确认 → 控件文案翻转」这条链的载体。
+        const std::string ackId = msg.GetString("id");
+        const bool replay = (m_sess->writer == nullptr);
+        if (!replay && (m_sess->pendingModeId.empty() || ackId != m_sess->pendingModeId)) {
+            AddNoticeRow("[mode ack 不匹配] " + ackId, kErrorDark);
+            return;
+        }
+        if (!replay) m_sess->pendingModeId.clear();
+        const json::Value* ok = msg.Find("ok");
+        if (!ok || !ok->IsBool()) {
+            AddNoticeRow("[mode ack 无效：ok 必须是 boolean]", kErrorDark);
+            return;
+        }
+        const std::string adopted = msg.GetString("mode");
+        if (adopted == "ask" || adopted == "edit") m_sess->permissionMode = adopted;
+        if (!ok->boolean) {
+            AddNoticeRow("[权限模式切换失败] " + msg.GetString("message", "（无原因）"),
+                         kErrorDark);
+        }
+        SyncPermissionControl();
         m_hudDirty = true;
         return;
     }

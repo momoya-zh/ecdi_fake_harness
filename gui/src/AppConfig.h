@@ -63,10 +63,11 @@ struct ProviderConfig {
 struct AppConfig {
     // ★ 配置格式版本 = **单一真相**。`version` 成员的初值、`Load` 的接受上限、
     //   探针的「保存后升级到当前版本」判据都取它。
-    //   演进：1 单提供商 → 2 多提供商 → 3 加 `name` → 4 provider 1—N model → 5 knownWorkspaces。
+    //   演进：1 单提供商 → 2 多提供商 → 3 加 `name` → 4 provider 1—N model → 5 knownWorkspaces
+    //        → 6 `permissionMode`（协议 v7 的默认权限模式，2026-12-05）。
     //   ★ 为什么提成常量：v4 那次升级时，`--settings-probe` 的 rename-ok 相里
     //     硬编码的 `"version":3` 让整个回归红了——版本号散落在两处就必然漏一处。
-    static constexpr int kCurrentVersion = 5;
+    static constexpr int kCurrentVersion = 6;
     // ★ v2（P3.6）：多提供商。providers = 全部已配置的提供商（顺序 = 编辑序，
     //   不重排）；defaultProviderId = 无参启动连接的那一家。v1 单提供商配置在
     //   Load 时迁移（providers[0] = 原 provider，default = 它的 id）。
@@ -87,6 +88,11 @@ struct AppConfig {
     std::string defaultProviderId;
     std::string corePath;           // 可选：ecdi-core.exe 路径覆盖；空 = 自动解析
     std::vector<std::string> knownWorkspaces; // 已知工作区路径列表
+    // ★ v6（2026-12-05，协议 v7 §3.15）：默认权限模式 `ask` / `edit`。
+    //   它是**启动默认值**：新会话按它拉起 core（`--permission-mode=`），
+    //   会话内的切换只改当前会话，不改这里——「默认」与「这一轮用什么」是两件事。
+    //   未知值在 Load 时一律回落 ask（配置层不猜更宽松的档）。
+    std::string permissionMode = "ask";
 
     // ── 布局与窗口尺寸记忆 ──
     //   ★ 2026-11-01（收口「太空」）：默认值从 1360×860 收到 1180×800。

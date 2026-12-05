@@ -294,7 +294,7 @@ ECDI::Label* AddLine(ECDI::Panel& parent, const std::string& text,
 //     protocol 3/4 的夹具照旧能放（它们只是没有 agent 维度）。
 //   ★ 2026-11-05：5 → 6（后台长任务：控制面 `job` 消息 + I14）。同上，仍是上限：
 //     protocol ≤5 的夹具照旧能放；只有声明 6 的流才会被按 job 语义消费。
-inline constexpr int kProtocolMaxSupported = 6;   // v6：后台作业 job 消息 + I14
+inline constexpr int kProtocolMaxSupported = 7;   // v7：权限模式 mode 消息 + I15
 
 // ── 后台作业（协议 v6）的展示口径 ─────────────────────────────
 // ★ 状态文案与 humanize 收在这里：AppStream（增量）与 AppTranscript（重建）

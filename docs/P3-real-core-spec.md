@@ -94,6 +94,7 @@
 --key string         API 密钥；缺省读环境变量 ECDI_CORE_KEY；openai 驱动两者皆空 → 启动即退出（stderr 说明）
 --context int        上下文窗口容量（token）；0 = 不发 hello.context（GUI 显示 —）
 --allow-tools string 逗号分隔的免 ask 工具名单；默认 "read_file,list_dir,find_files,grep"（只读四件）；`--allow-tools=` 空值 = 全部 ask
+--permission-mode string 初始权限模式：ask（默认，逐次确认）/ edit（写文件自动放行，.git/ 除外）；未知值启动即退出（§4.3.2）
 --allow-readonly-commands bool
                      自动放行**只读命令**（默认关）；v1 仅 git status / rev-parse / ls-files / log，其余命令仍 ask（§4.3.1）
 --workspace string   初始工作区；缺省 = 进程 cwd（与假 core 同形，stderr 记 initial workspace）
@@ -185,6 +186,25 @@ prompt(text, client_id)
 元断言（白名单外程序零放行）、单变量 A/B（只改 `autoReadOnlyCmds`：开 ⇒ `git status` 0 次 ask，
 关 ⇒ 同命令 1 次 ask），外加会话级 E2E（放行后 `tool_call → tool_result` 链仍完整）。
 
+### 4.3.2 权限模式（协议 v7 §3.15，2026-12-05）
+
+**两档**：`ask`（默认，= v6 行为）/ `edit`（`write_file` / `edit_file` 自动放行）。
+`run_command`、MCP、其它工具**任何档都逐次过 ask 门**；`--allow-tools` 与
+只读命令白名单（§4.3.1）独立生效，互不替代。
+
+**`.git/` 例外**（硬编码）：目标路径解析失败或含 `.git` 段 ⇒ 回到 ask。理由：
+hooks / config 可被写成可执行代码，不属于「改源码」授权覆盖的范围。
+
+**运行期切换**：gui→core `mode` 请求仅 `idle` 合法（GUI 排队），core 无论成败
+都回 `mode` 确认：成功回已采用档、失败回**当前仍在生效**的档（I15）。
+未知档位值 ⇒ `ok:false` + message，**不断流、不拒连**（未来加档不炸旧 GUI）。
+
+**启动期**：`--permission-mode` 未知值启动即退出（exit 2），不静默回落 ask——
+拼错的 `edti` 若被当成 ask，用户会以为自己在自动档、实际每条都在弹窗。
+
+**判据**：`permission_test.go`（路径保护表 / skipAskReason 单变量 / `handleModeSwitch`
+成功与四种失败 / E2E 写盘两臂）；GUI 侧 `--perm-probe` 守 cap 门控与确认→文案。
+
 ### 4.4 工具规格（只读四件）
 
 | 工具 | 参数 | 行为 | 限制 |
@@ -239,6 +259,25 @@ prompt(text, client_id)
 - ★ `wire.Out` 因此**必须**加锁（v5 前是单写者假设）：两路 goroutine 同时进 `Emit` 会「读 seq → 自增 → 写行」三步交错，I4 直接破。
 - ★ 块号改 `atomic.Int64`，但**仍只有一个计数器**（不按代理前缀分空间）：id 只要流内唯一即可，归属由 `agent` 字段表达；分空间会让根代理的 id 也变，而「`--agents` 关闭时逐字节不变」是回归基线的前提。
 - 验收：`go test ./cmd/ecdi-core` 内 `TestAgent_DelegateSuccess` / `TestAgent_ParallelTwoAgentsOverlap`（靠服务端 hold 卡住两路，断言"都在飞时没有任何 `agent end`"）/ `TestAgent_CancelPropagates` / `TestAgent_DepthLimit` / `TestAgent_ContextIsolation` / `TestDeltaCoalescer_Concatenation`；`go test -race` 全绿（并发判据不是靠读代码确信的）。
+
+#### 4.4.3 `todo_write` 待办清单（2026-12-05，**协议零改动**）
+
+**动机**：多步任务里用户只能看到「正在改」，看不到「还剩几步」。回合折叠把过程行收进
+摘要条之后，这个问题更明显——事后连「它原本打算分几步」都读不到。
+
+| 项 | 内容 |
+|---|---|
+| 工具 | `todo_write{todos:[{content, status}]}`，**整表覆盖**（不是增量）。`status ∈ {pending, in_progress, completed}`；上限 50 项；显式 `[]` = 清空 |
+| 出现在谁的桌上 | **只有根代理**（`toolDefsFor` 的 `depth == 0` 块）。子代理的任务是一次只读探查，不该立第二份互不相干的清单 |
+| 授权模型 | **免 ask**，且**不进** `--allow-tools` 默认名单：它不写盘、不执行、不扩大授权面（与 `job_*` 同族；「按工具名豁免」与「本来就不需要授权」是两件事，后者不该靠前者表达） |
+| core 状态 | **零状态**。清单的唯一真相 = 转录里**最后一条合法** `todo_write` 的 `args`。core 存副本会在切会话/重启/回放时出现两份真相 |
+| fail-closed | 缺字段 / `todos` 为 `null` / 非数组 / 单项非对象 / `content` 空 / 未知 `status` / 超 50 项 ⇒ 整批拒绝，`tool_result ok:false` + 中文原因。**不做「跳过坏项保留好项」**——半份清单比没有更误导 |
+| `null` ≠ `[]` | `null` 与「字段缺失」都算错误，只有显式 `[]` 才是清空（否则一次参数拼错的调用会静默抹掉清单） |
+| GUI 侧 | `AppTranscript.cpp` 按 `name == "todo_write"` 早退到 `BuildTodoRow`（与工具行**同构**：标题按钮 + CollapsiblePanel），正文多行 + 逐行 span（完成项置灰 + 删除线） |
+| 合并语义 | 每次覆盖在转录里留「call + result」两块（append-only 不变），**显示层**只保留最后一条可解析的清单；非法那次自己保持可见（错误要看得到），但**不**顶掉有效清单 |
+| 回合折叠 | `todo_write` 的 call/result **不参与回合折叠**（`RetagTurns` 里排除）：清单的价值正是事后看整体进度，被收进摘要条就什么都不剩 |
+| 判据 | core：`todo_test.go`（正负表 + 边界 + 摘要 + 免 ask A/B + 根代理独有）；GUI：`--todo-probe` 4 相；协议：`fixtures/todo/todo-session.jsonl`（结构基线 8/4/24） |
+| ★ 不可机检的边界 | 删除线：`TextWidget` 的 span 状态查询（`HasActiveSpans` / `SpansActiveForLayout`）在 ECDI 侧是 **protected**，无公开读法 ⇒ 探针只断言「三种状态符号齐备」，**不**假装测了删除线 |
 
 ### 4.5 workspace（协议 §3.9 真消费）
 

@@ -1,0 +1,8 @@
+{"t":"hello","seq":0,"ts":"2026-12-05T10:10:00.000Z","protocol":7,"core":"0.7.0","session":"s-hostile-mode","caps":["tools","ask","workspace","permission"],"permission":"edit"}
+{"t":"state","seq":1,"ts":"2026-12-05T10:10:00.010Z","value":"idle"}
+{"t":"mode","seq":2,"ts":"2026-12-05T10:10:00.020Z","id":"pm1","ok":true,"mode":"yolo"}
+{"t":"mode","seq":3,"ts":"2026-12-05T10:10:00.030Z","id":"pm1","ok":"yes","mode":"ask"}
+{"t":"mode","seq":4,"ts":"2026-12-05T10:10:00.040Z","id":"pm2","ok":false,"mode":"ask"}
+{"t":"state","seq":5,"ts":"2026-12-05T10:10:00.050Z","value":"running"}
+{"t":"mode","seq":6,"ts":"2026-12-05T10:10:00.060Z","id":"pm3","ok":true,"mode":"edit"}
+{"t":"bye","seq":7,"ts":"2026-12-05T10:10:00.700Z","reason":"eof","code":0}

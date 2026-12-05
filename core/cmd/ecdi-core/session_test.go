@@ -365,12 +365,13 @@ func TestLoopE2E_FullChain(t *testing.T) {
 	// 握手
 	sendLine(lines, stc, `{"t":"hello","seq":0,"protocol":3,"gui":"test"}`)
 	hello := waitFor(t, col, "hello", func(m map[string]any) bool { return m["t"] == "hello" })
-	// ★ v6（2026-11-05）：hello.protocol = 6（新增控制面消息 t:"job"）。
-	//   本用例用 agentOpts{}（关闭）⇒ caps 里**不该**有 "agents"；"jobs" 恒在。
-	if hello["protocol"].(float64) != 6 {
+	// ★ v7（2026-12-05）：hello.protocol = 7（新增控制面消息 t:"mode"）。
+	//   本用例用 agentOpts{}（关闭）⇒ caps 里**不该**有 "agents"；"jobs" 与
+	//   "permission" 恒在；`hello.permission` 必须是当前档（本用例默认 ask）。
+	if hello["protocol"].(float64) != 7 {
 		t.Fatalf("hello.protocol = %v", hello["protocol"])
 	}
-	hasJobs := false
+	hasJobs, hasPermission := false, false
 	for _, c := range hello["caps"].([]any) {
 		if c == "agents" {
 			t.Fatalf("--agents 关闭时 caps 不得声明 agents：%v", hello["caps"])
@@ -378,9 +379,15 @@ func TestLoopE2E_FullChain(t *testing.T) {
 		if c == "jobs" {
 			hasJobs = true
 		}
+		if c == "permission" {
+			hasPermission = true
+		}
 	}
-	if !hasJobs {
-		t.Fatalf("caps 必须声明 jobs（协议 §3.1）：%v", hello["caps"])
+	if !hasJobs || !hasPermission {
+		t.Fatalf("caps 必须声明 jobs 与 permission（协议 §3.1）：%v", hello["caps"])
+	}
+	if hello["permission"] != "ask" {
+		t.Fatalf("默认权限模式应为 ask，got %v", hello["permission"])
 	}
 	if hello["context"] != nil {
 		t.Fatalf("未提供 --context 时 hello 不得发 context（真值纪律），收到 %v", hello["context"])
@@ -508,10 +515,12 @@ func TestLoopE2E_FullChain(t *testing.T) {
 	if err := json.Unmarshal(recorded[0], &req1); err != nil {
 		t.Fatal(err)
 	}
-	// ★ 2026-11-19：9 → 10（新增只读工具 find_files）。这里断"件数"是为了抓
-	//   「tools 没进请求体」这类整块丢失；每件的 schema 由 toolDefs 的单测盖。
-	if len(req1.Tools) != 10 {
-		t.Fatalf("tools 定义应 10 件，got %d", len(req1.Tools))
+	// ★ 2026-11-19：9 → 10（新增只读工具 find_files）；2026-12-05：10 → 11
+	//   （新增 todo_write）。这里断"件数"是为了抓「tools 没进请求体」这类
+	//   整块丢失；每件的 schema 与**名单**由 tools_test 的单测盖，
+	//   所以这里不必再枚举一遍名字。
+	if len(req1.Tools) != 11 {
+		t.Fatalf("tools 定义应 11 件，got %d", len(req1.Tools))
 	}
 	if req1.Model != "test-model" {
 		t.Fatalf("model = %q", req1.Model)

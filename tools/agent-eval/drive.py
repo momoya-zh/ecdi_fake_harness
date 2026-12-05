@@ -307,7 +307,7 @@ def run_core_task(
                 t = msg.get("t")
                 if t == "hello" and not prompt_sent:
                     run.hello = msg
-                    send({"t": "hello", "protocol": 6, "gui": "agent-eval"})
+                    send({"t": "hello", "protocol": 7, "gui": "agent-eval"})
                     send({"t": "prompt", "client_id": f"eval-{task.id}", "text": task.prompt})
                     prompt_sent = True
                 elif t == "ask":

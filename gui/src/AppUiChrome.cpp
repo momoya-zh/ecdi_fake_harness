@@ -291,6 +291,8 @@ void HarnessApp::RebuildUi() {
     ++m_uiRebuilds;
     Relayout();
     FollowTailIfPinned();
+    // ★ v7：档位控件是模型侧状态（`m_sess->permissionMode`）的投影，重建后必须重投影。
+    SyncPermissionControl();
     m_hudDirty = true;
     RefreshHud();
     RequestRepaint();

@@ -57,6 +57,11 @@ public:
     void SetPlaceholder(const std::string& text);
     [[nodiscard]] std::string placeholder() const;
     ECDI::Label* hintLabel() const { return m_hint; }
+    // ★ v7（协议 §3.15）：权限档位控件（非拥有）。cap 缺失时整件隐藏。
+    ECDI::Button* permissionButton() const { return m_permBtn; }
+    void SetPermissionIndicator(bool visible, const std::string& mode);
+    void SetOnPermissionToggle(std::function<void()> fn) { m_onPermissionToggle = std::move(fn); }
+    void TriggerPermissionToggle() { if (m_onPermissionToggle) m_onPermissionToggle(); }
     ECDI::Button* continueButton() const { return m_continue; }
     ECDI::Button* importButton() const { return m_import; }
     ECDI::Panel* chipPanel() const { return m_chipPanel; }
@@ -188,6 +193,9 @@ private:
 
     ECDI::TextBox* m_input = nullptr;   // 非拥有——树所有
     ECDI::Label* m_hint = nullptr;      // 非拥有——"Enter 发送 · Shift+Enter 换行"
+    ECDI::Button* m_permBtn = nullptr;  // 非拥有——"写入：需确认 / 写入：自动"
+    std::function<void()> m_onPermissionToggle;
+    std::string m_permMode = "ask";
     ECDI::Button* m_send = nullptr;     // 非拥有
     ECDI::Button* m_stop = nullptr;     // 非拥有
     ECDI::Button* m_continue = nullptr; // 非拥有——只读会话继续按钮

@@ -231,6 +231,13 @@ FIXTURES = [
     #   违规点只在文件末字节（validate.py 的 ENC 检查守它）；GUI 侧 ReplaySource
     #   的 §1.2 截断分支由此每轮必经，摘要 truncatedFinalLine 断言见 §1 循环。
     ("hostile-no-lf", "protocol/fixtures/hostile/no-trailing-lf.jsonl", (1, 1, 5)),
+    # ★ v7（2026-12-05）：权限模式。hello `permission:"ask"` + 两条 ack（成功切 edit /
+    #   失败带 message），给 `--perm-probe` 与 I15 正向基线用。
+    ("permission-mode", "protocol/fixtures/permission/mode-switch.jsonl", (4, 2, 17)),
+    # ★ 2026-12-05：待办清单。三次更新（前两次合法、第三次 status 非法）
+    #   ⇒ 基线是「8 块 / 4 delta / 24 行」，与合并显示无关（转录仍是 append-only，
+    #   合并只发生在可见性层）。
+    ("todo-list", "protocol/fixtures/todo/todo-session.jsonl", (8, 4, 24)),
 ]
 
 PROBES = [
@@ -271,6 +278,10 @@ MCP_STATUS = "protocol/fixtures/mcp/status.jsonl"
 # ★★ 门控反面（2026-11-04）：发 agent 消息但 hello.caps **不含** agents
 #   ⇒ 内容照旧渲染，代理卡**不得**出现（协议 §3.1）。
 AGENT_CAP_MISSING = "protocol/fixtures/subagent/agent-cap-missing.jsonl"
+# ★ v7（2026-12-05）：权限模式正向夹具（hello 声明 caps.permission + mode ack）。
+PERMISSION = "protocol/fixtures/permission/mode-switch.jsonl"
+# ★ 2026-12-05：待办清单正向夹具（3 次整表覆盖 + 1 次非法参数）。
+TODO = "protocol/fixtures/todo/todo-session.jsonl"
 
 # ============================================================
 # ★ 2026-10-26（P0 收口）：有实现、有判据、却从未进门的 11 个探针。
@@ -295,6 +306,11 @@ EXTRA_PROBES = [
     #   ★ 配 MD_BLOCKS（专用夹具）而不是 DEMO：纯函数相任何夹具都能跑，
     #     走真实 BuildBlockRow 的相用专用夹具顺便验证「整份夹具回放时块级真的渲染」这条端到端读法。
     ("--md-probe", "mdProbe", MD_BLOCKS, [], []),
+    # ★ v7：权限档位控件——cap 门控（缺失即隐藏）+ ack → 文案 + 回放拒绝，5 相。
+    ("--perm-probe", "permProbe", PERMISSION, [], []),
+    # ★ 2026-12-05：待办清单——合并（只留最后一条可见）+ 标题进度 + 非法不顶掉
+    #   + 重建稳定，4 相。
+    ("--todo-probe", "todoProbe", TODO, [], []),
     ("--copy-probe", "copyProbe", REALISTIC, [], []),
     ("--empty-probe", "emptyProbe", DEMO, [], []),
     ("--key-probe", "keyProbe", DEMO, [], []),
@@ -522,7 +538,7 @@ def check_live_settings_probe():
 
     判据：必需相**全部出现且全绿**。缺相 = FAILED 而不是 SKIP——缺相说明跑法
     退化了（比如没走进首启分支），那正是最需要看见的失败。
-    另加一条身份判据 `protocolDeclared == 6`：否则说明连的不是真 core，
+    另加一条身份判据 `protocolDeclared == 7`：否则说明连的不是真 core，
     全绿也是假的。（v6 于 2026-11-05 落地：后台作业；真 core 的 hello.protocol
     恒 6，能力集由 caps 表达——`jobs` 恒声明、`agents` 是否声明由 --agents 决定。）
     """
@@ -578,7 +594,7 @@ def check_live_settings_probe():
         detail += "  RED=" + "; ".join(f"{p}: {m}" for p, m in red)
     check("--settings-probe (live)", not missing and not red, detail)
 
-    check("core identity", d.get("protocolDeclared") == 6,
+    check("core identity", d.get("protocolDeclared") == 7,
           f"protocolDeclared={d.get('protocolDeclared')} "
           f"label={d.get('activeSessionLabel')!r}")
 

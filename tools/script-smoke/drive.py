@@ -173,9 +173,9 @@ def run_demo(core, choice):
         s = CoreSession(core, "demo", ws)
         try:
             hello = s.recv_until(lambda m: m.get("t") == "hello")
-            require("demo-" + choice + "-hello", hello.get("protocol") == 6)
+            require("demo-" + choice + "-hello", hello.get("protocol") == 7)
             require("demo-" + choice + "-mcp-off", "mcp" not in hello and "mcp" not in hello.get("caps", []))
-            s.send({"t": "hello", "protocol": 6, "gui": "script-smoke"})
+            s.send({"t": "hello", "protocol": 7, "gui": "script-smoke"})
             s.send({"t": "prompt", "client_id": "p1", "text": "跑演示"})
             ask = s.recv_until(lambda m: m.get("t") == "ask")
             require("demo-" + choice + "-ask", ask.get("kind") == "permission")
@@ -209,7 +209,7 @@ def run_job(core):
         try:
             hello = s.recv_until(lambda m: m.get("t") == "hello")
             require("job-hello", "mcp" not in hello)
-            s.send({"t": "hello", "protocol": 6, "gui": "script-smoke"})
+            s.send({"t": "hello", "protocol": 7, "gui": "script-smoke"})
             s.send({"t": "prompt", "client_id": "p1", "text": "跑后台作业"})
             ask = s.recv_until(lambda m: m.get("t") == "ask")
             require("job-ask", ask.get("kind") == "permission")

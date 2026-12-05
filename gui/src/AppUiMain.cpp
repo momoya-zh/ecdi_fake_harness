@@ -1049,6 +1049,9 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildSettingsSheet() {
                      {"reasoning_effort", "thinking", "enable_thinking"});
         addPresetRow("默认思考强度（off/on/low/medium/high）", &m_hud.settingsThinkingEffort,
                      {"off", "on", "low", "medium", "high"});
+        // ★ v7：**默认**权限模式（新会话按它拉起 core；会话内切换不改它）。
+        addPresetRow("默认权限模式（ask=逐次确认 / edit=写文件自动）",
+                     &m_hud.settingsPermissionMode, {"ask", "edit"});
         addLabel("API Key（存入 Windows 凭据管理器；不进配置文件、不经协议）");
         addInput(&m_hud.settingsKey, true);
 
@@ -1489,6 +1492,13 @@ void HarnessApp::BuildComposer() {
     // Composer 收进中栏（hi-fi .composer 在 .mid 内）
     auto composer = std::make_unique<PromptBar>();
     m_promptBar = composer.get();
+    // ★ v7（协议 §3.15）：档位控件的点击入口。
+    //   只发「切到另一档」；请求/排队/cap 门控都在 `RequestPermissionMode` 里。
+    composer->SetOnPermissionToggle([this] {
+        const std::string target =
+            (m_sess && m_sess->permissionMode == "edit") ? "ask" : "edit";
+        RequestPermissionMode(target);
+    });
     composer->SetSize(600, 92);
     // ★★ 2026-12-02（单行卡片）：模型 / 思考 chip **迁回顶栏右侧**。
     //   它们此前（2026-11-18「Codex 风格」）住在输入卡片左下角，代价是卡片必须有

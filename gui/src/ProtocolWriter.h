@@ -20,6 +20,9 @@ public:
     //   为 0 时省略字段（core 维持现值，§4）。
     // ★ 2026-10-27：增 `model`——同一提供商下换模型（core 用它覆盖注册表里的
     //   模型名）。空 ⇒ 不写字段，core 沿用已登记的名字（与旧行为一致）。
+    // ★ v7（协议 §4 / §3.15）：权限模式切换请求（仅 idle；排队语义在 App）。
+    bool Mode(const std::string& requestId, const std::string& mode);
+
     bool Model(const std::string& requestId, const std::string& provider,
                const std::string& model, int context, int maxOutput,
                const std::string& thinkingStyle = "",

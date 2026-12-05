@@ -37,9 +37,10 @@ KNOWN_TYPES = {
     "agent",                              # v5: core -> gui subagent lifecycle (control plane)
     "job",                                # v6: core -> gui background job lifecycle (control plane)
     "mcp",                                # v6: core -> gui MCP status update (§3.14, 2026-11-07)
+    "mode",                               # v7: gui -> core request; also core -> gui ack (§3.15)
 }
 CORE_TYPES = {"hello", "state", "block_start", "delta", "block_end", "ask",
-              "usage", "error", "bye", "agent", "job", "mcp"}
+              "usage", "error", "bye", "agent", "job", "mcp", "mode"}
 
 # PROTOCOL 3.3 block kinds.  Kept here so the validator and the GUI agree on one
 # list: Transcript::IsKnownKind in gui/src/Transcript.cpp is the C++ twin, and a
@@ -56,10 +57,11 @@ KNOWN_KINDS = {"user", "assistant", "reasoning", "tool_call", "tool_result",
 
 # PROTOCOL 9: the GUI supports up to this protocol major version and REFUSES a
 # higher one (no downgrade guessing).  v2 (2026-10-14) added `reasoning` + I8;
-# v5 (2026-11-04) added the `agent` message + I12/I13.
+# v5 (2026-11-04) added the `agent` message + I12/I13; v7 (2026-12-05) added
+# the `mode` message + I15 (permission-mode acks).
 # Fixtures declaring <= this are fine; anything above is a hard failure here,
 # because such a stream is one the GUI would refuse to connect to at all.
-SUPPORTED_PROTOCOL_MAX = 6
+SUPPORTED_PROTOCOL_MAX = 7
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_FIXTURES = os.path.join(HERE, "fixtures")
@@ -396,6 +398,59 @@ def check_stream(parsed, findings, is_resume=False, last_seq=None):
                         findings.hit("I11", i,
                                      "model ok:true has non-string %r (got %r)"
                                      % (opt_key, v))
+
+    # ---- PROTOCOL 7 (v7, 2026-12-05): I15 permission-mode acks --------------
+    # I15: each `mode` response carries a non-empty `id` unique in the stream,
+    #      boolean `ok`, and a valid `mode` ("ask"/"edit"); `ok:false` requires a
+    #      non-empty `message` AND still reports the mode currently in effect --
+    #      guessing on failure is how a GUI ends up showing "edit" while the core
+    #      keeps asking (or, far worse, showing "ask" while writes sail through).
+    #      Unknown `mode` on a success ack is a violation too: the ack must name
+    #      a mode this protocol version defines.
+    v7_stream = isinstance(declared_protocol, int) and declared_protocol >= 7
+    if v7_stream:
+        seen_mode_ids = set()
+        cur_state = "idle"
+        for i, m in parsed:
+            if m is None:
+                continue
+            if m["t"] == "state" and isinstance(m.get("value"), str):
+                cur_state = m["value"]
+                continue
+            if m["t"] != "mode":
+                continue
+            mid = m.get("id")
+            if not isinstance(mid, str) or not mid:
+                findings.hit("I15", i,
+                             "mode response without a non-empty 'id'")
+                mid = None
+            if mid is not None and mid in seen_mode_ids:
+                findings.hit("I15", i,
+                             "duplicate id %r across mode responses" % mid)
+            elif mid is not None:
+                seen_mode_ids.add(mid)
+            mode_val = m.get("mode")
+            ok_val = m.get("ok")
+            if not isinstance(ok_val, bool):
+                findings.hit("I15", i,
+                             "mode response missing boolean 'ok'")
+            elif ok_val is False:
+                if not isinstance(m.get("message"), str) or not m.get("message"):
+                    findings.hit("I15", i,
+                                 "mode ok:false without non-empty 'message'")
+                if mode_val not in ("ask", "edit"):
+                    findings.hit("I15", i,
+                                 "mode ok:false without valid current 'mode' "
+                                 "(got %r)" % (mode_val,))
+            else:
+                if cur_state != "idle":
+                    findings.hit("I15", i,
+                                 "mode ok:true while state is %r (only legal "
+                                 "in 'idle')" % cur_state)
+                if mode_val not in ("ask", "edit"):
+                    findings.hit("I15", i,
+                                 "mode ok:true with unknown 'mode' %r"
+                                 % (mode_val,))
 
     # ---- PROTOCOL 5 (v5, 2026-11-04): I12 agent lifecycle, I13 delegation ----
     # I12: an `agent` id is unique in one stream; start/end each exactly once;

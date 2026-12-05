@@ -575,6 +575,37 @@ struct McpProbeRec {
 //     · switch-user:  通过 Ctrl+Shift+D 切换至用户模式，评估控件全数隐藏，检视栏收起，三按钮宽 44px
 //     · dev-restored: 再次切换切回开发者模式，所有控件完全恢复（无单向残留，可逆性）
 //     · negative:     负对照（反向断言必红，证明断言有区分力）
+// ★ v7（2026-12-05）：权限模式探针（--perm-probe）的逐相读数。
+// ★ 2026-12-05：待办清单探针（--todo-probe）的逐相读数。
+//   ★ 只读**界面事实**（可见行数 / 标题文本 / span 是否生效），不回查模型——
+//     回查模型会让「界面错了」和「模型记对了」互相抵消，判据就恒真了。
+struct TodoProbeRec {
+    std::string phase;
+    int listsVisible = 0;     // 可见的清单卡条数（合并后应恒为 1）
+    int invalidRows = 0;      // 可见的「非法调用」相关行（call + result ⇒ 2）
+    int hiddenTodoRows = 0;   // 被合并隐藏的 todo 行（旧清单 call + result ⇒ 2）
+    std::string title;        // 第一张可见清单的标题
+    std::string invalidTitle; // 非法调用行的标题
+    // ★ 三项态符号是否齐全（`[x]` / `[~]` / `[ ]`）。
+    //   ★ 为什么不是「删除线生效」：`TextWidget` 的 span 状态查询
+    //     （`HasActiveSpans` / `SpansActiveForLayout`）在 ECDI 侧是 **protected**，
+    //     没有公开读法。删除线因此**不可机检**——本探针不假装测了它，
+    //     只断言「正文按状态分支生成了正确的符号」，并把这条边界写进注释与文档。
+    bool glyphs = false;
+    bool matched = false;
+    std::string note;
+};
+
+struct PermissionProbeRec {
+    std::string phase;
+    bool cap = false;
+    bool visible = false;
+    std::string text;
+    std::string mode;
+    bool matched = false;
+    std::string note;
+};
+
 struct ModeProbeRec {
     std::string phase;
     bool devMode = false;

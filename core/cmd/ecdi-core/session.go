@@ -72,8 +72,11 @@ type session struct {
 	// autoReadOnlyCmds = --allow-readonly-commands：只读命令跳过 ask（2026-12-05）。
 	// ★ 判定住 readonly.go；它只改「弹不弹窗」，不改执行路径、不改 L1 沙箱。
 	autoReadOnlyCmds bool
-	history    []chatMessage   // 完整对话历史（跨轮累积；系统消息每请求现建，§4.5 切工作区即时生效）
-	lastUsage  *chatUsage      // 最近一轮 API 返回的真值 usage（§1.1 条 7：不估算）
+	// permissionMode = 当前权限模式（协议 v7 §3.15）：ask / edit。
+	// ★ 只影响 write_file / edit_file 的 ask 门；命令、MCP 与只读命令白名单不受它影响。
+	permissionMode string
+	history        []chatMessage // 完整对话历史（跨轮累积；系统消息每请求现建，§4.5 切工作区即时生效）
+	lastUsage      *chatUsage    // 最近一轮 API 返回的真值 usage（§1.1 条 7：不估算）
 
 	// ── P3.6（协议 v4）：提供商注册表与热切换 ───────────────────
 	// providers = 启动时经环境注入的全部提供商（GUI 为配置里的每一家
@@ -156,6 +159,7 @@ func newSession(cfg llmConfig, allowTools []string, providerEnv map[string]llmCo
 		stc:             stc,
 		llm:             stream,
 		allowTools:      map[string]bool{},
+		permissionMode:  permissionAsk,
 		providers:       map[string]llmConfig{},
 		ctxCapacity:     cfg.Context,
 		maxOutput:       cfg.MaxOutput,
@@ -277,7 +281,7 @@ func newSession(cfg llmConfig, allowTools []string, providerEnv map[string]llmCo
 	// ★ v6（2026-11-05）：protocol 6（新增控制面消息 t:"job"）。版本号回答
 	//   「有哪些消息类型」，caps 回答「这一份 core 实际提供哪几组能力」——
 	//   两者并存，不互相替代。"jobs" 随后台任务实现恒声明。
-	caps := []string{"tools", "ask", "workspace"}
+	caps := []string{"tools", "ask", "workspace", "permission"}
 	if strings.ToLower(strings.TrimSpace(cfg.Driver)) != llmDriverScript {
 		caps = append(caps, "model") // script 没有真实模型列表，不向 GUI 虚声明可切换
 	}
@@ -296,8 +300,8 @@ func newSession(cfg llmConfig, allowTools []string, providerEnv map[string]llmCo
 			caps = append(caps, "mcp")
 		}
 	}
-	hello := map[string]any{"t": "hello", "protocol": 6, "core": "0.6.0",
-		"session": s.sessionID, "caps": caps}
+	hello := map[string]any{"t": "hello", "protocol": 7, "core": "0.7.0",
+		"session": s.sessionID, "caps": caps, "permission": s.permissionMode}
 	if mcpStatus.hasEvidence() {
 		hello["mcp"] = mcpStatus
 	}
@@ -483,6 +487,8 @@ func (s *session) processLine(sl wire.StampedLine) bool {
 		s.handleWorkspace(msg, arrived)
 	case "model":
 		s.handleModelSwitch(msg, arrived)
+	case "mode":
+		s.handleModeSwitch(msg, arrived)
 	case "cancel":
 		s.log("cancel received between turns (state=%s) — ignored", s.st())
 	case "answer":
@@ -937,12 +943,13 @@ waitLoop:
 
 // skipAskReason：判定本次工具调用是否可以**跳过 ask 门**（true + 一行解释）。
 //
-// ★ 三条独立通路，顺序 = 授权强度：
+// ★ 四条独立通路，顺序 = 授权强度：
 //  1. `--allow-tools` 显式名单（运行者配置，按工具名全放）；
 //  2. 作业控制工具（只作用于用户已批准的那条命令，不扩大授权面）；
-//  3. `--allow-readonly-commands` 下的只读命令（2026-12-05，按命令内容判）。
+//  3. `--allow-readonly-commands` 下的只读命令（2026-12-05，按命令内容判）；
+//  4. 权限模式 `edit` 下的写工具（协议 v7 §3.15，`.git/` 除外）。
 //
-// ★ 第 3 条是「便利过滤」不是「安全边界」：它只决定弹不弹窗，
+// ★ 第 3/4 条是「便利过滤」不是「安全边界」：它们只决定弹不弹窗，
 // 执行路径（resolveInWorkspace + L1 沙箱）一行不改。
 func (s *session) skipAskReason(c aggregatedCall, argsMap map[string]any) (bool, string) {
 	if s.allowTools[c.Name] {
@@ -958,6 +965,20 @@ func (s *session) skipAskReason(c aggregatedCall, argsMap map[string]any) (bool,
 			if ok, why := classifyReadOnlyCommand(cmd); ok {
 				return true, fmt.Sprintf("run_command auto-allowed (readonly: %s): %s", why, cmd)
 			}
+		}
+	}
+	// 待办清单（2026-12-05）：与作业控制同族 —— 它只影响**界面显示**，
+	// 不写盘、不执行任何命令、不扩大授权面。因此 `--allow-tools=`（全 ask）
+	// 时依然免门；它也没进 `--allow-tools` 默认名单——「按工具名豁免」与
+	// 「本来就不需要授权」是两件事，后者不该靠前者表达。
+	if c.Name == "todo_write" {
+		return true, "tool todo_write is display-only (skipping ask)"
+	}
+	// 权限模式 edit（协议 v7 §3.15）：只放行写工具，且 `.git/` 除外。
+	// ★ 顺序在只读命令之后、askQuestion 之前：两条通路互不替代（edit 不放行命令）。
+	if s.permissionMode == permissionEdit && (c.Name == "write_file" || c.Name == "edit_file") {
+		if p, _ := argsMap["path"].(string); p != "" && !isProtectedWritePath(s.cwd, p) {
+			return true, fmt.Sprintf("tool %s auto-allowed (permission=edit): %s", c.Name, p)
 		}
 	}
 	return false, ""
@@ -1865,7 +1886,11 @@ func (s *session) renderRequest() ([]chatMessage, maskStats) {
 		"每次都要经过用户确认，被拒绝时不要重试同一操作，先解释你要做什么或换个做法。\n"+
 		"改动代码优先 edit_file（逐字节精确替换），只有新建或整体重写才用 write_file；"+
 		"一条命令只做一件事，别把多步 shell 塞进一次调用。\n"+
-		"长期记忆：工作区 .ecdi/memory/*.md（仅扫描直接层 .md 文件并按文件名排序注入系统提示，预算为上下文容量的 10%%；通过 write_file / edit_file 修改后在下一轮请求即时生效）。用用户的语言回答。", s.cwd)
+		"长期记忆：工作区 .ecdi/memory/*.md（仅扫描直接层 .md 文件并按文件名排序注入系统提示，预算为上下文容量的 10%%；通过 write_file / edit_file 修改后在下一轮请求即时生效）。"+
+		"多步任务（3 步以上、涉及多个文件、或需要先查后改）开工前先调用 todo_write 写一份待办清单，"+
+		"每完成一步就整表重发并更新各项 status（同一时刻最多一项 in_progress）；"+
+		"单步任务和纯问答不要写清单——清单是给用户看进度的，不是给自己打气的。"+
+		"用用户的语言回答。", s.cwd)
 	if s.agents.on {
 		sys += fmt.Sprintf("\n你还可以用 task 工具把**只读**探查任务派给子代理"+
 			"（同一条回复里给多个 task 会并行，最多 %d 路；每个子代理上限 %d 轮 / %s）。"+
@@ -1940,6 +1965,31 @@ func sanitizeProviderID(id string) string {
 // 仅 idle 受理（GUI 在 running/waiting 时排队，idle 后才发——「等上一个完整
 // 输出完」在 GUI 侧兑现；非 idle 到达 = 回 ok:false，与交错拒绝同规则）。
 // 切换不改 state、不丢 history——agent loop 的 messages 原样带给新模型。
+// handleModeSwitch：权限模式切换（协议 v7 §3.15 / I15）。
+//
+// 形状抄 handleModelSwitch：无论成败都回一条 `mode` 确认——成功回报「已采用」的档，
+// 失败回报「当前仍在生效」的档。GUI 用它对齐本地状态，**不必猜**（猜错的方向
+// 要么让界面少一层确认，要么让用户以为还在确认）。
+// ★ 只在 idle 受理：切换发生在两轮之间；正在进行的那一轮已经过了门，不追溯。
+func (s *session) handleModeSwitch(msg wire.GuiMsg, arrived wire.State) {
+	s.log("mode switch request: id=%q mode=%q (arrived=%s)", msg.ID, msg.Mode, arrived)
+	ack := map[string]any{"t": "mode", "id": msg.ID, "ok": false, "mode": s.permissionMode}
+	switch {
+	case msg.ID == "":
+		ack["message"] = "mode 缺少 id（I15）"
+	case arrived != wire.StateIdle:
+		ack["message"] = fmt.Sprintf("请求到达时状态是 %s，权限模式切换只在 idle 受理", arrived)
+	case !validPermissionMode(msg.Mode):
+		ack["message"] = fmt.Sprintf("未知权限模式 %q（只认 ask / edit）", msg.Mode)
+	default:
+		s.permissionMode = msg.Mode
+		ack["ok"] = true
+		ack["mode"] = msg.Mode
+		s.log("permission mode adopted: %s", msg.Mode)
+	}
+	s.emit(ack)
+}
+
 func (s *session) handleModelSwitch(msg wire.GuiMsg, arrived wire.State) {
 	// ★ 两个容量参数是**指针**（省略 ≠ 0）：日志里要能看出"没带"与"带了 0"的区别，
 	//   否则排查"切过去分母还是上一个模型的"时，日志会显示 context=0 而看不出根因。

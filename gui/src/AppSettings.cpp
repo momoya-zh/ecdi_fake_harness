@@ -385,6 +385,8 @@ bool HarnessApp::TryAutoConnectFromConfig() {
         m_options.coreArgs += " --thinking-effort=" + def->ActiveThinkingEffort();
     }
     m_options.coreArgs += kCoreAgentArgs;   // ★ v5：子代理默认开（见 kCoreAgentArgs 注释）
+    // ★ v7：默认权限模式随 spawn 下发（会话内切换走 `mode` 请求，不改这里）。
+    m_options.coreArgs += " --permission-mode=" + m_appConfig.permissionMode;
     m_options.fixtureName = def->ActiveModelName() + " (live)";
     return true;
 }
@@ -429,6 +431,10 @@ void HarnessApp::OpenSettingsPanel() {
             if (m_hud.settingsThinkingEffort) {
                 m_hud.settingsThinkingEffort->SetText(edit->ActiveThinkingEffort());
             }
+            // ★ v7：默认权限模式是**全局**值（不属于某家提供商），但预填点在这里。
+            if (m_hud.settingsPermissionMode) {
+                m_hud.settingsPermissionMode->SetText(m_appConfig.permissionMode);
+            }
             RebuildSettingsProviderList();
         }
         // ★ 放在 if(edit) 之外：一家都没有（首启）时也要把模型区刷成空态说明，
@@ -463,6 +469,9 @@ void HarnessApp::OnSettingsSave() {
         m_hud.settingsThinkingStyle ? m_hud.settingsThinkingStyle->GetText() : std::string());
     const std::string thinkingEffort = TrimCopy(
         m_hud.settingsThinkingEffort ? m_hud.settingsThinkingEffort->GetText() : std::string());
+    // ★ v7：默认权限模式。只认 ask / edit；其它值不落盘（避免把拼写错误存成默认档）。
+    const std::string permissionMode = TrimCopy(
+        m_hud.settingsPermissionMode ? m_hud.settingsPermissionMode->GetText() : std::string());
     if (baseUrl.empty() || model.empty()) {
         setHint("BaseURL 和模型名不能为空", kErrorDark);
         return;
@@ -656,6 +665,9 @@ void HarnessApp::OnSettingsSave() {
         m_providerKeys[providerId] = envKey;
     }
     if (!oldId.empty()) m_providerKeys.erase(oldId);
+    if (permissionMode == "ask" || permissionMode == "edit") {
+        m_appConfig.permissionMode = permissionMode;
+    }
     m_appConfig.corePath = coreExe.generic_string();
     std::string saveError;
     if (!m_appConfig.Save(saveError)) {
@@ -756,6 +768,7 @@ void HarnessApp::OnSettingsSave() {
         if (!thinkingStyle.empty()) m_options.coreArgs += " --thinking-style=" + thinkingStyle;
         if (!thinkingEffort.empty()) m_options.coreArgs += " --thinking-effort=" + thinkingEffort;
         m_options.coreArgs += kCoreAgentArgs;   // ★ v5：同 `kCoreAgentArgs`（两处装配必须一致）
+        m_options.coreArgs += " --permission-mode=" + m_appConfig.permissionMode;   // ★ v7
         Session* live = CreateSessionFromOptions();
         if (!live) {
             setHint("core 启动失败（见 core-stderr 日志）", kErrorDark);

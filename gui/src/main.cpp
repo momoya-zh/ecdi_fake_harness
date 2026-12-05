@@ -160,6 +160,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
             options.legacyPoll = true;      // ★ REQ-03 对照世界：每 tick 等 8ms（改动前形状）
         } else if (arg == L"--settings-probe") {
             options.settingsProbe = true;   // ★ P3.5：设置面板 + 凭据/配置/env 注入判据
+        } else if (arg == L"--todo-probe") {
+            options.todoProbe = true;       // ★ 待办清单（合并语义 / 标题 / 重建）
+        } else if (arg == L"--perm-probe") {
+            options.permProbe = true;       // ★ v7：权限模式（cap 门控 / 确认 / 文案）
         } else if (arg == L"--mode-probe") {
             options.modeProbe = true;       // ★ 2026-11-06：开发者视图 ↔ 用户模式分流判据
         } else if (arg == L"--config") {

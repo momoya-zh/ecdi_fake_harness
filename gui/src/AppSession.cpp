@@ -420,6 +420,7 @@ void HarnessApp::ContinueCurrentSession() {
     RebuildMemoryList();
     RebuildAgentList();   // ★ v5：代理表随转录一起换（卡片按模型重投影，不retain旧会话的行）
     RebuildAgentTabBar();
+    SyncPermissionControl();   // ★ v7：档位控件随会话换（cap/档位都是会话级状态）
     RequestRepaint();
 }
 
@@ -458,6 +459,12 @@ bool HarnessApp::ResumeSession(Session& s) {
     }
 
     std::string args = m_options.coreArgs;
+    // ★ v7：恢复会话时也带上默认权限模式（core 的初始档，之后可运行期切换）。
+    //   ★ 上游装配器可能已经带过一次（同一值）：Go 的 flag 后者胜，但重复本身
+    //     会让人以为"两处在各说各话"，故只在缺席时补。
+    if (args.find("--permission-mode=") == std::string::npos) {
+        args += " --permission-mode=" + m_appConfig.permissionMode;
+    }
     if (!m_options.sourceFromCli && !s.meta.providerId.empty() && !s.meta.modelName.empty()) {
         if (const ProviderConfig* pc = m_appConfig.Find(s.meta.providerId)) {
             const auto keyIt = m_providerKeys.find(pc->id);

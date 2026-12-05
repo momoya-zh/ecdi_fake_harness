@@ -214,6 +214,13 @@ void HarnessApp::ApplyJobToRow(RowRec& row, const std::string& callId) {
 }
 
 std::unique_ptr<ECDI::Widget> HarnessApp::BuildBlockRow(const Block& block, RowRec& rec) {
+    // ★ 2026-12-05：待办清单走独立建行路径（结构仍与工具行同构，见 TodoRow.cpp）。
+    //   ★ 为什么在这里早退而不是改 tool 分支内部：tool 分支紧接着要处理
+    //     `argsPretty` / 预览按钮 / 折叠体 / 可选中盒四条互不相干的事，
+    //     在它内部插一条「清单特例」会让那四条各自多一个 if。
+    if (block.kind == "tool_call" && block.name == "todo_write") {
+        return BuildTodoRow(block, rec);
+    }
     auto panel = std::make_unique<ECDI::Panel>();
 
     // ★ 0c：**每一**条块行都登记自己的块 id（此前只有 reasoning/tool 两支登记）。
@@ -729,6 +736,9 @@ void HarnessApp::ToggleRow(RowRec& stored, bool reasoning) {
         } else if (const Block* b = m_sess->transcript.FindBlock(stored.blockId)) {
             if (reasoning) {
                 stored.headerBtn->SetText(ReasoningTitle(*b, stored.expanded));
+            } else if (b->kind == "tool_call" && b->name == "todo_write") {
+                // ★ 清单标题是**进度**而不是工具名（同 BuildTodoRow 的单一出口）。
+                stored.headerBtn->SetText(TodoHeaderText(*b));
             } else {
                 // ★ 修 2026-10-19：此前工具卡这一支传的是 `std::string()`
                 //   ⇒ **点一下工具卡，标题就被清空**（卡片从此没有名字）。
@@ -770,6 +780,22 @@ void HarnessApp::CreateBlockRow(const Block& block) {
     }
     // 只有可折叠行需要绑回调（普通气泡/未知 kind 无展开体）
     if (stored.body && stored.headerBtn) BindCollapsible(m_sess->rows.size() - 1);
+
+    // ★★ 2026-12-05：待办清单**默认展开**——它存在的全部意义就是被看见。
+    //   ★ 只在此处（首次建行）置 true：`expanded` 会在下一次 `SyncRowViewState`
+    //     写回模型，此后用户手动收起就是模型的真实意图，重建不再抢回。
+    if (block.kind == "tool_call" && block.name == "todo_write" && stored.body) {
+        stored.expanded = true;
+        stored.body->SetExpanded(true);
+    }
+    // ★ 新清单到达 ⇒ 旧清单要让位（合并语义的唯一实现，见 TodoRow.cpp）。
+    if (block.kind == "tool_call" && block.name == "todo_write") {
+        ApplyTodoVisibility();
+    } else if (block.kind == "tool_result") {
+        if (const Block* call = m_sess->transcript.FindBlock(block.forId)) {
+            if (call->kind == "tool_call" && call->name == "todo_write") ApplyTodoVisibility();
+        }
+    }
 }
 
 // 视图 → 模型：把 `rows` 上的临场状态（展开/已答）写回 `timeline`。
@@ -918,6 +944,10 @@ void HarnessApp::RebuildTranscriptView(const std::vector<std::string>* orderOver
     // ★★ 2026-11-06：折叠可见性必须在 `Relayout` **之前**落地——`Relayout` 是
     //   几何函数，它只读取 `rows[*].foldHidden`（跳过被折叠的行），不写它。
     ApplyFoldVisibility();
+    // ★ 2026-12-05：清单合并必须在 `Relayout` **之前**——Relayout 按
+    //   `foldHidden`/`todoHidden` 算行是否占位；晚一步就是「屏幕上一份、
+    //   排版里两份」的高度错账。
+    ApplyTodoVisibility();
 
     Relayout();
     if (m_scroll) m_scroll->SetContentOffset(0, keepScroll);
@@ -1127,6 +1157,16 @@ bool HarnessApp::RetagTurns() {
             const Block* b = m_sess->transcript.FindBlock(e.id);
             if (!b || b->kind == "user") continue;
             if (m_sess->hasAgentsCap && !b->agentId.empty()) continue;
+            // ★★ 2026-12-05（待办清单）：`todo_write` 的调用与结果**不参与回合折叠**。
+            //   回合结束（`state:idle`）会把过程行收进摘要条，只留结论——而清单的
+            //   价值恰恰是「事后看这次分了几步、走到第几步」，被收进去就什么都不剩。
+            //   ★ 连带效应（刻意的）：一个回合若除了清单没有别的过程行，
+            //     `coreProcCount < 2` ⇒ 整回合不折叠。清单本来也不该被折。
+            if (b->kind == "tool_call" && b->name == "todo_write") continue;
+            if (b->kind == "tool_result") {
+                const Block* call = m_sess->transcript.FindBlock(b->forId);
+                if (call && call->kind == "tool_call" && call->name == "todo_write") continue;
+            }
             if (b->kind == "tool_call" || b->kind == "tool_result" ||
                 b->kind == "reasoning" || b->kind == "assistant") {
                 proc.push_back(k);
@@ -1286,7 +1326,11 @@ void HarnessApp::ApplyFoldVisibility() {
             r.foldHidden = e.foldHidden;
             r.foldBar = (e.kind == TimelineEntry::Kind::Fold);
         }
-        const bool show = inAgentTab ? !tabHide : (!tabHide && !r.foldHidden);
+        // ★ 2026-12-05：`todoHidden` 与折叠正交，但**同为"整行不显示"**。
+        //   ★ 它必须在这里也算进去：本函数是折叠切换的唯一出口，若只认 foldHidden，
+        //     用户一折叠/展开，被合并掉的旧清单行就会沿着同一条路冒出来。
+        const bool show =
+            (inAgentTab ? !tabHide : (!tabHide && !r.foldHidden)) && !r.todoHidden;
         if (r.panel) r.panel->SetVisible(show);
         if (r.gutter && !m_options.rowModeList) {
             r.gutter->SetVisible(!inAgentTab && !tabHide && !r.foldHidden);

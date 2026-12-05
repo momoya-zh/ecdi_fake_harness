@@ -57,6 +57,10 @@ constexpr int kChipAreaH = 30;       // 附件胶囊行（24 高 + 6 底距；�
 constexpr int kHintTextMaxW = 340;
 constexpr int kHintShortFloor = 210; // 可用宽低于它 ⇒ 用短文案
 constexpr int kHintHideFloor = 90;   // 可用宽低于它 ⇒ 整行隐藏
+// ★ v7（2026-12-05）：权限档位控件。宽**固定** ⇒ 两档文案切换不重排（不抖动）。
+constexpr int kPermW = 96;
+constexpr int kPermH = 18;
+constexpr int kPermGap = 8;
 
 // ── 输入框：把 ECDI 默认的「点线焦点框」换成「实线描边随焦点变色」──────
 // 为什么要换（实测取证，`.scratch/shot-b/v8-composer-zoom.png`）：
@@ -307,6 +311,29 @@ PromptBar::PromptBar() {
     //   （正是 `uikit::WarnZeroSized` 在巡检的那类缺陷）。
     m_hint->SetSize(340, 16);
     AddChild(std::move(hint));
+
+    // ★ v7（2026-12-05，协议 §3.15）：权限档位控件。
+    //   ★ **只在 core 声明 `caps.permission` 时显示**（`SetPermissionIndicator` 由
+    //     HarnessApp 投影）——隐藏时提示行几何与 v6 逐位相同，旧夹具零漂移。
+    //   ★ 放在提示行最左：它管的是「接下来写文件会不会弹窗」，离输入框最近。
+    //   ★ 背景/边框/hover 全透明且钉死：Button 的主题缺省会带来底色与 200ms 背景动画，
+    //     那会污染 paints/invalidations 读数（同顶栏 `≡` 的处理）。
+    auto perm = std::make_unique<ECDI::Button>("写入：需确认");
+    m_permBtn = perm.get();
+    m_permBtn->SetTextColor(harness::kDarkMuted);
+    m_permBtn->SetFont(harness::SansFont(12.5f));
+    m_permBtn->SetStyle(ECDI::ButtonStyleOverride{
+        .background = ECDI::Color(0, 0, 0, 0),
+        .border = ECDI::Color(0, 0, 0, 0),
+        .borderWidth = 0.0f,
+        .cornerRadius = 0.0f,
+        .pressedBackground = ECDI::Color(0, 0, 0, 0),
+        .hoverBackground = ECDI::Color(0, 0, 0, 0),
+        .textAlignment = ECDI::TextAlignment::Left});
+    m_permBtn->SetSize(kPermW, kPermH);
+    m_permBtn->SetVisible(false);
+    m_permBtn->SetOnClick([this] { if (m_onPermissionToggle) m_onPermissionToggle(); });
+    AddChild(std::move(perm));
 
     auto send = std::make_unique<ECDI::Button>("发送");
     m_send = send.get();
@@ -750,6 +777,21 @@ void PromptBar::UpdateHintLayout(int hintX, int hintY, int availW) {
     }
 }
 
+void PromptBar::SetPermissionIndicator(bool visible, const std::string& mode) {
+    if (!m_permBtn) return;
+    const bool wasVisible = m_permBtn->IsVisible();
+    if (wasVisible != visible) m_permBtn->SetVisible(visible);
+    const bool edit = (mode == "edit");
+    const std::string text = edit ? "写入：自动" : "写入：需确认";
+    if (m_permBtn->GetText() != text) m_permBtn->SetText(text);
+    // ★ 色也是信息：自动档用 accent（「这一项现在不拦你」必须看得见）。
+    m_permBtn->SetTextColor(edit ? harness::kDarkAccent : harness::kDarkMuted);
+    m_permMode = mode;
+    // 显隐变化会挪提示行起点 ⇒ 必须重排一次；仅换文案时宽度固定，不重排。
+    if (wasVisible != visible) LayoutChildren();
+    Invalidate();
+}
+
 void PromptBar::LayoutChildren() {
     if (!m_input) return;
     // ★★ 2026-12-02：**单行卡片**——`[输入框 …… ＋ 停止 发送]`。
@@ -797,9 +839,16 @@ void PromptBar::LayoutChildren() {
 
     // 提示行：卡片下方一行（**在卡片外**，不参与卡片高度）
     {
-        const int hintX = cardLeft + kInputPadX;
+        int hintX = cardLeft + kInputPadX;
         const int hintY = static_cast<int>(card.y) + static_cast<int>(card.height) + kHintGap;
-        const int availW = std::max(0, static_cast<int>(card.width) - 2 * kInputPadX);
+        int availW = std::max(0, static_cast<int>(card.width) - 2 * kInputPadX);
+        // ★ v7：档位控件占提示行最左；隐藏时 hintX/availW 与 v6 逐位相同。
+        if (m_permBtn && m_permBtn->IsVisible()) {
+            m_permBtn->SetPosition(hintX, hintY - 1);
+            m_permBtn->SetSize(kPermW, kPermH);
+            hintX += kPermW + kPermGap;
+            availW = std::max(0, availW - (kPermW + kPermGap));
+        }
         UpdateHintLayout(hintX, hintY, availW);
     }
 

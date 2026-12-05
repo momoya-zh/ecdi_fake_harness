@@ -286,6 +286,16 @@ struct ProbeState {
     bool mdProbeDone = false;
     std::vector<CopyProbeRec> copyProbeLog;
     bool copyProbeDone = false;
+    // ★ 待办清单探针（--todo-probe）
+    std::vector<TodoProbeRec> todoProbeLog;
+    bool todoProbeDone = false;
+    int todoProbeStep = 0;
+    std::chrono::steady_clock::time_point todoProbeNextAt{};
+    // ★ v7：权限模式探针（--perm-probe）
+    std::vector<PermissionProbeRec> permProbeLog;
+    bool permProbeDone = false;
+    int permProbeStep = 0;
+    std::chrono::steady_clock::time_point permProbeNextAt{};
     std::vector<ModeProbeRec> modeProbeLog;
     bool modeProbeDone = false;
     int modeProbeStep = 0;

@@ -127,6 +127,18 @@ bool ProtocolWriter::Model(const std::string& requestId, const std::string& prov
     return SendWith(std::move(msg));
 }
 
+bool ProtocolWriter::Mode(const std::string& requestId, const std::string& mode) {
+    json::Value msg;
+    msg.type = json::Value::Type::Object;
+    json::Value t; t.type = json::Value::Type::String; t.text = "mode";
+    json::Value id; id.type = json::Value::Type::String; id.text = requestId;
+    json::Value m; m.type = json::Value::Type::String; m.text = mode;
+    msg.object["t"] = t;
+    msg.object["id"] = id;
+    msg.object["mode"] = m;
+    return SendWith(std::move(msg));
+}
+
 bool ProtocolWriter::Cancel() {
     json::Value msg;
     msg.type = json::Value::Type::Object;

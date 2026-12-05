@@ -1,0 +1,24 @@
+{"t":"hello","seq":0,"ts":"2026-12-05T11:00:00.000Z","protocol":7,"core":"0.7.0","session":"s-todo","caps":["tools","ask","workspace","permission"],"permission":"ask"}
+{"t":"state","seq":1,"ts":"2026-12-05T11:00:00.010Z","value":"running"}
+{"t":"block_start","seq":2,"ts":"2026-12-05T11:00:00.020Z","id":"b1","kind":"user","client_id":"p1","text":"把这个功能做完"}
+{"t":"block_end","seq":3,"ts":"2026-12-05T11:00:00.030Z","id":"b1","ok":true}
+{"t":"block_start","seq":4,"ts":"2026-12-05T11:00:00.100Z","id":"b2","kind":"assistant"}
+{"t":"delta","seq":5,"ts":"2026-12-05T11:00:00.120Z","id":"b2","text":"先列个清单。"}
+{"t":"block_end","seq":6,"ts":"2026-12-05T11:00:00.140Z","id":"b2","ok":true}
+{"t":"block_start","seq":7,"ts":"2026-12-05T11:00:00.200Z","id":"c1","kind":"tool_call","name":"todo_write","args":{"todos":[{"content":"读现状锚点","status":"pending"},{"content":"写白名单","status":"pending"},{"content":"补探针","status":"pending"}]}}
+{"t":"block_end","seq":8,"ts":"2026-12-05T11:00:00.210Z","id":"c1","ok":true,"summary":"已执行"}
+{"t":"block_start","seq":9,"ts":"2026-12-05T11:00:00.220Z","id":"r1","kind":"tool_result","for":"c1"}
+{"t":"delta","seq":10,"ts":"2026-12-05T11:00:00.230Z","id":"r1","text":"待办清单已更新：3 项（0 完成 / 0 进行中 / 3 待办）。"}
+{"t":"block_end","seq":11,"ts":"2026-12-05T11:00:00.240Z","id":"r1","ok":true}
+{"t":"block_start","seq":12,"ts":"2026-12-05T11:00:00.300Z","id":"c2","kind":"tool_call","name":"todo_write","args":{"todos":[{"content":"读现状锚点","status":"completed"},{"content":"写白名单","status":"in_progress"},{"content":"补探针","status":"pending"}]}}
+{"t":"block_end","seq":13,"ts":"2026-12-05T11:00:00.310Z","id":"c2","ok":true,"summary":"已执行"}
+{"t":"block_start","seq":14,"ts":"2026-12-05T11:00:00.320Z","id":"r2","kind":"tool_result","for":"c2"}
+{"t":"delta","seq":15,"ts":"2026-12-05T11:00:00.330Z","id":"r2","text":"待办清单已更新：3 项（1 完成 / 1 进行中 / 1 待办）。"}
+{"t":"block_end","seq":16,"ts":"2026-12-05T11:00:00.340Z","id":"r2","ok":true}
+{"t":"block_start","seq":17,"ts":"2026-12-05T11:00:00.400Z","id":"c3","kind":"tool_call","name":"todo_write","args":{"todos":[{"content":"这一步写错了","status":"yolo"}]}}
+{"t":"block_end","seq":18,"ts":"2026-12-05T11:00:00.410Z","id":"c3","ok":false,"summary":"执行失败"}
+{"t":"block_start","seq":19,"ts":"2026-12-05T11:00:00.420Z","id":"r3","kind":"tool_result","for":"c3"}
+{"t":"delta","seq":20,"ts":"2026-12-05T11:00:00.430Z","id":"r3","text":"待办清单未更新：第 1 项 status 非法：\"yolo\"（只认 pending / in_progress / completed）。"}
+{"t":"block_end","seq":21,"ts":"2026-12-05T11:00:00.440Z","id":"r3","ok":false}
+{"t":"state","seq":22,"ts":"2026-12-05T11:00:00.500Z","value":"idle"}
+{"t":"bye","seq":23,"ts":"2026-12-05T11:00:00.600Z","reason":"eof","code":0}
