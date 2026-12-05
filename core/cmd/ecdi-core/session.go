@@ -69,6 +69,9 @@ type session struct {
 	// ── P3：模型与工具 ──────────────────────────────────────────
 	llm        llmStreamer
 	allowTools map[string]bool // --allow-tools 豁免名单（运行者配置，非启发式）
+	// autoReadOnlyCmds = --allow-readonly-commands：只读命令跳过 ask（2026-12-05）。
+	// ★ 判定住 readonly.go；它只改「弹不弹窗」，不改执行路径、不改 L1 沙箱。
+	autoReadOnlyCmds bool
 	history    []chatMessage   // 完整对话历史（跨轮累积；系统消息每请求现建，§4.5 切工作区即时生效）
 	lastUsage  *chatUsage      // 最近一轮 API 返回的真值 usage（§1.1 条 7：不估算）
 
@@ -932,6 +935,34 @@ waitLoop:
 	return denied
 }
 
+// skipAskReason：判定本次工具调用是否可以**跳过 ask 门**（true + 一行解释）。
+//
+// ★ 三条独立通路，顺序 = 授权强度：
+//  1. `--allow-tools` 显式名单（运行者配置，按工具名全放）；
+//  2. 作业控制工具（只作用于用户已批准的那条命令，不扩大授权面）；
+//  3. `--allow-readonly-commands` 下的只读命令（2026-12-05，按命令内容判）。
+//
+// ★ 第 3 条是「便利过滤」不是「安全边界」：它只决定弹不弹窗，
+// 执行路径（resolveInWorkspace + L1 沙箱）一行不改。
+func (s *session) skipAskReason(c aggregatedCall, argsMap map[string]any) (bool, string) {
+	if s.allowTools[c.Name] {
+		return true, fmt.Sprintf("tool %s allowed by --allow-tools (skipping ask)", c.Name)
+	}
+	// 作业控制工具不再过门：它们只作用于用户**已经批准过**的那条命令，
+	// 读取输出 / 终止进程不扩大授权面（job_kill 也只认本会话自己的 job id）。
+	if s.jobs != nil && s.jobs.isControlTool(c.Name) {
+		return true, fmt.Sprintf("tool %s is a job control tool (skipping ask)", c.Name)
+	}
+	if s.autoReadOnlyCmds && c.Name == "run_command" {
+		if cmd, _ := argsMap["command"].(string); cmd != "" {
+			if ok, why := classifyReadOnlyCommand(cmd); ok {
+				return true, fmt.Sprintf("run_command auto-allowed (readonly: %s): %s", why, cmd)
+			}
+		}
+	}
+	return false, ""
+}
+
 // runToolCall：一次真实工具调用的完整协议链：
 // tool_call 块 → ask 门（§4.3）→ 执行 → tool_result 块 → tool_call 收尾 → 回模型。
 func (s *session) runToolCall(turnCtx context.Context, c aggregatedCall, answerCh chan wire.GuiMsg) {
@@ -941,13 +972,8 @@ func (s *session) runToolCall(turnCtx context.Context, c aggregatedCall, answerC
 		"kind": "tool_call", "name": c.Name, "args": argsMap})
 
 	denied := false
-	control := s.jobs != nil && s.jobs.isControlTool(c.Name)
-	if s.allowTools[c.Name] {
-		s.log("tool %s allowed by --allow-tools (skipping ask)", c.Name)
-	} else if control {
-		// 作业控制工具不再过门：它们只作用于用户**已经批准过**的那条命令，
-		// 读取输出 / 终止进程不扩大授权面（job_kill 也只认本会话自己的 job id）。
-		s.log("tool %s is a job control tool (skipping ask)", c.Name)
+	if skip, why := s.skipAskReason(c, argsMap); skip {
+		s.log("%s", why)
 	} else {
 		// ★ detail 在问句之前组装（2026-11-05）：write_file 要读**批准前**的磁盘
 		//   内容算 diff（diff.go）——只读，安全；执行仍在门后。

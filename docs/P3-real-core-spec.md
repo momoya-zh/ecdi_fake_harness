@@ -94,6 +94,8 @@
 --key string         API 密钥；缺省读环境变量 ECDI_CORE_KEY；openai 驱动两者皆空 → 启动即退出（stderr 说明）
 --context int        上下文窗口容量（token）；0 = 不发 hello.context（GUI 显示 —）
 --allow-tools string 逗号分隔的免 ask 工具名单；默认 "read_file,list_dir,find_files,grep"（只读四件）；`--allow-tools=` 空值 = 全部 ask
+--allow-readonly-commands bool
+                     自动放行**只读命令**（默认关）；v1 仅 git status / rev-parse / ls-files / log，其余命令仍 ask（§4.3.1）
 --workspace string   初始工作区；缺省 = 进程 cwd（与假 core 同形，stderr 记 initial workspace）
 --quiet              关闭 stderr 日志
 ```
@@ -150,6 +152,38 @@ prompt(text, client_id)
   - **core 义务**：`ask` 增可选 `detail`——write/edit 带 `diff`（**unified diff，旧侧 = 批准前的磁盘内容**，`core/cmd/ecdi-core/diff.go`；新文件 = `--- /dev/null` 全 `+` 行；edit = 替换片段的 diff）、run/task 带结构化作用域字段（完整命令不截断 / cwd / 超时 / 任务与预算）。读不了的文件**不带 diff**（回落问句），不编假数据。
   - **GUI 义务**：`detail` 在场 ⇒ 折叠体**默认展开**渲染提案（mono 一行一控件不折行、`+`ok/`-`err 配色）；缺失/非对象/`tool` 未知 ⇒ 回落问句文本（= v4 行为逐位）。渲染规格见 `PROTOCOL.md` §7「ask 提案卡」。
   - **不做成不变量**：detail 是渲染数据（与 `args` 同地位），损坏的最坏后果是回落问句——不造恒难触发的机器检查。机读证据走 `--proposal-probe`（模型侧重切行 ⇔ 视图侧建行统计两路对齐 + 无 detail 夹具的负对照）。
+
+### 4.3.1 只读命令自动放行（`--allow-readonly-commands`，2026-12-05）
+
+**要解决的问题**：工具面已有 `list_dir` / `read_file` / `grep`，缺的只有「看仓库状态」——
+`git status` / `log` / `ls-files` / `rev-parse` 是纯读取，却每次都要人点一次允许，长任务里摩擦极大。
+
+**它是什么 / 不是什么**
+
+- 它是**便利过滤**（跳过一次人工确认），**不是安全边界**——与 ask 门同一句话（PROTOCOL §3.6）。
+  真正的边界仍是 `resolveInWorkspace` + L1 沙箱；本开关不改这两者任何一行，也不跳过沙箱。
+- 它**不防**运行者自己 git 配置里的 helper（`diff.external` / `core.fsmonitor` 等）：
+  那些属于「用户自己的配置」，本层不做承诺，也不假装做了。
+
+**判据（正匹配 + fail-closed）**：实现在 `core/cmd/ecdi-core/readonly.go`，纯函数
+`classifyReadOnlyCommand(cmd) (bool, reason)`，只有**整条命令**命中才放行：
+
+1. 先拒 shell 元字符与引用字符：`; | & < > ( ) $ % ^ ` ! { } [ ] * ? ~ " '` 与换行；
+2. 空白切词；程序名必须匹配 `^[A-Za-z][A-Za-z0-9_.-]*$`（含 `\` `/` 的路径形态一律拒）；
+3. 程序白名单 **只有 `git`**，子命令白名单 **只有** `status` / `rev-parse` / `ls-files` / `log`；
+4. 子命令级禁区：参数以 `-p` / `--patch` / `--output` / `--ext-diff` / `--textconv` /
+   `--no-index` / `--paginate` 等开头 ⇒ 拒绝（全局选项在语法上到不了这里，列出只为纵深防御）；
+5. 其余一切形态（含空命令、只有程序名、解析失败）⇒ **回到 ask**。
+
+**v1 明确不放**：`git diff` / `show`（外部 diff 配置可拉起程序）、`dir` / `type` / `where`
+（三方言语义不同，且 `list_dir` / `read_file` 已覆盖）、`go` / `python` / `npm`（写盘）。
+
+**与 `--allow-tools` 的关系**：名单是「按工具名全放」，本开关是「按命令内容放」，两者并存；
+显式 `--allow-tools=run_command` 仍然全放（精确配置优先于内置判定）。
+
+**判据与证据**：`readonly_test.go`——正负成对表（每条放行形态配一条「长得像但不只读」的负例）、
+元断言（白名单外程序零放行）、单变量 A/B（只改 `autoReadOnlyCmds`：开 ⇒ `git status` 0 次 ask，
+关 ⇒ 同命令 1 次 ask），外加会话级 E2E（放行后 `tool_call → tool_result` 链仍完整）。
 
 ### 4.4 工具规格（只读四件）
 

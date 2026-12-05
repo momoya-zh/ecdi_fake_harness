@@ -102,6 +102,8 @@ cd ..
   harness_gui.exe --core core/bin/ecdi-core.exe --core-args "--base-url=https://your-endpoint/v1 --model=your-model --agents"
   ```
   > 注：无参启动 GUI 会自动注入 `--agents`；命令行手动传 `--core-args` 时需显式带上。`--core-args` 按空格切分参数，请使用 `--flag=value` 写法。
+  >
+  > 少点确认：加 `--allow-readonly-commands` 只放行 git 的四个只读查询（`status` / `rev-parse` / `ls-files` / `log`），其余命令、管道与重定向照旧弹窗（判据见 `docs/P3-real-core-spec.md` §4.3.1）。
 - **夹具回放与假 Core 压测**：
   ```bat
   harness_gui.exe --replay protocol/fixtures/demo-session.jsonl --instant --out eval.json
@@ -118,7 +120,7 @@ cd ..
 | 能力 | 落点 | 行为与边界 |
 |---|---|---|
 | **工具循环与传输容错** | `session.go` / `agent.go` / `llm.go` | 流式 `delta` 聚合为 `tool_calls` 回灌模型，支持单轮多工具调用；遇 HTTP/2 协议/帧错误自动降级 HTTP/1.1 重试 |
-| **ask 权限门** | `tools.go` | 只读四件（`read_file` / `list_dir` / `find_files` / `grep`）默认免 ask，`--allow-tools` 可改写名单（`--allow-tools=` 恢复全 ask），写工具与命令留门内；提案卡附 unified diff 与完整作用域 |
+| **ask 权限门** | `tools.go` | 只读四件（`read_file` / `list_dir` / `find_files` / `grep`）默认免 ask，`--allow-tools` 可改写名单（`--allow-tools=` 恢复全 ask），写工具与命令留门内；`--allow-readonly-commands` 可再放行只读 git 查询（`status` / `rev-parse` / `ls-files` / `log`，纯字符串白名单、fail-closed），其余命令仍 ask；提案卡附 unified diff 与完整作用域 |
 | **路径约束** | `tools.go` | 按解析后的真实路径钉在工作区内，拒绝 `..` 逃逸、根外绝对路径及指向外部的符号链接 / junction |
 | **L1 命令沙盒** | `sandbox_windows.go` | Windows 下 `run_command` 默认进 Job Object + 受限令牌（整树强杀、内存 ≤1GB、进程 ≤32、特权剥离、fail-closed）；仅 `--sandbox=false` 可显式降级；非 Windows 退守进程组 |
 | **子代理委派** | `agent.go`（协议 v5 `--agents`） | `task` 工具，并行 ≤8（默认 2）、每代理 8 轮 / 120s、深度固定 1、上下文隔离（主历史只落一条结论）、**委派即授权**、子代理拿不到 MCP 外部工具 |
@@ -132,7 +134,7 @@ cd ..
 
 | 模块 | 能力 |
 |---|---|
-| **转录与富内容** | 流式增量渲染；Markdown 块级（标题 / 代码块 / 列表 / 引用 / 分隔线）+ 行内粗体与行内 code + 表格；思维链默认折叠；回答结束后**回合级折叠**（`› 已完成 · N 步 · X.Xs`，展开/收起行数不变）；正文可选中复制（`--selectable-rows`）及按块 / 全部复制 |
+| **转录与富内容** | 流式增量渲染；Markdown 块级（标题 / 代码块 / 列表 / 引用 / 分隔线 / 表格）+ 行内**粗体 · 斜体 · 删除线 · 行内 code（带底色）· 链接（点击打开）** + **脚注** + **`$…$` 行内公式与 `$$…$$` 二维公式**；思维链默认折叠；回答结束后**回合级折叠**（`› 已完成 · N 步 · X.Xs`，展开/收起行数不变）；正文可选中复制（`--selectable-rows`）及按块 / 全部复制 |
 | **输入与审批交互** | **版心对齐的单行浮卡输入区**（随正文版心同宽、折行自动长高、按钮并排底对齐、提示行外置卡片下方）；文件导入暂存（拷入 `<ws>/.ecdi/imports/`，>10MB 或无工作区拒绝）；ask 提案卡（unified diff + 作用域 + 审批留痕）；顶栏模型 / 思考 chip 切换（窄窗 `<1000px` 自动收起思考 chip）与上下文用量环；全局快捷键（`Ctrl+B` 侧栏 / `Ctrl+I` 检视栏 / `Ctrl+,` 设置 / `Ctrl+N` 新建 / `Ctrl+M` 模型 / `Ctrl+Shift+D` 视图模式 / `Esc` 逐层退出） |
 | **多会话与检视** | 多会话创建、切换、归档、删除与持久化恢复；工作区租约、真实目录列表与文件只读预览；子代理缩进与连续归属轨道 + 检视栏代理 / MCP / 模型卡；浅色 / 深色运行期整树重建；**用户模式 ↔ 开发者模式**分流；最小窗口尺寸 880×460（框架拦截不回弹） |
 | **异步管线与可观测性** | 读线程经 `Application::PostToUi` 异步唤醒（UI 线程阻塞 `0µs`，取代旧 8ms 轮询）；`seq` 缺口（I4）与未知 `kind`（I8）显式提示；内建 39 个 `--*-probe` 机读探针与活树指针不变量校验 |
@@ -152,7 +154,7 @@ cd ..
 | 目录 | 职责与规模 |
 |---|---|
 | [`protocol/`](protocol/) | **唯一协议契约**：[`PROTOCOL.md`](protocol/PROTOCOL.md)（v6）+ `fixtures/`（**22 份**夹具：11 正向 + 11 hostile）+ [`validate.py`](protocol/validate.py) + 4 个确定性生成脚本 |
-| [`gui/`](gui/) | 独立 CMake 工程 `harness_gui`——ECDI 外部消费者；**71 个源文件 / ~39k 行**（按主题拆分） |
+| [`gui/`](gui/) | 独立 CMake 工程 `harness_gui`——ECDI 外部消费者；**73 个源文件 / ~42.5k 行**（按主题拆分） |
 | [`core/`](core/) | [`cmd/ecdi-core`](core/cmd/ecdi-core) + `internal/{wire,memory,contextlog}` = **真 Core**（**~11.4k 行非测试 Go + 17 份测试文件**）；根目录 `*.go` = **假 Core**（**~1k 行 / 3 文件**） |
 | [`evals/`](evals/) | **160 份**轮级机器可读 JSON 评估读数（唯一正式归档落点；临时调试读数在 gitignored `.scratch/`） |
 | [`docs/`](docs/) | 定位、规格、设计系统、专项方案、能力账本与 HTML 原型 |
@@ -163,11 +165,11 @@ cd ..
 | 主题 | 文档 |
 |---|---|
 | 项目定位与信任模型 | [`docs/positioning.md`](docs/positioning.md) |
-| **ECDI 能力需求与缺陷账本（唯一权威）** | [`docs/ecdi-capability-requests.md`](docs/ecdi-capability-requests.md)（v5.27） |
+| **ECDI 能力需求与缺陷账本（唯一权威）** | [`docs/ecdi-capability-requests.md`](docs/ecdi-capability-requests.md)（v5.29） |
 | JSONL 协议规范（v6，I1–I14） | [`protocol/PROTOCOL.md`](protocol/PROTOCOL.md) |
 | 真 Agent Core 规格（工具 / ask / 无参启动 / 多提供商） | [`docs/P3-real-core-spec.md`](docs/P3-real-core-spec.md) |
 | GUI 实现、可用性规划与设计系统 | [`docs/P1-gui-implementation-spec.md`](docs/P1-gui-implementation-spec.md) · [`docs/P1.5-child-process-spec.md`](docs/P1.5-child-process-spec.md) · [`docs/P4-gui-usability-plan.md`](docs/P4-gui-usability-plan.md) · [`docs/design-system.md`](docs/design-system.md) · [`docs/variant-c-ecdi-mapping.md`](docs/variant-c-ecdi-mapping.md) |
-| 专项技术方案 | [`docs/mcp-host-plan.md`](docs/mcp-host-plan.md) · [`docs/subagent-v5-plan.md`](docs/subagent-v5-plan.md) · [`docs/background-job-plan.md`](docs/background-job-plan.md) · [`docs/l1-sandbox-plan.md`](docs/l1-sandbox-plan.md) · [`docs/ask-proposal-plan.md`](docs/ask-proposal-plan.md) · [`docs/rich-content-plan.md`](docs/rich-content-plan.md) · [`docs/session-persistence-decisions.md`](docs/session-persistence-decisions.md) |
+| 专项技术方案 | [`docs/mcp-host-plan.md`](docs/mcp-host-plan.md) · [`docs/subagent-v5-plan.md`](docs/subagent-v5-plan.md) · [`docs/background-job-plan.md`](docs/background-job-plan.md) · [`docs/l1-sandbox-plan.md`](docs/l1-sandbox-plan.md) · [`docs/ask-proposal-plan.md`](docs/ask-proposal-plan.md) · [`docs/rich-content-plan.md`](docs/rich-content-plan.md) · [`docs/overlay-migration-plan.md`](docs/overlay-migration-plan.md) · [`docs/vector-icons.md`](docs/vector-icons.md) · [`docs/session-persistence-decisions.md`](docs/session-persistence-decisions.md) |
 | Agent 质量评估与发布打包 | [`docs/agent-quality-eval.md`](docs/agent-quality-eval.md) · [`docs/release-v0.1.0.md`](docs/release-v0.1.0.md) · [`docs/release-notes-v0.1.0.md`](docs/release-notes-v0.1.0.md) |
 | GUI 交互原型与机器向逐轮台账 | [`docs/prototype/`](docs/prototype/) · [`status.txt`](status.txt) |
 
@@ -211,7 +213,7 @@ cd ..
 | `--jump-probe` | 「跳到最新」按钮显隐状态机与点击回底（短夹具自述 `skipped-short-fixture`） |
 | `--key-probe` | 全局快捷键 `Ctrl+B / I / , / N` 与 `Esc` 逐层退出 |
 | `--mcp-probe` | MCP 启动状态副标、检视栏卡、失败 `system` 行与运行期 `t:"mcp"` 更新 |
-| `--md-probe` | Markdown 块级全套 + 行内粗体 / code（`blocks-session.jsonl`） |
+| `--md-probe` | 富内容全套 41 相：块级（heading/fence/list/quote/hr）+ 行内粗体 · 斜体 · 删除线 · code · 链接 + 脚注 + 公式（解析 / 2D AST / 真实控件几何）（`blocks-session.jsonl`） |
 | `--menu-probe` | 中栏 `↗` 导出与 `···` 内联菜单排位 |
 | `--mode-probe` | 用户模式 vs 开发者模式切换、可逆性与检视栏记忆（5 相） |
 | `--model-probe` | 模型切换浮窗（`Ctrl+M`）与 v4 上下文分母上屏 |
@@ -272,7 +274,7 @@ cd ..
 </details>
 
 <details>
-<summary>展开查看：ECDI 能力需求账本摘要（REQ-01 ~ REQ-24，以账本 v5.27 为准）</summary>
+<summary>展开查看：ECDI 能力需求账本摘要（REQ-01 ~ REQ-25，以账本 v5.29 为准）</summary>
 
 完整证据链、受控对照读数与复核订正均见 [`docs/ecdi-capability-requests.md`](docs/ecdi-capability-requests.md)：
 
@@ -286,10 +288,11 @@ cd ..
 | `REQ-18` | 光标卡死与 OS 鼠标捕获泄漏嫌疑 | ✅ **撤单闭合**（两阶段受控对照后归属反转 harness 侧，ECDI 零改动） |
 | `REQ-19` | 应用侧无合规通路：**19-A** 光标形态值域 / **19-B** shell 打开文件 | **19-A ✅ 已闭合**（ECDI `#87`）；**19-B 🔄 开放**（记作能力缺口，`AppPreview` 暂用 `ShellExecuteW` 绕行） |
 | `REQ-20` | 段内内联样式（styled spans） | ✅ **已闭合**（ECDI `#88` Phase 44/45 交付；本仓已消费粗体与行内 code） |
-| `REQ-21` | `SpanStyle` 缺 `background`（行内 code 无底色块） | 🔄 **开放**（不阻断上线，已消费等宽 + 前景色） |
-| `REQ-22` | `Widget::AutoSize` 浮点高度向零截断的亚像素裁切风险 | 🔄 **开放**（待框架制定 rounding policy） |
-| `REQ-23` | GDI 链混合字体 `RunSlice` 未按基线对齐 | 🔄 **开放**（行内 code `Consolas` 相对 `Noto Sans SC` 偏高 ~2–3px） |
-| `REQ-24` | GDI 链 `Noto Sans SC` `tmHeight > LineHeight` 裁切字母下伸部 | 🔄 **开放**（`--backend gl` 下正常） |
+| `REQ-21` | `SpanStyle` 缺 `background`（行内 code 无底色块） | ✅ **已闭合**（ECDI `#90` Phase 48；本仓已透传底色） |
+| `REQ-22` | `Widget::AutoSize` 浮点高度向零截断的亚像素裁切风险 | ✅ **已闭合**（ECDI `#93` 落地 `std::ceil` 取整策略） |
+| `REQ-23` | GDI 链混合字体 `RunSlice` 未按基线对齐 | ✅ **已闭合**（ECDI `#91` 对齐 GDI 混排基线） |
+| `REQ-24` | GDI 链 `Noto Sans SC` `tmHeight > LineHeight` 裁切字母下伸部 | ✅ **已闭合**（ECDI `#92` 引入 `TextMeasurer::Descent`） |
+| `REQ-25` | `SpanStyle` 缺文本装饰与 span 交互命中（删除线 / 下划线 / 光标 / 点击） | ✅ **已闭合**（ECDI Phase 50；本仓已消费删除线与行内链接） |
 
 </details>
 
@@ -297,13 +300,13 @@ cd ..
 
 ## 当前状态与下一步
 
-> 时点：**2026-12-01**。人向现状**只写本节**；机器向逐轮记录见 [`status.txt`](status.txt)。
+> 时点：**2026-12-05**。人向现状**只写本节**；机器向逐轮记录见 [`status.txt`](status.txt)。
 
 ### 已就绪
 
 - **协议与验证**：JSONL `v6`（I1–I14）、22 份正负夹具、39 个 GUI 探针、`tools/regress.py` 全量门（含 `deadWidgetRefs` 活树不变量硬门）与 160 份 [`evals/`](evals/) 归档读数全部就位。
 - **Agent Core**：OpenAI 兼容多提供商热切换、路径约束 + ask 权限门 + Windows L1 沙盒、v5 子代理委派、v6 后台作业（含 GBK→UTF-8 转码）、stdio/HTTP/SSE MCP Host、三级上下文压缩、会话持久化及无凭据 `--provider=script` 全链路打通。
-- **桌面 GUI**：P1 / P1.5 / P4（A–K）落地（版心对齐单行浮卡 Composer、顶栏模型/思考 chip、用户模式 ↔ 开发者模式分流、回合级折叠、Markdown 块级+内联+表格、文件导入暂存、ask 提案卡、子代理连续归属竖线、后台作业卡、MCP 状态面）；`TODO-06` 非拥有指针生命周期隐患已修复并通过 Release + ASAN 双构建验证。
+- **桌面 GUI**：P1 / P1.5 / P4（A–K）落地（版心对齐单行浮卡 Composer、顶栏模型/思考 chip、用户模式 ↔ 开发者模式分流、回合级折叠、Markdown 块级+内联+表格、文件导入暂存、ask 提案卡、子代理连续归属竖线、后台作业卡、MCP 状态面）；**富内容第三波**（脚注、`$…$` / `$$…$$` 公式的 2D 排版、删除线、行内链接与 span 点击）与**界面收口**（overlay 下拉菜单、矢量主题图标、键盘导航、用户模式可选中行）已上线；`TODO-06` / `TODO-07` 非拥有指针生命周期隐患已修复并通过 Release + ASAN 双构建验证。
 - **预编译发布包**：`tools/make-dist.py` 可产出与校验 `dist/ecdi-harness-0.1.0-win64.zip`（含双 Core、GUI、样例夹具与许可证声明）。
 
 ### 尚未完成 / 下一步
@@ -313,7 +316,8 @@ cd ..
 | **演示物料（截图 / GIF）** | 仓库内尚未入库实机截图，待补充到 README 与 GitHub Release 页面 |
 | **GitHub Release 上传** | `v0.1.0` 打包与本地自检已就绪，上传对外发布由人工执行 |
 | **真模型质量基线读数** | [`tools/agent-eval/`](tools/agent-eval/) 16 任务矩阵 + 5 负对照变异体已完成 mock 校准，待接真实 API Key 跑 `--mode=live` 归档真模型读数 |
-| **后续功能与框架对齐** | MCP `notifications/progress` 进度往返与 GUI 进度面待做（OAuth 动态注册已拍板不做）；ECDI 侧 `REQ-19-B`、`REQ-21`~`REQ-24` 待框架排期 |
+| **后续功能与框架对齐** | MCP `notifications/progress` 进度往返与 GUI 进度面待做（OAuth 动态注册已拍板不做）；ECDI 侧仅剩 `REQ-19-B`（shell 打开文件）待框架排期，`REQ-21`~`REQ-25` 已全部闭合 |
+| **`evals/` 归档口径** | 最新归档为 2026-12-01（160 份）；12-02 / 12-04 两轮（REQ-21~25、公式渲染）只有账本 §6 的文字读数，未落 JSON —— 归档口径仍待拍板 |
 
 > 命名说明：仓库名里的 `fake` 源于建仓初期。改名涉及克隆地址与外部链接变更，保持现状由维护者自行决定。
 

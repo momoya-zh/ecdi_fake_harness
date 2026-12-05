@@ -221,7 +221,7 @@ struct CliOptions {
     // ★★ 2026-10-30（浮层迁移，docs/overlay-migration-plan.md §7）：浮层拓扑取证。
     //   【要回答什么】6 处浮层绕行换成 `Window::GetOverlayRoot()` 之后，本仓多了一条
     //     **结构不变量**，而既有判据一条都看不见它：`--theme-probe` 只问「面板还在不在」，
-    //     `--flow-probe` 只问可见性——「在」与「只有一套在」是两件事。
+    //     `--preview-probe` 只问可不可点/可见——「在」与「只有一套在」是两件事。
     //   【核心读数】`overlayRootChildren`：浮层根恒有 3 个孩子（三个层，构造期建好），
     //     托管挂载的遮罩/sheet 直接挂上去 ⇒ 期望 `3 + mountedManaged`。
     //     旧的一套没被收回 ⇒ 多 2；`ShowOverlay` 重复注册 ⇒ 层里多一个。

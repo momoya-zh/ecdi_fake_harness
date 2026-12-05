@@ -182,7 +182,7 @@ void HarnessApp::SetMoreMenuOpen(bool open) {
 // ★ 为什么**不用** `Window::ShowOverlay`：它 `std::unique_ptr` 收走所有权，而
 //   `HideOverlay` 把控件塞进 `m_pendingDestroyOverlays` 帧末销毁 ⇒ 关闭即失去控件。
 //   设置面板有 12 个常驻句柄（`m_hud.settings*`），被 `--settings-probe` /
-//   `--valign-probe` / `--key-probe` / `--flow-probe` / `--persist-probe` 读、
+//   `--valign-probe` / `--key-probe` / `--persist-probe` 读、
 //   被 `OnSettingsSave` 写 ⇒ 重建式改造的代价远超收益。故模态走「托管挂载」：
 //   能力（越界不裁 / 不被布局挤 / 恒在顶层）由浮层根给，所有权仍归 harness。
 // ★ 挂载序 = 先遮罩后 sheet：`Widget::Paint` 正序绘制（sheet 盖遮罩）、

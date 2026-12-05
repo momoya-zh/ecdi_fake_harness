@@ -10,6 +10,7 @@
 //
 //	ecdi-core --base-url https://…/v4 --model glm-4.6 [--key sk-…]
 //	          [--context 128000] [--allow-tools list_dir,grep]
+//	          [--allow-readonly-commands]
 //	          [--workspace D:/work/project] [--quiet]
 //	ecdi-core --provider=script [--script demo|job] [--workspace D:/work/project]
 //
@@ -56,6 +57,11 @@ func main() {
 	//     那是运行者的决定，不是我们的默认值。
 	allowTools := flag.String("allow-tools", "read_file,list_dir,find_files,grep",
 		"免 ask 工具名单（逗号分隔）；默认只读四件；`--allow-tools=` = 全部 ask")
+	// ★ 2026-12-05：只读命令放行（readonly.go）。默认关 ⇒ 既有路径逐位不变。
+	//   与 --allow-tools 的关系：名单是「按工具名全放」，本开关是「按命令内容放」，
+	//   两者并存；显式 `--allow-tools=run_command` 仍然全放（精确优先于启发式）。
+	autoReadOnlyCmds := flag.Bool("allow-readonly-commands", false,
+		"自动放行只读命令（v1 仅 git status/rev-parse/ls-files/log；其余命令仍 ask）")
 	workspace := flag.String("workspace", "", "初始工作区；缺省 = 进程 cwd")
 	quiet := flag.Bool("quiet", false, "关闭 stderr 日志")
 	resumeID := flag.String("resume", "", "恢复会话 ID（从 .ecdi/sessions/<id> 续接）")
@@ -236,6 +242,9 @@ func main() {
 		fmt.Fprintf(os.Stderr, "[ecdi-core] %v\n", err)
 		os.Exit(2)
 	}
+	// ★ 只读放行只在**命令内容**命中白名单时生效（readonly.go）；解析不出的一律回 ask。
+	//   置位点必须在 s.run() 之前、构造之后：不为此再加一个构造参数（已有 12 个）。
+	s.autoReadOnlyCmds = *autoReadOnlyCmds
 	if err := s.run(); err != nil {
 		logf("fatal: %v", err)
 		os.Exit(1)
