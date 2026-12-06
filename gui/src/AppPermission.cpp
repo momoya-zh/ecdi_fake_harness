@@ -25,16 +25,28 @@ void HarnessApp::RequestPermissionMode(const std::string& target) {
         AddNoticeRow("[回放会话没有 core：权限模式不可切换]", kDarkMuted);
         return;
     }
+    if (m_sess->disconnected || m_sess->protocolIncompatible) {
+        AddNoticeRow("[会话已断开：权限模式不可切换]", kDarkMuted);
+        return;
+    }
     if (target != "ask" && target != "edit") return;
-    if (target == m_sess->permissionMode && m_sess->pendingModeId.empty()) return;
-    if (m_sess->coreState != "idle" || !m_sess->pendingWorkspaceId.empty()) {
+    if (m_sess->coreState != "idle" || !m_sess->pendingWorkspaceId.empty() ||
+        !m_sess->pendingModeId.empty()) {
+        if (target == m_sess->permissionMode && m_sess->pendingModeId.empty()) {
+            if (!m_sess->queuedMode.empty()) {
+                m_sess->queuedMode.clear();
+                AddNoticeRow("[已取消排队中的权限模式切换]", kDarkMuted);
+            }
+            return;
+        }
         m_sess->queuedMode = target;
         AddNoticeRow("[权限模式切换已排队：" +
                          std::string(target == "edit" ? "写入自动" : "写入需确认") +
-                         "（本轮结束后生效）]",
+                         (m_sess->pendingModeId.empty() ? "（本轮结束后生效）]" : "（上一条确认后生效）]"),
                      kDarkMuted);
         return;
     }
+    if (target == m_sess->permissionMode) return;
     SendPermissionMode(target);
 }
 

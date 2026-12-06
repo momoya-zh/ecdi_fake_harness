@@ -105,6 +105,16 @@ void HarnessApp::RunPermissionProbe() {
                 rec("replay-toggle-refused", refused,
                     std::string("pending=") + (m_sess->pendingModeId.empty() ? "empty" : "SET"));
 
+                // 切会话同步：新建无 cap 空会话 ⇒ 控件隐藏；切回原会话 ⇒ 控件恢复并显示「写入：自动」。
+                NewSession();
+                const bool hiddenInNew = !VisibleOf(m_promptBar->permissionButton());
+                SwitchToSession(0);
+                const bool restoredInOrig = VisibleOf(m_promptBar->permissionButton()) &&
+                                            TextOf(m_promptBar->permissionButton()) == expectText();
+                rec("session-switch-sync", hiddenInNew && restoredInOrig,
+                    std::string("hiddenInNew=") + BoolText(hiddenInNew) + " restored=" +
+                        BoolText(restoredInOrig) + " text=" + TextOf(m_promptBar->permissionButton()));
+
                 m_probeState.permProbeStep = 3;
                 m_probeState.permProbeDone = true;
                 return;

@@ -131,7 +131,7 @@ func newTestSessionCfg(t *testing.T, cfg llmConfig, allowTools, wsRoot string) (
 	sess, err := newSession(
 		cfg,
 		strings.Split(allowTools, ","), nil, "", "s-test-1", "", "", false, agentOpts{},
-		"", 0,
+		"", 0, permConfig{},
 		lines, &stc,
 		func(string, ...any) {}, col)
 	if err != nil {
@@ -161,7 +161,7 @@ func newTestSessionAgents(t *testing.T, serverURL, wsRoot string, ag agentOpts) 
 	sess, err := newSession(
 		llmConfig{BaseURL: serverURL, Model: "test-model", Key: "test-key-123"},
 		[]string{"read_file", "list_dir", "grep"}, nil, "", "s-test-1", "", "", false, ag,
-		"", 0,
+		"", 0, permConfig{},
 		lines, &stc, func(string, ...any) {}, col)
 	if err != nil {
 		t.Fatalf("newSession: %v", err)
@@ -1224,7 +1224,7 @@ func TestMemory_LoadingAndPromptInjection(t *testing.T) {
 
 	sess, err := newSession(
 		llmConfig{BaseURL: "http://127.0.0.1:9", Model: "test-model", Key: "k", Context: 10000},
-		nil, nil, "", "s-test-mem-1", tmpDir, "", false, agentOpts{}, "", 0, lines, &stc,
+		nil, nil, "", "s-test-mem-1", tmpDir, "", false, agentOpts{}, "", 0, permConfig{}, lines, &stc,
 		func(string, ...any) {}, col)
 	if err != nil {
 		t.Fatalf("newSession: %v", err)
@@ -1278,7 +1278,7 @@ func TestMemory_ResumeNotice(t *testing.T) {
 
 	sess, err := newSession(
 		llmConfig{BaseURL: "http://127.0.0.1:9", Model: "test-model", Key: "k"},
-		nil, nil, "s-resume-1", "s-resume-1", tmpDir, "", false, agentOpts{}, "", 0, lines, &stc,
+		nil, nil, "s-resume-1", "s-resume-1", tmpDir, "", false, agentOpts{}, "", 0, permConfig{}, lines, &stc,
 		func(string, ...any) {}, col)
 	if err != nil {
 		t.Fatalf("newSession: %v", err)

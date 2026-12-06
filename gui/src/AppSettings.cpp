@@ -387,6 +387,9 @@ bool HarnessApp::TryAutoConnectFromConfig() {
     m_options.coreArgs += kCoreAgentArgs;   // ★ v5：子代理默认开（见 kCoreAgentArgs 注释）
     // ★ v7：默认权限模式随 spawn 下发（会话内切换走 `mode` 请求，不改这里）。
     m_options.coreArgs += " --permission-mode=" + m_appConfig.permissionMode;
+    if (m_appConfig.allowReadOnlyCmds) {
+        m_options.coreArgs += " --allow-readonly-commands";
+    }
     m_options.fixtureName = def->ActiveModelName() + " (live)";
     return true;
 }
@@ -435,6 +438,12 @@ void HarnessApp::OpenSettingsPanel() {
             if (m_hud.settingsPermissionMode) {
                 m_hud.settingsPermissionMode->SetText(m_appConfig.permissionMode);
             }
+            if (m_hud.settingsAllowReadOnlyCmds) {
+                m_hud.settingsAllowReadOnlyCmds->SetText(m_appConfig.allowReadOnlyCmds ? "on" : "off");
+            }
+            if (m_hud.settingsLiveStepFold) {
+                m_hud.settingsLiveStepFold->SetText(m_appConfig.liveStepFold);
+            }
             RebuildSettingsProviderList();
         }
         // ★ 放在 if(edit) 之外：一家都没有（首启）时也要把模型区刷成空态说明，
@@ -469,9 +478,28 @@ void HarnessApp::OnSettingsSave() {
         m_hud.settingsThinkingStyle ? m_hud.settingsThinkingStyle->GetText() : std::string());
     const std::string thinkingEffort = TrimCopy(
         m_hud.settingsThinkingEffort ? m_hud.settingsThinkingEffort->GetText() : std::string());
-    // ★ v7：默认权限模式。只认 ask / edit；其它值不落盘（避免把拼写错误存成默认档）。
-    const std::string permissionMode = TrimCopy(
+    // ★ v7：默认权限模式。只认 ask / edit（空串保持 ask）；其它值报错拒存。
+    std::string permissionMode = TrimCopy(
         m_hud.settingsPermissionMode ? m_hud.settingsPermissionMode->GetText() : std::string());
+    if (permissionMode.empty()) permissionMode = "ask";
+    if (permissionMode != "ask" && permissionMode != "edit") {
+        setHint("默认权限模式只认 ask 或 edit", kErrorDark);
+        return;
+    }
+    std::string allowReadOnlyText = TrimCopy(
+        m_hud.settingsAllowReadOnlyCmds ? m_hud.settingsAllowReadOnlyCmds->GetText() : std::string());
+    if (allowReadOnlyText.empty()) allowReadOnlyText = "off";
+    if (allowReadOnlyText != "off" && allowReadOnlyText != "on") {
+        setHint("只读 git 命令自动放行只认 off 或 on", kErrorDark);
+        return;
+    }
+    std::string liveStepFold = TrimCopy(
+        m_hud.settingsLiveStepFold ? m_hud.settingsLiveStepFold->GetText() : std::string());
+    if (liveStepFold.empty()) liveStepFold = "b1";
+    if (liveStepFold != "b1" && liveStepFold != "b2") {
+        setHint("运行中次级折叠只认 b1 或 b2", kErrorDark);
+        return;
+    }
     if (baseUrl.empty() || model.empty()) {
         setHint("BaseURL 和模型名不能为空", kErrorDark);
         return;
@@ -665,8 +693,12 @@ void HarnessApp::OnSettingsSave() {
         m_providerKeys[providerId] = envKey;
     }
     if (!oldId.empty()) m_providerKeys.erase(oldId);
-    if (permissionMode == "ask" || permissionMode == "edit") {
-        m_appConfig.permissionMode = permissionMode;
+    m_appConfig.permissionMode = permissionMode;
+    m_appConfig.allowReadOnlyCmds = (allowReadOnlyText == "on");
+    m_appConfig.liveStepFold = liveStepFold;
+    if (m_sess) {
+        m_sess->liveStepFold = m_appConfig.liveStepFold;
+        m_foldDirty = true;
     }
     m_appConfig.corePath = coreExe.generic_string();
     std::string saveError;
@@ -728,6 +760,19 @@ void HarnessApp::OnSettingsSave() {
     // ★ 文案预算 520px（hint 是 520×18 单行、不换行、超长直接裁；既有最长 476px）。
     //   带来源的三条实测 239 / 490 / 453px —— 已到预算边缘，所以 env 分支连
     //   「/ 模型名」「当前…会话」都省掉；再加修饰词就会被裁。
+    auto rebuildCoreArgs = [&]() {
+        m_options.coreArgs = "--base-url=" + baseUrl + " --model=" + model +
+                             " --provider-id=" + providerId;
+        if (context > 0) m_options.coreArgs += " --context=" + std::to_string(context);
+        if (maxOutput > 0) m_options.coreArgs += " --max-output=" + std::to_string(maxOutput);
+        if (!thinkingStyle.empty()) m_options.coreArgs += " --thinking-style=" + thinkingStyle;
+        if (!thinkingEffort.empty()) m_options.coreArgs += " --thinking-effort=" + thinkingEffort;
+        m_options.coreArgs += kCoreAgentArgs;   // ★ v5：同 `kCoreAgentArgs`（两处装配必须一致）
+        m_options.coreArgs += " --permission-mode=" + m_appConfig.permissionMode;   // ★ v7
+        if (m_appConfig.allowReadOnlyCmds) {
+            m_options.coreArgs += " --allow-readonly-commands";
+        }
+    };
     const bool hasLive = m_sess && m_sess->originKind == "live" && m_sess->writer;
     // ★ 改名后**不能**走热切换：core 的提供商注册表在 spawn 时按 id 建好，
     //   运行中的 core 不认识新 id ⇒ 发过去只会拿到 ok:false。改走重开会话
@@ -735,6 +780,7 @@ void HarnessApp::OnSettingsSave() {
     //   由"改名"直接决定，不看 cap。
     const bool liveOnRenamed = !oldId.empty() && m_sess && m_sess->providerId == oldId;
     if (hasLive && m_sess->hasModelCap && !liveOnRenamed && !keyChanged) {
+        rebuildCoreArgs();
         auto keyIt = m_providerKeys.find(providerId);
         if (keyIt != m_providerKeys.end()) {
             m_coreApiKey = keyIt->second;   // 新 provider 成为默认 ⇒ ECDI_CORE_KEY 跟随
@@ -749,6 +795,7 @@ void HarnessApp::OnSettingsSave() {
         return;
     }
     if (hasLive && !m_sess->hasModelCap && !liveOnRenamed && !keyChanged) {
+        rebuildCoreArgs();
         setHint(keyFromEnv
                     ? "已保存；core 不支持热切换，重启后生效（key 来自环境变量）"
                     : "已保存；当前 core 不支持热切换（cap 未声明），重启会话后生效",
@@ -761,14 +808,7 @@ void HarnessApp::OnSettingsSave() {
         auto keyIt = m_providerKeys.find(providerId);
         if (keyIt != m_providerKeys.end()) m_coreApiKey = keyIt->second;
         m_options.corePath = coreExe;
-        m_options.coreArgs = "--base-url=" + baseUrl + " --model=" + model +
-                             " --provider-id=" + providerId;
-        if (context > 0) m_options.coreArgs += " --context=" + std::to_string(context);
-        if (maxOutput > 0) m_options.coreArgs += " --max-output=" + std::to_string(maxOutput);
-        if (!thinkingStyle.empty()) m_options.coreArgs += " --thinking-style=" + thinkingStyle;
-        if (!thinkingEffort.empty()) m_options.coreArgs += " --thinking-effort=" + thinkingEffort;
-        m_options.coreArgs += kCoreAgentArgs;   // ★ v5：同 `kCoreAgentArgs`（两处装配必须一致）
-        m_options.coreArgs += " --permission-mode=" + m_appConfig.permissionMode;   // ★ v7
+        rebuildCoreArgs();
         Session* live = CreateSessionFromOptions();
         if (!live) {
             setHint("core 启动失败（见 core-stderr 日志）", kErrorDark);

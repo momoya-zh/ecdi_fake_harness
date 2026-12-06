@@ -225,6 +225,14 @@ bool AppConfig::Load(std::string& error) {
     if (const auto* pm = root.Find("permissionMode"); pm && pm->IsString()) {
         if (pm->text == "ask" || pm->text == "edit") permissionMode = pm->text;
     }
+    allowReadOnlyCmds = false;
+    if (const auto* ro = root.Find("allowReadOnlyCmds"); ro && ro->IsBool()) {
+        allowReadOnlyCmds = ro->boolean;
+    }
+    liveStepFold = "b1";
+    if (const auto* sf = root.Find("liveStepFold"); sf && sf->IsString()) {
+        if (sf->text == "b1" || sf->text == "b2") liveStepFold = sf->text;
+    }
     if (const auto* iw = root.Find("inspectorWidth"); iw && iw->IsNumber()) {
         inspectorWidth = std::clamp(static_cast<int>(iw->number), 180, 450);
     }
@@ -363,6 +371,18 @@ bool AppConfig::Save(std::string& error) const {
         v.type = json::Value::Type::String;
         v.text = permissionMode;
         root.object["permissionMode"] = std::move(v);
+    }
+    {
+        json::Value v;
+        v.type = json::Value::Type::Bool;
+        v.boolean = allowReadOnlyCmds;
+        root.object["allowReadOnlyCmds"] = std::move(v);
+    }
+    {
+        json::Value v;
+        v.type = json::Value::Type::String;
+        v.text = liveStepFold;
+        root.object["liveStepFold"] = std::move(v);
     }
     json::Value arr;
     arr.type = json::Value::Type::Array;

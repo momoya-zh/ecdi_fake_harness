@@ -225,6 +225,13 @@ func main() {
 		logf("sandbox self-check ok")
 	}
 
+	// ★ 未知档位**启动即拒**（必须在 newSession 之前：不能等拉起 MCP、发出 hello 才退出；
+	//   拼错的 `--permission-mode=edti` 若被当成 ask，用户会以为自己在自动档、实际每条都在弹窗，反之更危险）。
+	if !validPermissionMode(*permissionMode) {
+		fmt.Fprintf(os.Stderr, "[ecdi-core] 未知权限模式 %q（只认 ask / edit）\n", *permissionMode)
+		os.Exit(2)
+	}
+
 	lines := make(chan wire.StampedLine, 64)
 	var curState atomic.Int32
 	curState.Store(wire.CodeIdle)
@@ -240,21 +247,12 @@ func main() {
 		strings.Split(*allowTools, ","), providerEnv, *resumeID, *sessionID, *workspace, *globalMemory, *failSummarize,
 		agentOpts{on: *agents, maxParallel: *maxAgents, maxTurns: *agentMaxTurns, timeout: *agentTimeout},
 		*mcpConfig, *mcpTimeout,
+		permConfig{mode: *permissionMode, autoReadOnlyCmds: *autoReadOnlyCmds},
 		lines, &curState, logf, os.Stdout)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[ecdi-core] %v\n", err)
 		os.Exit(2)
 	}
-	// ★ 只读放行只在**命令内容**命中白名单时生效（readonly.go）；解析不出的一律回 ask。
-	//   置位点必须在 s.run() 之前、构造之后：不为此再加一个构造参数（已有 12 个）。
-	s.autoReadOnlyCmds = *autoReadOnlyCmds
-	// ★ 未知档位**启动即拒**（不是静默回落 ask）：拼错的 `--permission-mode=edti`
-	//   若被当成 ask，用户会以为自己在自动档、实际每条都在弹窗，反之更危险。
-	if !validPermissionMode(*permissionMode) {
-		fmt.Fprintf(os.Stderr, "[ecdi-core] 未知权限模式 %q（只认 ask / edit）\n", *permissionMode)
-		os.Exit(2)
-	}
-	s.permissionMode = *permissionMode
 	if err := s.run(); err != nil {
 		logf("fatal: %v", err)
 		os.Exit(1)

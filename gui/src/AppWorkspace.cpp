@@ -149,6 +149,8 @@ void HarnessApp::FailPendingOperations(const std::string& reason) {
         m_sess->pendingWorkspaceInitialSync = false;
         m_sess->workspaceStatus = "工作区未确认：" + detail;
     }
+    m_sess->pendingModeId.clear();
+    m_sess->queuedMode.clear();
     MaterializePendingPrompts();
     Relayout();
     RefreshHud();

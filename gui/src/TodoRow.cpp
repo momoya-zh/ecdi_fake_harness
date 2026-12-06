@@ -28,8 +28,10 @@
 #include "ECDI/Theme/PanelStyle.h"
 #include "ECDI/Widget/CollapsiblePanel.h"
 #include "ECDI/Widget/Label.h"
+#include "ECDI/Widget/ScrollView.h"
 #include "ECDI/Widget/TextSpan.h"
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -39,6 +41,15 @@ using harness::internal::kProbeInk;
 namespace {
 
 constexpr size_t kTodoShowMax = 12;   // 清单卡最多显示多少项（更多就只报个数）
+constexpr size_t kTodoMaxItems = 50;  // 与 core todo.go todoMaxItems 一致
+
+std::string TrimTodoAscii(const std::string& s) {
+    size_t a = 0;
+    while (a < s.size() && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r' || s[a] == '\n')) ++a;
+    size_t b = s.size();
+    while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r' || s[b - 1] == '\n')) --b;
+    return s.substr(a, b - a);
+}
 
 struct TodoViewItem {
     std::string content;
@@ -81,14 +92,23 @@ bool ParseTodoArgs(const std::string& argsPretty, std::vector<TodoViewItem>& out
     if (!root.IsObject()) return false;
     const json::Value* todos = root.Find("todos");
     if (!todos || !todos->IsArray()) return false;
+    if (todos->array.size() > kTodoMaxItems) return false;
     for (const json::Value& v : todos->array) {
         if (!v.IsObject()) return false;
-        const std::string content = v.GetString("content");
-        const std::string status = v.GetString("status");
+        const std::string content = TrimTodoAscii(v.GetString("content"));
+        const std::string status = TrimTodoAscii(v.GetString("status"));
         if (content.empty() || !IsTodoStatus(status)) return false;
         out.push_back({content, status});
     }
     return true;
+}
+
+bool ParseTodoBlock(const Block& block, std::vector<TodoViewItem>& out) {
+    if (block.ended && !block.ok) {
+        out.clear();
+        return false;
+    }
+    return ParseTodoArgs(block.argsPretty, out);
 }
 
 // CountTodo：完成 / 进行中 / 待办。
@@ -208,7 +228,7 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildTodoRow(const Block& block, RowRe
     std::vector<TodoViewItem> items;
     std::vector<ECDI::TextSpan> spans;
     std::string text;
-    if (ParseTodoArgs(block.argsPretty, items)) {
+    if (ParseTodoBlock(block, items)) {
         text = BuildTodoBody(items, ink, muted, accent, spans);
     } else {
         // 参数不合法（core 已回 ok:false 的那种）：**照原样贴出 args**。
@@ -239,7 +259,7 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildTodoRow(const Block& block, RowRe
 //   没有意义（「待办清单已更新：3 项…」是给模型看的）。进度才是标题该说的。
 std::string HarnessApp::TodoHeaderText(const Block& block) {
     std::vector<TodoViewItem> items;
-    if (!ParseTodoArgs(block.argsPretty, items)) return "› 待办（参数无效）";
+    if (!ParseTodoBlock(block, items)) return "› 待办（参数无效）";
     if (items.empty()) return "› 待办（已清空）";
     int done = 0, doing = 0;
     CountTodo(items, done, doing);
@@ -265,56 +285,175 @@ bool HarnessApp::TodoRowIsList(const std::string& callId) const {
     const Block* call = m_sess->transcript.FindBlock(callId);
     if (!call) return false;
     std::vector<TodoViewItem> items;
-    return ParseTodoArgs(call->argsPretty, items);
+    return ParseTodoBlock(*call, items);
 }
 
-// ApplyTodoVisibility：只保留**最后一条**清单可见。
-//
-// ★ 两个纪律：
-//  1. 只隐藏、不显示。`ApplyFoldVisibility` 已经按折叠算过可见性并下发过 true；
-//     这里若用「== 最后一条 ? true : false」赋值，就会把折叠里的行翻出来。
-//  2. 隐藏后要 `Invalidate`：`Widget::SetVisible` 故意不内建重绘（REQ 历史），
-//     不刷就留一块残影。
-//  3. 配对隐藏 result 行：`tool_result` 自己的 blockId 也是独立一行，漏了它就
-//     会留下一条「已更新」的孤儿行悬在清单上方。
+// ApplyTodoVisibility：T2 模式下，所有**合法** `todo_write` 调用与结果行都从转录中隐藏
+// （由上方浮动待办条 `dockedTodoBar` 唯一承接），只把**非法**调用（参数无效）留在转录里。
 void HarnessApp::ApplyTodoVisibility() {
     if (!m_sess) return;
 
-    // 行序即到达序 ⇒ 最后一次命中的就是最近一条。
-    //
-    // ★ 只有**可解析**的调用能当"最后一条"（2026-12-05 定稿）：core 对非法
-    //   清单回 `ok:false`，若让那条也成为"最新"，界面就会用一句「参数无效」
-    //   顶掉用户正在看的有效清单——模型写错参数不该抹掉已有的进度。
-    //   非法的那条自行保留可见（错误要看得见），见下面 `hide` 的第三个条件。
-    std::string lastCall;
-    for (const RowRec& r : m_sess->rows) {
-        if (r.blockId.empty()) continue;
-        const Block* b = m_sess->transcript.FindBlock(r.blockId);
-        if (!b || b->kind != "tool_call" || b->name != "todo_write") continue;
-        if (TodoRowIsList(b->id)) lastCall = b->id;
-    }
-    if (lastCall.empty()) return;
-
     for (RowRec& r : m_sess->rows) {
         if (r.blockId.empty() || !r.panel) continue;
-        // 行可能被重建过：指针有效性由 ClearSessionView 保证（同一代数内有效）。
         const Block* b = m_sess->transcript.FindBlock(r.blockId);
         if (!b) continue;
         const std::string owner = TodoOwnerCallId(*b);
         if (owner.empty()) continue;
-        // 非法调用（连它自己的 result）保持可见：那是「这次没更新」的现场。
-        const bool parseable = TodoRowIsList(owner);
-        const bool hide = parseable && (owner != lastCall);
+        // 合法 todo_write（call + result）一律隐去，避免在转录中刷屏；
+        // 非法调用保留可见（错误现场必须看得见）。
+        const bool hide = TodoRowIsList(owner);
         if (r.todoHidden == hide) continue;
         r.todoHidden = hide;
-        // ★ 置 dirty 不是为了让本行重测，而是为了让 `Relayout` 重算 y：
-        //   本行占不占位一变，它**之后**所有行的 y 都变。
         r.layoutDirty = true;
         if (hide && r.panel) {
             r.panel->SetVisible(false);
-            r.panel->Invalidate();   // SetVisible 不内建重绘（框架约定），不刷留残影
+            r.panel->Invalidate();
         }
-        // 反过来（hide=false）**不**在这里显示：可见性由 `Relayout` 按
-        // foldHidden/todoHidden 统一下发，这里抢着开就会让折叠区冒行。
     }
+}
+
+void HarnessApp::LayoutDockedTodoBar() {
+    if (!m_hud.dockedTodoBar || !m_hud.dockedTodoCard || !m_hud.dockedTodoBar->IsVisible()) return;
+    const int barW = m_hud.dockedTodoBar->GetWidth() > 0
+                         ? m_hud.dockedTodoBar->GetWidth()
+                         : (m_counting ? m_counting->GetWidth() : 600);
+    constexpr int padX = 12;
+    constexpr int headerH = 30;
+    constexpr int dismissW = 24;
+    const int availW = std::max(0, barW - 2 * padX);
+    const int cardW = std::max(260, std::min(availW, TranscriptLayoutWidth()));
+    const int cardX = std::max(0, (barW - cardW) / 2);
+
+    const bool expanded = m_sess && m_sess->todoBarExpanded &&
+                          m_hud.dockedTodoScroll && m_hud.dockedTodoBody;
+    int bodyH = 0;
+    if (expanded) {
+        const int wrapW = std::max(120, cardW - 24);
+        m_hud.dockedTodoBody->SetWordWrap(true);
+        m_hud.dockedTodoBody->SetSize(wrapW, m_hud.dockedTodoBody->GetHeight());
+        m_hud.dockedTodoBody->AutoSize();
+        const int contentH = std::max(18, m_hud.dockedTodoBody->GetHeight());
+        bodyH = std::min(180, contentH);
+        m_hud.dockedTodoScroll->SetVisible(true);
+        m_hud.dockedTodoScroll->SetPosition(12, headerH + 2);
+        m_hud.dockedTodoScroll->SetSize(cardW - 24, bodyH);
+        m_hud.dockedTodoScroll->SetContentExtent(wrapW, contentH);
+    } else if (m_hud.dockedTodoScroll) {
+        m_hud.dockedTodoScroll->SetVisible(false);
+    }
+
+    const int cardH = expanded ? (headerH + 4 + bodyH + 6) : headerH;
+    const int barH = cardH + 6;
+    if (m_hud.dockedTodoBar->GetHeight() != barH) {
+        m_hud.dockedTodoBar->SetSize(barW, barH);
+        if (ECDI::Widget* p = m_hud.dockedTodoBar->GetParent()) p->Arrange();
+    }
+    m_hud.dockedTodoCard->SetPosition(cardX, 0);
+    m_hud.dockedTodoCard->SetSize(cardW, cardH);
+
+    if (m_hud.dockedTodoDismiss) {
+        m_hud.dockedTodoDismiss->SetPosition(cardW - dismissW - 4, 3);
+        m_hud.dockedTodoDismiss->SetSize(dismissW, 24);
+    }
+    if (m_hud.dockedTodoHeader) {
+        m_hud.dockedTodoHeader->SetPosition(4, 2);
+        m_hud.dockedTodoHeader->SetSize(std::max(80, cardW - dismissW - 12), 26);
+    }
+}
+
+void HarnessApp::RefreshDockedTodoBar() {
+    if (!m_hud.dockedTodoBar) return;
+
+    std::string lastCallId;
+    std::vector<TodoViewItem> items;
+    size_t lastIdx = 0;
+    bool userAfter = false;
+    if (m_sess) {
+        for (size_t i = 0; i < m_sess->timeline.size(); ++i) {
+            const TimelineEntry& e = m_sess->timeline[i];
+            if (e.kind != TimelineEntry::Kind::Block || e.id.empty()) continue;
+            const Block* b = m_sess->transcript.FindBlock(e.id);
+            if (!b) continue;
+            if (b->kind == "user" && !lastCallId.empty() && i > lastIdx) {
+                userAfter = true;
+            }
+            if (b->kind == "tool_call" && b->name == "todo_write") {
+                std::vector<TodoViewItem> parsed;
+                if (ParseTodoBlock(*b, parsed)) {
+                    lastCallId = b->id;
+                    items = std::move(parsed);
+                    lastIdx = i;
+                    userAfter = false;
+                }
+            }
+        }
+        if (!lastCallId.empty() && lastCallId != m_sess->todoBarLastCallId) {
+            m_sess->todoBarLastCallId = lastCallId;
+            m_sess->todoBarDismissed = false;
+        }
+    }
+
+    int done = 0, doing = 0;
+    CountTodo(items, done, doing);
+    const bool allDone = !items.empty() && (done == static_cast<int>(items.size()));
+    const bool shouldShow = m_sess && !lastCallId.empty() && !items.empty() &&
+                            !m_sess->todoBarDismissed && !(allDone && userAfter);
+
+    const bool wasVisible = m_hud.dockedTodoBar->IsVisible();
+    if (!shouldShow) {
+        if (wasVisible) {
+            m_hud.dockedTodoBar->SetVisible(false);
+            if (ECDI::Widget* p = m_hud.dockedTodoBar->GetParent()) p->Arrange();
+        }
+        return;
+    }
+
+    // 标题摘要：展开时只报进度；收起时附带当前进行中/下一项任务
+    std::string headerText = (m_sess->todoBarExpanded ? "\xE2\x96\xBE " : "\xE2\x80\xBA ") +
+                             std::string("待办 ") + std::to_string(done) + "/" +
+                             std::to_string(items.size());
+    if (!m_sess->todoBarExpanded) {
+        std::string focus;
+        for (const auto& it : items) {
+            if (it.status == "in_progress") {
+                focus = it.content;
+                break;
+            }
+        }
+        if (focus.empty()) {
+            for (const auto& it : items) {
+                if (it.status == "pending") {
+                    focus = it.content;
+                    break;
+                }
+            }
+        }
+        if (allDone) {
+            headerText += " · 全部完成";
+        } else if (!focus.empty()) {
+            headerText += " · " + focus;
+        }
+    }
+    if (m_hud.dockedTodoHeader && m_hud.dockedTodoHeader->GetText() != headerText) {
+        m_hud.dockedTodoHeader->SetText(headerText);
+    }
+
+    if (m_hud.dockedTodoBody) {
+        const ECDI::Color ink = Pick(m_options.probeContrast, kDarkInk, kProbeInk);
+        const ECDI::Color muted = Pick(m_options.probeContrast, kDarkMuted, kProbeInk);
+        const ECDI::Color accent = Pick(m_options.probeContrast, kDarkAccent, kProbeInk);
+        std::vector<ECDI::TextSpan> spans;
+        const std::string body = BuildTodoBody(items, ink, muted, accent, spans);
+        if (spans.empty()) {
+            m_hud.dockedTodoBody->SetText(body);
+        } else {
+            m_hud.dockedTodoBody->SetStyledText(body, spans);
+        }
+    }
+
+    if (!wasVisible) {
+        m_hud.dockedTodoBar->SetVisible(true);
+        if (ECDI::Widget* p = m_hud.dockedTodoBar->GetParent()) p->Arrange();
+    }
+    LayoutDockedTodoBar();
 }

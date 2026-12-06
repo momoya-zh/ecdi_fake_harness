@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -34,6 +35,8 @@ func TestIsProtectedWritePath(t *testing.T) {
 		{".git", true, "目录本身"},
 		{"sub/.git/hooks/pre-commit", true, "子模块的 .git"},
 		{"A/.GIT/x", true, "Windows 大小写不敏感"},
+		{".git./config", true, "Windows 尾点归一到 .git"},
+		{".git /hooks/pre-commit", true, "Windows 尾空格归一到 .git"},
 		{"../outside.txt", true, "越界"},
 		{"", true, "空路径（说不清在哪 ⇒ 受保护）"},
 	}
@@ -42,6 +45,49 @@ func TestIsProtectedWritePath(t *testing.T) {
 		if got != tc.want {
 			t.Errorf("%q（%s）: 受保护=%v，期望 %v", tc.path, tc.note, got, tc.want)
 		}
+	}
+	// 符号链接指向 .git/hooks：必须按真实路径拦住
+	gitHooks := filepath.Join(root, ".git", "hooks")
+	if err := os.MkdirAll(gitHooks, 0o755); err == nil {
+		linkPath := filepath.Join(root, "innocent-dir")
+		if err := os.Symlink(gitHooks, linkPath); err == nil {
+			if !isProtectedWritePath(root, "innocent-dir/post-checkout") {
+				t.Errorf("指向 .git/hooks 的工作区符号链接必须按受保护处理")
+			}
+		}
+	}
+}
+
+func TestNewSession_HelloMatchesInitialPermissionMode(t *testing.T) {
+	isolateMCPDiscovery(t)
+	tmpDir := t.TempDir()
+	col := &outCollector{}
+	lines := make(chan wire.StampedLine, 64)
+	var stc atomic.Int32
+	stc.Store(wire.CodeIdle)
+
+	sess, err := newSession(
+		llmConfig{BaseURL: "http://127.0.0.1:9", Model: "test-model", Key: "k"},
+		nil, nil, "", "s-perm-init", tmpDir, "", false, agentOpts{}, "", 0,
+		permConfig{mode: permissionEdit, autoReadOnlyCmds: true},
+		lines, &stc, func(string, ...any) {}, col)
+	if err != nil {
+		t.Fatalf("newSession: %v", err)
+	}
+	t.Cleanup(func() {
+		if sess.ctxWriter != nil {
+			_ = sess.ctxWriter.Close()
+		}
+	})
+	msgs := parseAll(t, col)
+	if len(msgs) == 0 || msgs[0]["t"] != "hello" {
+		t.Fatalf("首条消息必须是 hello: %v", msgs)
+	}
+	if got := msgs[0]["permission"]; got != permissionEdit {
+		t.Fatalf("hello.permission=%v，期望 %q（必须与初始档位一致）", got, permissionEdit)
+	}
+	if !sess.autoReadOnlyCmds {
+		t.Fatalf("autoReadOnlyCmds 应在 newSession 中同步落位")
 	}
 }
 

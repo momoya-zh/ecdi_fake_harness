@@ -183,6 +183,7 @@ void HarnessApp::BuildMainArea(ECDI::Widget& root) {
     auto settingsSheet = BuildSettingsSheet();
     auto previewSheet = BuildPreviewSheet();
     BuildTranscriptViewport(std::move(settingsSheet), std::move(previewSheet));
+    BuildDockedTodoBar();
     BuildDockedAskBar();
     BuildComposer();
 
@@ -190,6 +191,7 @@ void HarnessApp::BuildMainArea(ECDI::Widget& root) {
     ApplySettingsVisibility();
     // ★ P4 Phase I：预览 sheet 显隐投影（同上——重建后按模型位恢复）。
     ApplyPreviewVisibility();
+    RefreshDockedTodoBar();
     RefreshDockedAskBar();
     // ★★ P4 H：模型浮窗显隐投影（重建后按模型位恢复——同 ApplySettingsVisibility
     //   的「投影只存在于一条路径」纪律）+ chip 首帧数据。
@@ -1052,6 +1054,10 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildSettingsSheet() {
         // ★ v7：**默认**权限模式（新会话按它拉起 core；会话内切换不改它）。
         addPresetRow("默认权限模式（ask=逐次确认 / edit=写文件自动）",
                      &m_hud.settingsPermissionMode, {"ask", "edit"});
+        addPresetRow("只读 git 命令自动放行（off=关闭 / on=放行 status/log/ls-files/rev-parse）",
+                     &m_hud.settingsAllowReadOnlyCmds, {"off", "on"});
+        addPresetRow("运行中次级折叠默认（b1=当前步展开 / b2=连当前步也收起）",
+                     &m_hud.settingsLiveStepFold, {"b1", "b2"});
         addLabel("API Key（存入 Windows 凭据管理器；不进配置文件、不经协议）");
         addInput(&m_hud.settingsKey, true);
 
@@ -1305,6 +1311,84 @@ void HarnessApp::BuildTranscriptViewport(std::unique_ptr<ECDI::Widget> settingsS
     m_counting->AddChild(std::move(scroll));
 }
 
+// ── T2：停靠待办清单条（位于视口与 Composer 之间，仅当模型调用 todo_write 时按需显形）──
+void HarnessApp::BuildDockedTodoBar() {
+    auto bar = std::make_unique<ECDI::Panel>();
+    m_hud.dockedTodoBar = bar.get();
+    bar->SetVisible(false);
+    bar->SetSize(600, 36);
+    bar->SetStyle(ECDI::PanelStyleOverride{
+        .background = ECDI::Color(0, 0, 0, 0),
+        .borderWidth = 0.0f,
+        .borderColor = ECDI::Color(0, 0, 0, 0)});
+
+    auto card = std::make_unique<ECDI::Panel>();
+    m_hud.dockedTodoCard = card.get();
+    card->SetStyle(ECDI::PanelStyleOverride{
+        .background = m_options.probeContrast ? kProbeBg : kCardBg,
+        .cornerRadius = harness::kRadiusTool,
+        .borderWidth = 1.0f,
+        .borderColor = m_options.probeContrast ? kProbeBg : kLine});
+
+    auto header = std::make_unique<ECDI::Button>("› 待办");
+    m_hud.dockedTodoHeader = header.get();
+    header->SetTextColor(m_options.probeContrast ? kProbeInk : kDarkAccent);
+    header->SetFont(harness::SansFont(harness::kFontSmall, 600));
+    header->SetStyle(ECDI::ButtonStyleOverride{
+        .background = m_options.probeContrast ? kProbeBg : kCardBg,
+        .border = m_options.probeContrast ? kProbeBg : kCardBg,
+        .borderWidth = 0.0f,
+        .cornerRadius = harness::kRadiusBtn,
+        .pressedBackground = m_options.probeContrast ? kProbeBg : kToolHeaderPressed,
+        .hoverBackground = m_options.probeContrast ? kProbeBg : kToolHeaderHover,
+        .textAlignment = ECDI::TextAlignment::Left});
+    header->SetOnClick([this] {
+        if (!m_sess) return;
+        m_sess->todoBarExpanded = !m_sess->todoBarExpanded;
+        RefreshDockedTodoBar();
+        RequestRepaint();
+    });
+    card->AddChild(std::move(header));
+
+    auto dismiss = std::make_unique<uikit::TipButton>(
+        "\xC3\x97", "隐藏待办栏（下次更新自动恢复）",
+        [this](uikit::TipButton* tb) { ShowTooltipFor(tb, tb->tip()); },
+        [this](uikit::TipButton*) { HideTooltip(); });
+    m_hud.dockedTodoDismiss = dismiss.get();
+    dismiss->SetTextColor(kDarkMuted);
+    dismiss->SetFont(harness::SansFont(harness::kFontSmall));
+    dismiss->SetStyle(ECDI::ButtonStyleOverride{
+        .background = m_options.probeContrast ? kProbeBg : kCardBg,
+        .border = m_options.probeContrast ? kProbeBg : kCardBg,
+        .borderWidth = 0.0f,
+        .cornerRadius = harness::kRadiusBtn,
+        .pressedBackground = kToolHeaderPressed,
+        .hoverBackground = kToolHeaderHover});
+    dismiss->SetOnClick([this] {
+        if (!m_sess) return;
+        m_sess->todoBarDismissed = true;
+        RefreshDockedTodoBar();
+        RequestRepaint();
+    });
+    card->AddChild(std::move(dismiss));
+
+    auto scroll = std::make_unique<ECDI::ScrollView>();
+    m_hud.dockedTodoScroll = scroll.get();
+    scroll->SetScrollStep(24);
+    harness::internal::ApplyCompactScrollBars(*scroll);
+    scroll->SetVisible(false);
+    auto body = std::make_unique<ECDI::Label>();
+    m_hud.dockedTodoBody = body.get();
+    body->SetTextColor(m_options.probeContrast ? kProbeInk : kDarkInk);
+    body->SetWordWrap(true);
+    body->SetFont(harness::MonoFont(13.0f));
+    scroll->GetContentView().AddChild(std::move(body));
+    card->AddChild(std::move(scroll));
+
+    bar->AddChild(std::move(card));
+    m_counting->AddChild(std::move(bar));
+}
+
 // ── 停靠待确认权限条（方案 B：位于视口与 Composer 之间）──
 void HarnessApp::BuildDockedAskBar() {
     // 外层透明槽位（高 60 = 54 卡高 + 6 底距），与 PromptBar 同用 padX=12 留白
@@ -1495,8 +1579,10 @@ void HarnessApp::BuildComposer() {
     // ★ v7（协议 §3.15）：档位控件的点击入口。
     //   只发「切到另一档」；请求/排队/cap 门控都在 `RequestPermissionMode` 里。
     composer->SetOnPermissionToggle([this] {
-        const std::string target =
-            (m_sess && m_sess->permissionMode == "edit") ? "ask" : "edit";
+        const std::string& cur = (m_sess && !m_sess->queuedMode.empty())
+                                     ? m_sess->queuedMode
+                                     : (m_sess ? m_sess->permissionMode : std::string("ask"));
+        const std::string target = (cur == "edit") ? "ask" : "edit";
         RequestPermissionMode(target);
     });
     composer->SetSize(600, 92);

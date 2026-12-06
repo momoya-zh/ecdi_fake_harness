@@ -146,6 +146,9 @@ std::string ToolTitle(const Block& block, const Block* call) {
         base = "tool";
     }
     if (block.ended) {
+        if (block.kind == "tool_call" && block.autoAllowed) {
+            base += " · 自动";
+        }
         // ★ REQ-02（2026-10-13）：`summary` 曾在此被吞——`tool_call` 的 `block_end`
         //   也会带 `summary`（协议 §3.5 允许），两类都必须落地。
         if (!block.summary.empty()) {
@@ -788,13 +791,16 @@ void HarnessApp::CreateBlockRow(const Block& block) {
         stored.expanded = true;
         stored.body->SetExpanded(true);
     }
-    // ★ 新清单到达 ⇒ 旧清单要让位（合并语义的唯一实现，见 TodoRow.cpp）。
+    // ★ 新清单到达 ⇒ 隐藏流内合法清单、刷新上方浮动待办条。
     if (block.kind == "tool_call" && block.name == "todo_write") {
         ApplyTodoVisibility();
+        RefreshDockedTodoBar();
     } else if (block.kind == "tool_result") {
         if (const Block* call = m_sess->transcript.FindBlock(block.forId)) {
             if (call->kind == "tool_call" && call->name == "todo_write") ApplyTodoVisibility();
         }
+    } else if (block.kind == "user") {
+        RefreshDockedTodoBar();
     }
 }
 
@@ -881,16 +887,24 @@ void HarnessApp::MaterializeOne(size_t idx, const TimelineEntry& entry) {
             if (m_sess->rows.empty()) return;
             RowRec& stored = m_sess->rows.back();
             stored.expanded = entry.expanded;
-            // ★ 点击绑走 `ToggleTurn`（**唯一**的回合展开/收起入口）——探针也从
-            //   这里造状态，不另写一份"翻标志 + 重排"。
-            //   ★★ 捕获**下标**、不捕获 `RowRec&`：`ToggleTurn` 内部会整表重建，
-            //     行的 `vector` 会重新分配 ⇒ 捕获引用就是一个悬空指针
-            //     （第一版就是这么崩的：EXIT 0xC0000005，回放一结束即崩）。
-            //     下标在重建前后含义不变（`timeline` 只有本特性会改序，且改序时
-            //     连行表一起重建）。
             const size_t foldIdx = stored.timelineIdx;
             if (stored.headerBtn) {
                 stored.headerBtn->SetOnClick([this, foldIdx] { ToggleTurn(foldIdx); });
+            }
+            return;
+        }
+        case TimelineEntry::Kind::StepFold: {
+            RowRec rec;
+            auto panel = BuildStepFoldRow(entry, rec);
+            AddRow(std::move(panel), rec, std::string(), idx);
+            if (m_sess->rows.empty()) return;
+            RowRec& stored = m_sess->rows.back();
+            stored.expanded = entry.expanded;
+            stored.stepFoldBar = true;
+            stored.stepRunning = entry.stepRunning;
+            const size_t stepIdx = stored.timelineIdx;
+            if (stored.headerBtn) {
+                stored.headerBtn->SetOnClick([this, stepIdx] { ToggleStep(stepIdx); });
             }
             return;
         }
@@ -951,6 +965,7 @@ void HarnessApp::RebuildTranscriptView(const std::vector<std::string>* orderOver
 
     Relayout();
     if (m_scroll) m_scroll->SetContentOffset(0, keepScroll);
+    RefreshDockedTodoBar();
     RefreshDockedAskBar();
 }
 
@@ -1021,7 +1036,7 @@ std::string HarnessApp::TurnSummary(size_t begin, size_t end) const {
         const Block* b = m_sess->transcript.FindBlock(e.id);
         if (!b || b->kind == "user") continue;
         if (m_sess->hasAgentsCap && !b->agentId.empty()) continue;
-        if (b->kind == "tool_call") ++steps;
+        if (b->kind == "tool_call" && b->name != "todo_write") ++steps;
         // 耗时口径：块自己的信封 `ts`（core 作者时刻）。缺一个就不显示——不做
         // "用现有最大的那个代替"（那是编造读数，同 `tokens` 的纪律）。
         if (b->tsMs > 0) {
@@ -1054,30 +1069,129 @@ std::string HarnessApp::TurnSummary(size_t begin, size_t end) const {
 //     true ⇒ 每个 `state:idle` 都整表重建——展开/收起卡顿的放大器）收成
 //     **真变化**：与调用前快照逐条比对，摘要条集合、`foldable`/`foldHidden`
 //     标志、摘要文案全等 ⇒ false ⇒ 调用方免付重建。快照在 ① 的 erase 之前取。
+namespace {
+
+bool IsReadOnlyToolName(const std::string& name) {
+    return name == "read_file" || name == "list_dir" || name == "find_files" ||
+           name == "grep" || name == "grep_repo" || name == "job_list" ||
+           name == "job_output";
+}
+
+}  // namespace
+
+std::string HarnessApp::StepSummary(const std::vector<size_t>& members, int stepNo, bool running) const {
+    bool hasReasoning = false;
+    bool hasReadOnly = false;
+    bool hasWriteOrCmd = false;
+    size_t toolCalls = 0;
+    std::string firstTool;
+    std::string secondTool;
+    std::string asstSnippet;
+    long long firstTs = 0;
+    long long lastTs = 0;
+
+    for (size_t idx : members) {
+        if (idx >= m_sess->timeline.size()) continue;
+        const TimelineEntry& e = m_sess->timeline[idx];
+        if (e.kind != TimelineEntry::Kind::Block || e.id.empty()) continue;
+        const Block* b = m_sess->transcript.FindBlock(e.id);
+        if (!b) continue;
+        if (b->kind == "reasoning") {
+            hasReasoning = true;
+        } else if (b->kind == "assistant" && asstSnippet.empty()) {
+            std::string s = b->text;
+            for (char& c : s) {
+                if (c == '\r' || c == '\n' || c == '\t') c = ' ';
+            }
+            size_t a = s.find_first_not_of(' ');
+            if (a != std::string::npos) {
+                s = s.substr(a);
+                // 截断至最多 ~18 个 UTF-8 码点
+                size_t cp = 0;
+                size_t pos = 0;
+                while (pos < s.size() && cp < 18) {
+                    const unsigned char ch = static_cast<unsigned char>(s[pos]);
+                    const size_t len = (ch < 0x80) ? 1 : ((ch & 0xE0) == 0xC0 ? 2 : ((ch & 0xF0) == 0xE0 ? 3 : 4));
+                    pos += std::min(len, s.size() - pos);
+                    ++cp;
+                }
+                if (pos < s.size()) s = s.substr(0, pos) + "…";
+                asstSnippet = s;
+            }
+        } else if (b->kind == "tool_call") {
+            ++toolCalls;
+            if (IsReadOnlyToolName(b->name)) hasReadOnly = true;
+            else hasWriteOrCmd = true;
+            if (firstTool.empty()) firstTool = b->name;
+            else if (secondTool.empty() && b->name != firstTool) secondTool = b->name;
+        }
+        if (b->tsMs > 0) {
+            if (firstTs == 0 || b->tsMs < firstTs) firstTs = b->tsMs;
+            if (b->tsMs > lastTs) lastTs = b->tsMs;
+        }
+    }
+
+    std::string out = "步骤 " + std::to_string(stepNo);
+    if (running) {
+        if (!firstTool.empty()) {
+            out += " · 正在 " + firstTool + "…";
+        } else if (hasReasoning) {
+            out += " · 思考中…";
+        } else {
+            out += " · 执行中…";
+        }
+    } else {
+        std::string kindLabel;
+        if (hasReasoning && toolCalls > 0) {
+            kindLabel = "思考 + " + firstTool;
+            if (!secondTool.empty()) kindLabel += ", " + secondTool;
+        } else if (hasReasoning) {
+            kindLabel = "思考";
+        } else if (toolCalls > 0) {
+            kindLabel = firstTool;
+            if (!secondTool.empty()) kindLabel += ", " + secondTool;
+            else if (hasReadOnly && !hasWriteOrCmd && toolCalls > 1) kindLabel += " 等";
+        } else if (!asstSnippet.empty()) {
+            kindLabel = asstSnippet;
+        }
+        if (!kindLabel.empty()) out += " · " + kindLabel;
+        if (toolCalls > 0) {
+            out += " (" + std::to_string(toolCalls) + " 次工具)";
+        }
+    }
+    if (firstTs > 0 && lastTs > firstTs) {
+        char buf[48];
+        const double secs = static_cast<double>(lastTs - firstTs) / 1000.0;
+        std::snprintf(buf, sizeof(buf), " · %.1fs", secs);
+        out += buf;
+    }
+    return out;
+}
+
 bool HarnessApp::RetagTurns() {
     if (!m_sess) return false;
     auto& tl = m_sess->timeline;
 
-    // ⓪ 变化快照（本函数会写的全部字段）。
     struct FoldDerived {
         TimelineEntry::Kind kind;
         bool foldable;
         bool foldHidden;
+        bool stepFoldable;
+        bool stepFoldHidden;
+        bool stepRunning;
         std::string summary;
     };
     std::vector<FoldDerived> before;
     before.reserve(tl.size());
     for (const TimelineEntry& e : tl) {
-        before.push_back({e.kind, e.foldable, e.foldHidden, e.foldSummary});
+        before.push_back({e.kind, e.foldable, e.foldHidden, e.stepFoldable, e.stepFoldHidden,
+                          e.stepRunning, e.foldSummary});
     }
 
-    // ① 先拆掉上一次算出来的摘要条（本函数是摘要条的**唯一**作者，所以
-    //    "先全拆、再全建"是最不会漂移的形状）。
-    //   ★ 折叠态 `turnCollapsed` 挂在 **user 条目**上，不在摘要条上——摘要条每次
-    //     重算都会被重建，状态挂在它上面就会在重算时丢（这正是 0c 的老坑：
-    //     状态挂在会被重建的东西上）。
+    // ① 先拆掉上一次算出来的摘要条（Kind::Fold 与 Kind::StepFold）
     for (size_t i = 0; i < tl.size();) {
-        if (tl[i].kind == TimelineEntry::Kind::Fold) {
+        if (tl[i].kind == TimelineEntry::Kind::Fold ||
+            tl[i].kind == TimelineEntry::Kind::StepFold) {
             tl.erase(tl.begin() + static_cast<std::ptrdiff_t>(i));
         } else {
             ++i;
@@ -1086,10 +1200,18 @@ bool HarnessApp::RetagTurns() {
     for (TimelineEntry& e : tl) {
         e.foldable = false;
         e.foldHidden = false;
+        e.stepFoldable = false;
+        e.stepFoldHidden = false;
+        e.stepRunning = false;
     }
 
-    // ② 逐个回合重算。回合边界：user 行开新回合（与 `SyncTurnCopyButtons` 同口径）。
-    std::vector<TimelineEntry> inserts;   // (位置在 user 之后) → 摘要条
+    struct PendingInsert {
+        size_t pos;
+        int order;   // 0 = Turn Fold, 1 = StepFold (pos 相同时 Turn Fold 在前)
+        TimelineEntry entry;
+    };
+    std::vector<PendingInsert> inserts;
+
     size_t i = 0;
     while (i < tl.size()) {
         if (!IsUserEntry(tl[i])) {
@@ -1101,21 +1223,15 @@ bool HarnessApp::RetagTurns() {
         size_t end = begin;
         while (end < tl.size() && !IsUserEntry(tl[end])) ++end;
 
-        // 过程行 = 工具/思维链 + 中间 assistant。
-        //   ★ 最后一条**已结束且非空**的 assistant 是结论，不收（判据与
-        //     `SyncTurnCopyButtons` 挑复制按钮那处同源——两份判据必然漂移，
-        //     漂移的表现是"复制按钮挂在一条已经收起来的行上"）。
         size_t lastAssistant = static_cast<size_t>(-1);
         bool anyStreaming = false;
+        bool anyPendingAsk = false;
         for (size_t k = begin; k < end; ++k) {
             const TimelineEntry& e = tl[k];
-            // ★★ 2026-11-07：pending 权限门在场 ⇒ 回合仍活跃。权限门的决策 UI
-            //   （完整问句 + 允许/拒绝两钮）绝不能被收起来；且"等待授权"时用户
-            //   点旧回合的摘要条也会走到这里（`ToggleTurn` 经 `RetagTurns` 重算），
-            //   必须把含待决门的这一回合整体挡住。
             if (e.kind == TimelineEntry::Kind::Ask && !e.answered) {
+                anyPendingAsk = true;
                 anyStreaming = true;
-                break;
+                continue;
             }
             if (e.kind != TimelineEntry::Kind::Block || e.id.empty()) continue;
             const Block* b = m_sess->transcript.FindBlock(e.id);
@@ -1124,32 +1240,40 @@ bool HarnessApp::RetagTurns() {
             if (m_sess->hasAgentsCap && !b->agentId.empty()) continue;
             if (b->kind == "assistant" && b->ended && !b->text.empty()) lastAssistant = k;
         }
-        // ★ 回合还在流式（或有待决权限门）⇒ 不折。折了会把正在写的那一行藏起来，
-        //   而且摘要条的"已完成 / 耗时"在那一刻本来就是假的。
-        if (anyStreaming) {
-            i = end;
-            continue;
-        }
+        const bool isLastTurn = (end == tl.size());
+        const bool turnActive = anyStreaming || anyPendingAsk ||
+                                (isLastTurn && m_sess->coreState != "idle");
 
-        std::vector<size_t> proc;
-        size_t coreProcCount = 0;
+        // ── 方案 B：按 Agent Step 切分次级折叠组（兼容有思考和无思考模型）──
+        struct StepGroup {
+            std::vector<size_t> members;
+            bool sawTool = false;
+            bool sawReasoningOrAsst = false;
+            bool readOnlyOnly = true;
+            bool lastToolEnded = true;
+            bool hasStreaming = false;
+            bool hasPendingAsk = false;
+        };
+        std::vector<StepGroup> steps;
+        StepGroup cur;
+        auto flushStep = [&]() {
+            if (!cur.members.empty()) {
+                steps.push_back(std::move(cur));
+                cur = StepGroup{};
+            }
+        };
+
         for (size_t k = begin; k < end; ++k) {
-            if (k == lastAssistant) continue;   // 结论不折
+            if (!turnActive && k == lastAssistant) continue;   // 已结束回合的最终回答不进步骤
             const TimelineEntry& e = tl[k];
-            // ★★ 2026-11-07（用户裁决）：**已答**的权限门随回合一起收起。走到这里
-            //   的 ask 必然已答（pending 已在上面 anyStreaming 一挡）；展开后结论由
-            //   `answered/answer/answerAt` 经 `ApplyAnsweredLook` 原样还原，不丢审计。
             if (e.kind == TimelineEntry::Kind::Ask) {
-                if (!e.answer.empty()) {
-                    proc.push_back(k);
-                    ++coreProcCount;
-                }
+                cur.members.push_back(k);
+                if (!e.answered) cur.hasPendingAsk = true;
                 continue;
             }
             if (e.kind == TimelineEntry::Kind::Notice) {
-                // 已答权限门追加的 "[answer] allow/deny" 通知行随本回合一并收起
                 if (e.text.rfind("[answer]", 0) == 0) {
-                    proc.push_back(k);
+                    cur.members.push_back(k);
                 }
                 continue;
             }
@@ -1157,64 +1281,166 @@ bool HarnessApp::RetagTurns() {
             const Block* b = m_sess->transcript.FindBlock(e.id);
             if (!b || b->kind == "user") continue;
             if (m_sess->hasAgentsCap && !b->agentId.empty()) continue;
-            // ★★ 2026-12-05（待办清单）：`todo_write` 的调用与结果**不参与回合折叠**。
-            //   回合结束（`state:idle`）会把过程行收进摘要条，只留结论——而清单的
-            //   价值恰恰是「事后看这次分了几步、走到第几步」，被收进去就什么都不剩。
-            //   ★ 连带效应（刻意的）：一个回合若除了清单没有别的过程行，
-            //     `coreProcCount < 2` ⇒ 整回合不折叠。清单本来也不该被折。
-            if (b->kind == "tool_call" && b->name == "todo_write") continue;
-            if (b->kind == "tool_result") {
-                const Block* call = m_sess->transcript.FindBlock(b->forId);
-                if (call && call->kind == "tool_call" && call->name == "todo_write") continue;
+            if (!TodoOwnerCallId(*b).empty()) continue;
+
+            if (b->kind == "assistant" && !b->ended && turnActive) {
+                // 正在流式输出的回复保持露在外面，不提前折进步骤
+                continue;
             }
-            if (b->kind == "tool_call" || b->kind == "tool_result" ||
-                b->kind == "reasoning" || b->kind == "assistant") {
-                proc.push_back(k);
-                ++coreProcCount;
+
+            if (b->kind == "reasoning") {
+                if (!cur.members.empty()) flushStep();
+                cur.members.push_back(k);
+                cur.sawReasoningOrAsst = true;
+                if (!b->ended) cur.hasStreaming = true;
+            } else if (b->kind == "assistant") {
+                if (cur.sawTool) flushStep();
+                cur.members.push_back(k);
+                cur.sawReasoningOrAsst = true;
+                if (!b->ended) cur.hasStreaming = true;
+            } else if (b->kind == "tool_call") {
+                const bool ro = IsReadOnlyToolName(b->name);
+                if (cur.sawTool && !cur.sawReasoningOrAsst &&
+                    ((cur.readOnlyOnly && !ro) || (!cur.readOnlyOnly && cur.lastToolEnded))) {
+                    flushStep();
+                }
+                cur.members.push_back(k);
+                cur.sawTool = true;
+                cur.sawReasoningOrAsst = false;
+                if (!ro) cur.readOnlyOnly = false;
+                cur.lastToolEnded = b->ended;
+                if (!b->ended) cur.hasStreaming = true;
+            } else if (b->kind == "tool_result") {
+                cur.members.push_back(k);
+                if (!b->ended) cur.hasStreaming = true;
+            }
+        }
+        flushStep();
+
+        // 判断当前回合最后一个步骤后面是否已经有流式最终回复开始输出
+        bool hasLiveAsstAfterLastStep = false;
+        if (turnActive && !steps.empty()) {
+            const size_t tailIdx = steps.back().members.back();
+            for (size_t k = tailIdx + 1; k < end; ++k) {
+                if (tl[k].kind == TimelineEntry::Kind::Block && !tl[k].id.empty()) {
+                    if (const Block* b = m_sess->transcript.FindBlock(tl[k].id)) {
+                        if (b->kind == "assistant" && !b->ended) {
+                            hasLiveAsstAfterLastStep = true;
+                            break;
+                        }
+                    }
+                }
             }
         }
 
-        // 少于两条过程行不值得收——一条工具行本来就是收起态（只有标题一行），
-        // 再套一层摘要条只会**多**一行、多一次点击，比现状更差。
-        if (coreProcCount < 2) {
-            i = end;
-            continue;
+        // 一级回合折叠资格（仅在回合结束且过程行 >= 2 时生效，保持既有语义）
+        std::vector<size_t> proc;
+        size_t coreProcCount = 0;
+        if (!turnActive) {
+            for (size_t k = begin; k < end; ++k) {
+                if (k == lastAssistant) continue;
+                const TimelineEntry& e = tl[k];
+                if (e.kind == TimelineEntry::Kind::Ask) {
+                    if (!e.answer.empty()) {
+                        proc.push_back(k);
+                        ++coreProcCount;
+                    }
+                    continue;
+                }
+                if (e.kind == TimelineEntry::Kind::Notice) {
+                    if (e.text.rfind("[answer]", 0) == 0) proc.push_back(k);
+                    continue;
+                }
+                if (e.kind != TimelineEntry::Kind::Block || e.id.empty()) continue;
+                const Block* b = m_sess->transcript.FindBlock(e.id);
+                if (!b || b->kind == "user") continue;
+                if (m_sess->hasAgentsCap && !b->agentId.empty()) continue;
+                if (b->kind == "tool_call" && b->name == "todo_write") continue;
+                if (b->kind == "tool_result") {
+                    const Block* call = m_sess->transcript.FindBlock(b->forId);
+                    if (call && call->kind == "tool_call" && call->name == "todo_write") continue;
+                }
+                if (b->kind == "tool_call" || b->kind == "tool_result" ||
+                    b->kind == "reasoning" || b->kind == "assistant") {
+                    proc.push_back(k);
+                    ++coreProcCount;
+                }
+            }
+        }
+        const bool turnHasFold = (!turnActive && coreProcCount >= 2);
+        if (turnHasFold) {
+            for (size_t k : proc) tl[k].foldable = true;
+            TimelineEntry foldRow;
+            foldRow.kind = TimelineEntry::Kind::Fold;
+            foldRow.foldSummary = (tl[userIdx].turnCollapsed ? "\xE2\x80\xBA " : "\xE2\x96\xBE ")
+                                  + TurnSummary(begin, end);
+            inserts.push_back({userIdx + 1, 0, std::move(foldRow)});
+            if (tl[userIdx].turnCollapsed) {
+                for (size_t k : proc) tl[k].foldHidden = true;
+            }
         }
 
-        for (size_t k : proc) tl[k].foldable = true;
+        // 生成次级步骤摘要条（成员 >= 2 条才包裹，避免单行套单行）
+        int stepNo = 0;
+        for (size_t si = 0; si < steps.size(); ++si) {
+            const StepGroup& sg = steps[si];
+            if (sg.members.size() < 2) continue;
+            ++stepNo;
+            const bool isLastStep = (si + 1 == steps.size());
+            const bool isActiveStep = sg.hasStreaming || sg.hasPendingAsk ||
+                                      (turnActive && isLastStep && !hasLiveAsstAfterLastStep);
+            TimelineEntry& anchor = tl[sg.members.front()];
+            bool collapsed = true;
+            if (sg.hasPendingAsk) {
+                collapsed = false;   // 未决权限门永不隐藏
+            } else if (anchor.stepUserToggled) {
+                collapsed = anchor.stepCollapsed;
+            } else if (!isActiveStep) {
+                collapsed = true;    // 已完成步骤默认收起
+            } else {
+                collapsed = (m_sess->liveStepFold == "b2");
+            }
+            anchor.stepCollapsed = collapsed;
 
-        // ③ 摘要条**始终存在**（折叠时它是"展开"的把手，展开时它是"收起"的把手）。
-        //   ★ 为什么不让它在展开时消失：那样展开以后就没有任何入口再把它收起来
-        //     （用户要一路翻回回合开头去找），而"收起"恰恰是这个特性存在的理由。
-        //   ★ 文案里因此带箭头两态，与工具行标题同一套约定（`ReasoningTitle`）。
-        TimelineEntry foldRow;
-        foldRow.kind = TimelineEntry::Kind::Fold;
-        foldRow.foldSummary = (tl[userIdx].turnCollapsed ? "\xE2\x80\xBA " : "\xE2\x96\xBE ")
-                              + TurnSummary(begin, end);
-        inserts.push_back(foldRow);
+            for (size_t m : sg.members) {
+                tl[m].stepFoldable = true;
+                tl[m].stepFoldHidden = collapsed;
+            }
 
-        // ④ 折叠时隐藏过程行；展开时全部可见。
-        if (tl[userIdx].turnCollapsed) {
-            for (size_t k : proc) tl[k].foldHidden = true;
+            TimelineEntry stepRow;
+            stepRow.kind = TimelineEntry::Kind::StepFold;
+            stepRow.stepRunning = sg.hasStreaming;
+            stepRow.foldSummary = (collapsed ? "\xE2\x80\xBA " : "\xE2\x96\xBE ") +
+                                  StepSummary(sg.members, stepNo, sg.hasStreaming);
+            if (turnHasFold) {
+                stepRow.foldable = true;
+                stepRow.foldHidden = tl[userIdx].turnCollapsed;
+            }
+            inserts.push_back({sg.members.front(), 1, std::move(stepRow)});
         }
 
         i = end;
     }
 
-    // ⑤ 把摘要条插进 `user` 之后（`ApplyTurnInserts` 负责按下标改序）。
-    //   ★ 插入会移动其后条目的下标 ⇒ 一旦真插了（摘要条集合变了），调用方
-    //     **必须**紧跟着整表重建，让 `rows[i].timelineIdx == i` 重新成立。
-    ApplyTurnInserts(inserts);
+    // ⑤ 按位置从后往前插，保证前面的下标不漂移；同位置先插 order 大的（StepFold），再插 Turn Fold
+    std::sort(inserts.begin(), inserts.end(), [](const PendingInsert& a, const PendingInsert& b) {
+        if (a.pos != b.pos) return a.pos > b.pos;
+        return a.order > b.order;
+    });
+    for (const auto& ins : inserts) {
+        if (ins.pos <= tl.size()) {
+            tl.insert(tl.begin() + static_cast<std::ptrdiff_t>(ins.pos), ins.entry);
+        }
+    }
 
-    // ⑥ 与 ⓪ 的快照逐条比对：全等 ⇒ 本调用在模型上零变化 ⇒ false（调用方的
-    //   `state:idle` 闸门据此免付整表重建）。`foldSummary` 是纯函数重算的 ⇒
-    //   未变的回合逐字节相同，不会误报。
     if (tl.size() != before.size()) return true;
-    for (size_t i = 0; i < tl.size(); ++i) {
-        const TimelineEntry& e = tl[i];
-        const FoldDerived& b = before[i];
+    for (size_t k = 0; k < tl.size(); ++k) {
+        const TimelineEntry& e = tl[k];
+        const FoldDerived& b = before[k];
         if (e.kind != b.kind || e.foldable != b.foldable ||
-            e.foldHidden != b.foldHidden || e.foldSummary != b.summary) {
+            e.foldHidden != b.foldHidden || e.stepFoldable != b.stepFoldable ||
+            e.stepFoldHidden != b.stepFoldHidden || e.stepRunning != b.stepRunning ||
+            e.foldSummary != b.summary) {
             return true;
         }
     }
@@ -1280,30 +1506,87 @@ void HarnessApp::ToggleTurn(size_t foldIdx) {
     //   （`rows[i].timelineIdx`、按钮回调捕获的 `foldIdx`）就都仍然成立，快路径合法。
     std::vector<size_t> slotsBefore;
     for (size_t k = 0; k < m_sess->timeline.size(); ++k) {
-        if (m_sess->timeline[k].kind == TimelineEntry::Kind::Fold) slotsBefore.push_back(k);
+        if (m_sess->timeline[k].kind == TimelineEntry::Kind::Fold ||
+            m_sess->timeline[k].kind == TimelineEntry::Kind::StepFold) {
+            slotsBefore.push_back(k);
+        }
     }
     RetagTurns();   // 返回值（可见性变没变）不用：点击必然翻可见性
     std::vector<size_t> slotsAfter;
     for (size_t k = 0; k < m_sess->timeline.size(); ++k) {
-        if (m_sess->timeline[k].kind == TimelineEntry::Kind::Fold) slotsAfter.push_back(k);
+        if (m_sess->timeline[k].kind == TimelineEntry::Kind::Fold ||
+            m_sess->timeline[k].kind == TimelineEntry::Kind::StepFold) {
+            slotsAfter.push_back(k);
+        }
     }
     if (slotsBefore != slotsAfter) {
-        // 兜底（正常流到不了）：重算移动了摘要条 ⇒ 下标失效，只有整表重建能让
-        // `rows[i].timelineIdx == i` 重新成立。慢，但正确性优先于快。
         RebuildTranscriptView();
         RequestRepaint();
         return;
     }
 
     ApplyFoldVisibility();   // 唯一可见性同步点：`foldHidden` → 控件 SetVisible
-    // 摘要条文案重贴：箭头 ›⇄▾ 由 `RetagTurns` 重算进 `foldSummary`（单一真相源
-    // 在模型，控件只是投影）。未变的条重贴同文，代价是单行 SetText。
+    // 摘要条文案与运行态颜色重贴
     for (RowRec& r : m_sess->rows) {
-        if (r.foldBar && r.headerBtn && r.timelineIdx < m_sess->timeline.size()) {
-            r.headerBtn->SetText(m_sess->timeline[r.timelineIdx].foldSummary);
+        if ((r.foldBar || r.stepFoldBar) && r.headerBtn && r.timelineIdx < m_sess->timeline.size()) {
+            const TimelineEntry& te = m_sess->timeline[r.timelineIdx];
+            r.headerBtn->SetText(te.foldSummary);
+            if (r.stepFoldBar) {
+                r.stepRunning = te.stepRunning;
+                r.headerBtn->SetTextColor(te.stepRunning
+                                              ? Pick(m_options.probeContrast, kDarkAccent, kProbeInk)
+                                              : Pick(m_options.probeContrast, kDarkMuted, kProbeInk));
+            }
         }
     }
-    Relayout();             // 立即重排（无平滑折叠动画，无需 400ms 补重排）
+    Relayout();
+    RequestRepaint();
+}
+
+void HarnessApp::ToggleStep(size_t stepFoldIdx) {
+    if (!m_sess || stepFoldIdx >= m_sess->timeline.size()) return;
+    if (m_sess->timeline[stepFoldIdx].kind != TimelineEntry::Kind::StepFold) return;
+    if (stepFoldIdx + 1 >= m_sess->timeline.size()) return;
+
+    TimelineEntry& anchor = m_sess->timeline[stepFoldIdx + 1];
+    anchor.stepCollapsed = !anchor.stepCollapsed;
+    anchor.stepUserToggled = true;
+
+    std::vector<size_t> slotsBefore;
+    for (size_t k = 0; k < m_sess->timeline.size(); ++k) {
+        if (m_sess->timeline[k].kind == TimelineEntry::Kind::Fold ||
+            m_sess->timeline[k].kind == TimelineEntry::Kind::StepFold) {
+            slotsBefore.push_back(k);
+        }
+    }
+    RetagTurns();
+    std::vector<size_t> slotsAfter;
+    for (size_t k = 0; k < m_sess->timeline.size(); ++k) {
+        if (m_sess->timeline[k].kind == TimelineEntry::Kind::Fold ||
+            m_sess->timeline[k].kind == TimelineEntry::Kind::StepFold) {
+            slotsAfter.push_back(k);
+        }
+    }
+    if (slotsBefore != slotsAfter) {
+        RebuildTranscriptView();
+        RequestRepaint();
+        return;
+    }
+
+    ApplyFoldVisibility();
+    for (RowRec& r : m_sess->rows) {
+        if ((r.foldBar || r.stepFoldBar) && r.headerBtn && r.timelineIdx < m_sess->timeline.size()) {
+            const TimelineEntry& te = m_sess->timeline[r.timelineIdx];
+            r.headerBtn->SetText(te.foldSummary);
+            if (r.stepFoldBar) {
+                r.stepRunning = te.stepRunning;
+                r.headerBtn->SetTextColor(te.stepRunning
+                                              ? Pick(m_options.probeContrast, kDarkAccent, kProbeInk)
+                                              : Pick(m_options.probeContrast, kDarkMuted, kProbeInk));
+            }
+        }
+    }
+    Relayout();
     RequestRepaint();
 }
 
@@ -1319,21 +1602,24 @@ void HarnessApp::ApplyFoldVisibility() {
         r.tabHidden = tabHide;
         if (r.timelineIdx < m_sess->timeline.size()) {
             const TimelineEntry& e = m_sess->timeline[r.timelineIdx];
-            if (r.foldHidden != e.foldHidden) {
+            if (r.foldHidden != e.foldHidden || r.stepFoldHidden != e.stepFoldHidden) {
                 r.layoutDirty = true;
             }
             r.foldable = e.foldable;
             r.foldHidden = e.foldHidden;
+            r.stepFoldable = e.stepFoldable;
+            r.stepFoldHidden = e.stepFoldHidden;
             r.foldBar = (e.kind == TimelineEntry::Kind::Fold);
+            r.stepFoldBar = (e.kind == TimelineEntry::Kind::StepFold);
+            r.stepRunning = e.stepRunning;
         }
-        // ★ 2026-12-05：`todoHidden` 与折叠正交，但**同为"整行不显示"**。
-        //   ★ 它必须在这里也算进去：本函数是折叠切换的唯一出口，若只认 foldHidden，
-        //     用户一折叠/展开，被合并掉的旧清单行就会沿着同一条路冒出来。
+        // ★ 2026-12-05：`todoHidden` 与一级/次级折叠正交，但**同为"整行不显示"**。
         const bool show =
-            (inAgentTab ? !tabHide : (!tabHide && !r.foldHidden)) && !r.todoHidden;
+            (inAgentTab ? !tabHide : (!tabHide && !r.foldHidden && !r.stepFoldHidden)) &&
+            !r.todoHidden;
         if (r.panel) r.panel->SetVisible(show);
         if (r.gutter && !m_options.rowModeList) {
-            r.gutter->SetVisible(!inAgentTab && !tabHide && !r.foldHidden);
+            r.gutter->SetVisible(!inAgentTab && !tabHide && !r.foldHidden && !r.stepFoldHidden);
         }
     }
 }
@@ -1795,6 +2081,7 @@ void HarnessApp::MarkAnswered(RowRec& rec, const std::string& choice) {
     // ★★ Step 5：把结论落到 sidecar（门槛见 `CanSaveUiState`——`--replay` 跑批基线
     //   仍排除，写它等于让"再跑一次"与"第一次跑"不同；live 转正会话 2026-11-07 放开）。
     if (CanSaveUiState()) SaveUiState(*m_sess);
+    m_foldDirty = true;
     m_hudDirty = true;
     AddNoticeRow("[answer] " + choice, kDarkMuted);
     RefreshDockedAskBar();
@@ -1996,6 +2283,41 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildFoldRow(const TimelineEntry& entr
     header->SetFont(harness::SansFont(harness::kFontSmall));
     // ★ 透明底 + 左对齐：摘要条与它取代的那条工具行标题同槽位上下切换，
     //   底色或左边界一有差别，点开就会"跳一下"。
+    header->SetStyle(ECDI::ButtonStyleOverride{
+        .background = ECDI::Color(0, 0, 0, 0),
+        .border = ECDI::Color(0, 0, 0, 0),
+        .borderWidth = 0.0f,
+        .cornerRadius = 0.0f,
+        .pressedBackground = Pick(m_options.probeContrast, kToolHeaderPressed, kProbeBg),
+        .hoverBackground = Pick(m_options.probeContrast, kToolHeaderHover, kProbeBg),
+        .textAlignment = ECDI::TextAlignment::Left});
+    panel->AddChild(std::move(header));
+    return panel;
+}
+
+std::unique_ptr<ECDI::Widget> HarnessApp::BuildStepFoldRow(const TimelineEntry& entry, RowRec& rec) {
+    auto panel = std::make_unique<ECDI::Panel>();
+    panel->SetStyle(ECDI::PanelStyleOverride{ .background = ECDI::Color(0, 0, 0, 0) });
+
+    const std::string text = entry.foldSummary.empty()
+                                 ? std::string("\xE2\x80\xBA \xE6\xAD\xA5\xE9\xAA\xA4")
+                                 : entry.foldSummary;
+    auto header = std::make_unique<uikit::SpinnerButton>(
+        text, std::string("点击展开 / 收起这一步"),
+        [this](uikit::TipButton* b) { ShowTooltipFor(b, b->tip()); },
+        [this](uikit::TipButton*) { HideTooltip(); });
+    rec.headerBtn = header.get();
+    rec.spinner = header.get();
+    rec.stepFoldBar = true;
+    rec.stepRunning = entry.stepRunning;
+    header->SetTextColor(entry.stepRunning
+                             ? Pick(m_options.probeContrast, kDarkAccent, kProbeInk)
+                             : Pick(m_options.probeContrast, kDarkMuted, kProbeInk));
+    {
+        const ECDI::Font f = harness::SansFont(harness::kFontSmall);
+        header->SetFont(f);
+        header->SetSpinFont(f);
+    }
     header->SetStyle(ECDI::ButtonStyleOverride{
         .background = ECDI::Color(0, 0, 0, 0),
         .border = ECDI::Color(0, 0, 0, 0),

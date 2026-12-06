@@ -315,42 +315,9 @@ m_devMode = m_options.devMode || !m_options.firstRun || m_options.HasAnyProbe();
 `cap-restore` / `replay-toggle-refused`。协议侧 I15 由 `validate.py` 与
 `fixtures/hostile/mode-bad-ack.jsonl` 守。
 
-## 17. Phase M —— 待办清单（`todo_write`，★ 2026-12-05，协议零改动）
+## 17. Phase M —— 待办清单（`todo_write`，T2 浮动待办条）与次级步骤折叠（方案 B）
 
-**诉求**：多步任务里用户只看得到「在改」，看不到「分几步、走到哪」。回合折叠把过程行
-收进摘要条之后，这件事在事后也读不到了。
-
-### 17.1 落点与形态
-
-- **转录内一行**，结构与该工具行**同构**（标题按钮 + 折叠体），不新造行类型：
-  `Relayout` / `ToggleRow` / 滚动 / 命中测试全部沿用既有那套（已被 41 个探针覆盖）。
-- 标题 = 进度：`› 待办 1/3`（accent 色）；失败时 `› 待办（参数无效）`（error 色）；
-  清空时 `› 待办（已清空）`。
-- 正文每行 `[x] 内容` / `[~] 内容` / `[ ] 内容`：**ASCII 方括号**而非 `✓`/`▸`/`○`——
-  等宽字体里三者宽度恒等，符号不会参差。完成项置灰 + 删除线（styled spans）。
-- **默认展开**（只在首次建行时置 `expanded=true`；之后用户收起就是模型的真实意图，
-  重建不再抢回）。
-- **不进检视栏**：那是开发者信息面且已 6 张定高卡；清单属主视图信息。
-
-### 17.2 合并语义（本 Phase 的核心）
-
-`todo_write` 每次整表覆盖，但转录是 append-only ⇒ 一次十步任务会留十条 call + result。
-界面上只保留**最后一条可解析**的清单：
-
-- `ApplyTodoVisibility()` 是唯一实现；它只做「额外隐藏」，**绝不** `SetVisible(true)`
-  ——折叠是更外层的可见性，两者若各自赋值就会互相把对方的行翻出来。
-- 隐藏靠**行级标志** `RowRec::todoHidden`，而不是只藏控件：`Relayout` 的 autosize
-  分支会对未折叠行下发 `SetVisible(true)`，只藏控件的话下次重排就翻出来了。
-  它同时进 `ApplyFoldVisibility` 与 `Relayout` 两处可见性判定。
-- **非法的那次不隐藏**（`参数无效` + 原始 `args` 照贴），但**不**替换有效清单——
-  模型写错参数不该抹掉用户正在看的进度。
-- 清单的 call/result **不参与回合折叠**（`RetagTurns` 排除）：被收进摘要条就等于删了。
-
-### 17.3 判据
-
-`--todo-probe` 4 相：`merge-single`（1 张可见 + 2 行被合并隐藏）/ `list-content`
-（标题 1/3 + 三种状态符号齐备）/ `invalid-shown`（非法 2 行可见且有效清单未被顶掉）/
-`replay-rebuild`（`RebuildTranscriptView` 后三条仍成立）。
-
-**已知不可机检**：删除线本身——`TextWidget` 的 span 状态查询在 ECDI 侧是 protected，
-无公开读法。探针只守「符号生成正确」，不假装测了线条。
+- **T2 浮动待办条（`dockedTodoBar`）**：位于视口与输入卡之间（按版心宽居中），仅当模型调用 `todo_write` 且有有效未关闭清单时显形；收起态显示 `› 待办 done/total · 当前项`，展开看完整带删除线/高亮的清单；流内合法 `todo_write` 的 call/result 隐藏，非法调用仍留在转录中暴露错误。
+- **次级步骤折叠（方案 B，`Kind::StepFold`）**：按 Agent Step（「思考/中间回复 + 工具调用波次」，兼容非思考模型）切分步骤；已完成步骤默认收起；正在运行的当前步骤可在设置面板配默认 `b1`（当前步展开、走完收起，默认）或 `b2`（连当前步也收起并带运行 spinner）；未决 `ask` 与流式最终回复永不隐藏；回合结束后仍受一级回合折叠（`Kind::Fold`）收纳。
+- **设置面板新增**：`allowReadOnlyCmds`（`off`/`on`）与 `liveStepFold`（`b1`/`b2`）。
+- **判据**：`--todo-probe` 4 相（T2 停靠条显隐、展开高度与符号、非法保留、重建稳定）、`--perm-probe` 6 相（含切会话同步）、`--fold-probe` 含 `step-fold` 次级折叠往返校验。

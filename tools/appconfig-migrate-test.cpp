@@ -112,7 +112,8 @@ int main() {
     // ── 4. Save 落 v5 ───────────────────────────────────────────
     Check("4a Save 成功", cfg.Save(err), err);
     const std::string text = ReadFile(path);
-    Check("4b version=5", Has(text, "\"version\":5"), text.substr(0, 40));
+    const std::string wantVer4 = "\"version\":" + std::to_string(AppConfig::kCurrentVersion);
+    Check("4b version=kCurrentVersion", Has(text, wantVer4.c_str()), text.substr(0, 40));
     Check("4c 有 models 数组", Has(text, "\"models\":["));
     Check("4d 有 activeModel", Has(text, "\"activeModel\":\"glm-4.6\""));
     Check("4e 双写顶层 model", Has(text, "\"model\":\"glm-4.6\""));
@@ -233,14 +234,15 @@ int main() {
             v4cfg.AddKnownWorkspace("C:/Workspace/Foo");
             Check("8c AddKnownWorkspace 去重后为 2 条", v4cfg.knownWorkspaces.size() == 2,
                   std::to_string(v4cfg.knownWorkspaces.size()));
-            Check("8d Save 升级为 v5 成功", v4cfg.Save(err), err);
+            Check("8d Save 升级为当前版本成功", v4cfg.Save(err), err);
             const std::string t8 = ReadFile(path);
-            Check("8e 保存后 version=5", Has(t8, "\"version\":5"));
+            const std::string wantVer = "\"version\":" + std::to_string(AppConfig::kCurrentVersion);
+            Check("8e 保存后 version=kCurrentVersion", Has(t8, wantVer.c_str()));
             Check("8f 包含添加的工作区", Has(t8, "D:/Project/ECDI") && Has(t8, "C:/Workspace/Foo"));
 
             AppConfig v5cfg;
             const bool ok8reload = v5cfg.Load(err);
-            Check("8g v5 重新载入成功", ok8reload, err);
+            Check("8g v5/v6 重新载入成功", ok8reload, err);
             if (ok8reload) {
                 Check("8h 保持 2 条工作区", v5cfg.knownWorkspaces.size() == 2);
                 Check("8i 路径顺序一致", v5cfg.knownWorkspaces[0] == "D:/Project/ECDI" &&
@@ -250,6 +252,22 @@ int main() {
                                            v5cfg.knownWorkspaces[0] == "C:/Workspace/Foo");
             }
         }
+    }
+
+    // ── 9. v6 新字段：permissionMode / allowReadOnlyCmds / liveStepFold 往返 ──
+    {
+        AppConfig v6;
+        Check("9a v6 载入成功", v6.Load(err), err);
+        v6.permissionMode = "edit";
+        v6.allowReadOnlyCmds = true;
+        v6.liveStepFold = "b2";
+        Check("9b v6 Save 成功", v6.Save(err), err);
+
+        AppConfig v6back;
+        Check("9c v6 Reload 成功", v6back.Load(err), err);
+        Check("9d permissionMode=edit 往返", v6back.permissionMode == "edit");
+        Check("9e allowReadOnlyCmds=true 往返", v6back.allowReadOnlyCmds);
+        Check("9f liveStepFold=b2 往返", v6back.liveStepFold == "b2");
     }
 
     fs::remove(path);

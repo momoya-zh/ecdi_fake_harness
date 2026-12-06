@@ -466,6 +466,7 @@ void HarnessApp::OnReplayTick() {
         // timed 回放是逐条推进的；instant 回放一次性填满大夹具，保持既有的「停在顶部」基线。
         const bool wasPinned = m_options.timed && IsPinnedToTail();
         FlushDirtyStreamText();
+        FlushPendingFolding();
         Relayout();
         FollowTailIfPinned(wasPinned);
         if (m_sess->replaySettled && m_options.scrollSweepStep > 0 && !m_sweepStarted && m_scroll) {
@@ -610,11 +611,53 @@ void HarnessApp::FlushLiveUi() {
     //   导致 Relayout 后的 FollowTailIfPinned 拿旧 offset 判新 maxY 误判为“未贴底”。
     const bool wasPinned = IsPinnedToTail();
     FlushDirtyStreamText();
+    FlushPendingFolding();
     Relayout();
     FollowTailIfPinned(wasPinned);
     CacheEvalMetrics();
     RefreshHud();
     RequestRepaint();
+}
+
+void HarnessApp::FlushPendingFolding() {
+    if (!m_foldDirty || !m_sess) return;
+    m_foldDirty = false;
+    std::vector<size_t> slotsBefore;
+    for (size_t k = 0; k < m_sess->timeline.size(); ++k) {
+        if (m_sess->timeline[k].kind == TimelineEntry::Kind::Fold ||
+            m_sess->timeline[k].kind == TimelineEntry::Kind::StepFold) {
+            slotsBefore.push_back(k);
+        }
+    }
+    SyncRowViewState();
+    if (!RetagTurns()) return;
+    std::vector<size_t> slotsAfter;
+    for (size_t k = 0; k < m_sess->timeline.size(); ++k) {
+        if (m_sess->timeline[k].kind == TimelineEntry::Kind::Fold ||
+            m_sess->timeline[k].kind == TimelineEntry::Kind::StepFold) {
+            slotsAfter.push_back(k);
+        }
+    }
+    if (slotsBefore != slotsAfter) {
+        RebuildTranscriptView();
+    } else {
+        ApplyFoldVisibility();
+        for (RowRec& r : m_sess->rows) {
+            if ((r.foldBar || r.stepFoldBar) && r.headerBtn && r.timelineIdx < m_sess->timeline.size()) {
+                const TimelineEntry& te = m_sess->timeline[r.timelineIdx];
+                r.headerBtn->SetText(te.foldSummary);
+                if (r.stepFoldBar) {
+                    r.stepRunning = te.stepRunning;
+                    r.headerBtn->SetTextColor(
+                        te.stepRunning
+                            ? harness::internal::Pick(m_options.probeContrast, kDarkAccent,
+                                                      harness::internal::kProbeInk)
+                            : harness::internal::Pick(m_options.probeContrast, kDarkMuted,
+                                                      harness::internal::kProbeInk));
+                }
+            }
+        }
+    }
 }
 
 void HarnessApp::HandleLine(const std::string& line) {
@@ -647,6 +690,7 @@ void HarnessApp::RouteLastMessage() {
                     [&](const PendingPrompt& p) { return p.clientId == clientId; }), pending.end());
             }
             CreateBlockRow(*block);
+            m_foldDirty = true;
             m_liveStructuralDirty = true;
             m_liveUiDirty = true;
         }
@@ -683,6 +727,7 @@ void HarnessApp::RouteLastMessage() {
         }
         row->ended = true;
         row->layoutDirty = true;
+        m_foldDirty = true;
         m_liveStructuralDirty = true;
         m_liveUiDirty = true;
 
@@ -763,8 +808,13 @@ void HarnessApp::RouteLastMessage() {
             std::string title;
             if (block->name == "todo_write") {
                 title = TodoHeaderText(*block);
+                ApplyTodoVisibility();
+                RefreshDockedTodoBar();
             } else {
                 title = "› " + (block->name.empty() ? "tool_call" : block->name);
+                if (block->autoAllowed) {
+                    title += " · 自动";
+                }
                 if (!block->summary.empty()) {
                     title += " · ";
                     title += block->summary;
@@ -784,6 +834,7 @@ void HarnessApp::RouteLastMessage() {
     }
     if (t == "ask") {
         CreateAskRow(msg);
+        m_foldDirty = true;
         m_liveStructuralDirty = true;
         m_liveUiDirty = true;
         return;
@@ -975,11 +1026,13 @@ void HarnessApp::RouteLastMessage() {
             //   ★ 只在**回合边界**才重建：idle 会被多次上报（每轮结束都报），
             //     `RetagTurns` 幂等但重建不免费；用它的返回值当闸门。
             SyncRowViewState();   // 视图→模型：重建会清空 rows
+            m_foldDirty = false;
             if (RetagTurns()) {
                 RebuildTranscriptView();
                 FollowTailIfPinned();
                 RequestRepaint();
             }
+            RefreshDockedTodoBar();
         }
         MaybeSendAutoPrompt();
         return;
@@ -1148,6 +1201,7 @@ void HarnessApp::RouteLastMessage() {
                          kErrorDark);
         }
         SyncPermissionControl();
+        SendPendingModeSwitchIfIdle();
         m_hudDirty = true;
         return;
     }

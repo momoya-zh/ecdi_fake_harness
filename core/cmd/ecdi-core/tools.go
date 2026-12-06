@@ -224,9 +224,9 @@ func toolDefsFor(agents bool, depth int) []toolDef {
 			// ★ 只给根代理：子代理的任务是「一次只读探查」，它自己那点步骤不值得
 			//   再立一份清单；给了反而会让委派卡上出现第二份互不相干的进度。
 			toolDef{Name: "todo_write",
-				Description: "写/更新本任务的待办清单（整表覆盖）。多步任务（3 步以上、涉及多个文件、" +
-					"或需要先查后改）开工前先写一份；每完成一步就整表重发一次并更新各项 status。" +
-					"单步任务和纯问答不要调用。它只影响界面显示，不改磁盘、不执行命令。",
+				Description: "可选工具：处理复杂多步任务时可按需调用它向用户同步待办清单（整表覆盖）；" +
+					"每推进进度可重发更新各项 status。简单任务、单步任务或无需跟踪时不必调用。" +
+					"它只影响界面显示，不改磁盘、不执行命令。",
 				Parameters: obj(map[string]any{
 					"todos": map[string]any{
 						"type": "array",

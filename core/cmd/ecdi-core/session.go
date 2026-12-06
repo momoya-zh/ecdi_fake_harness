@@ -142,24 +142,34 @@ type pendingWorkspace struct {
 	resolved   string
 }
 
+type permConfig struct {
+	mode             string
+	autoReadOnlyCmds bool
+}
+
 func newSession(cfg llmConfig, allowTools []string, providerEnv map[string]llmConfig,
 	resumeID, sessionID, workspace, globalMemory string, failSummarize bool, ag agentOpts,
-	mcpConfig string, mcpTimeout time.Duration,
+	mcpConfig string, mcpTimeout time.Duration, perm permConfig,
 	in <-chan wire.StampedLine, stc *atomic.Int32, log func(string, ...any),
 	outW io.Writer) (*session, error) {
 
+	initPerm := perm.mode
+	if !validPermissionMode(initPerm) {
+		initPerm = permissionAsk
+	}
 	stream, err := newLLMStreamer(cfg, log)
 	if err != nil {
 		return nil, err
 	}
 	s := &session{
-		in:              in,
-		out:             wire.NewOut(outW, false),
-		log:             log,
-		stc:             stc,
-		llm:             stream,
-		allowTools:      map[string]bool{},
-		permissionMode:  permissionAsk,
+		in:               in,
+		out:              wire.NewOut(outW, false),
+		log:              log,
+		stc:              stc,
+		llm:              stream,
+		allowTools:       map[string]bool{},
+		autoReadOnlyCmds: perm.autoReadOnlyCmds,
+		permissionMode:   initPerm,
 		providers:       map[string]llmConfig{},
 		ctxCapacity:     cfg.Context,
 		maxOutput:       cfg.MaxOutput,
@@ -1331,6 +1341,21 @@ func maskHistory(history []chatMessage, keepRecent int) ([]chatMessage, maskStat
 			kept++
 		}
 	}
+	// ★ 保护最后一条 todo_write：Stage 1 折叠旧工具参数时不能把当前生效的待办清单折成摘要，
+	//   否则长任务中途模型会忘记自己列过的步骤。
+	for i := len(history) - 1; i >= 0; i-- {
+		foundTodo := false
+		for j := len(history[i].ToolCalls) - 1; j >= 0; j-- {
+			if history[i].ToolCalls[j].Function.Name == "todo_write" {
+				keep[history[i].ToolCalls[j].ID] = true
+				foundTodo = true
+				break
+			}
+		}
+		if foundTodo {
+			break
+		}
+	}
 	names := map[string]string{}
 	for _, m := range history {
 		for _, tc := range m.ToolCalls {
@@ -1887,9 +1912,8 @@ func (s *session) renderRequest() ([]chatMessage, maskStats) {
 		"改动代码优先 edit_file（逐字节精确替换），只有新建或整体重写才用 write_file；"+
 		"一条命令只做一件事，别把多步 shell 塞进一次调用。\n"+
 		"长期记忆：工作区 .ecdi/memory/*.md（仅扫描直接层 .md 文件并按文件名排序注入系统提示，预算为上下文容量的 10%%；通过 write_file / edit_file 修改后在下一轮请求即时生效）。"+
-		"多步任务（3 步以上、涉及多个文件、或需要先查后改）开工前先调用 todo_write 写一份待办清单，"+
-		"每完成一步就整表重发并更新各项 status（同一时刻最多一项 in_progress）；"+
-		"单步任务和纯问答不要写清单——清单是给用户看进度的，不是给自己打气的。"+
+		"todo_write 是可选的待办清单工具：处理复杂多步任务时可按需调用它向用户同步进度（整表覆盖，同一时刻最多一项 in_progress）；"+
+		"简单任务或无需跟踪时不必调用。"+
 		"用用户的语言回答。", s.cwd)
 	if s.agents.on {
 		sys += fmt.Sprintf("\n你还可以用 task 工具把**只读**探查任务派给子代理"+

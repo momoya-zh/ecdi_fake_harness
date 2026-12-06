@@ -54,6 +54,7 @@ func TestClassifyReadOnlyCommand_Deny(t *testing.T) {
 		{"git clone x", "subcommand-not-allowlisted", "写盘子命令"},
 		{"git diff", "subcommand-not-allowlisted", "diff 不进 v1"},
 		{"git log -p", "forbidden-option", "patch 走 diff 引擎"},
+		{"git log -u", "forbidden-option", "-u 等价于 -p"},
 		{"git log --patch", "forbidden-option", "同上（长选项）"},
 		{"git log --output=o.txt", "forbidden-option", "写文件"},
 		{"git log --ext-diff", "forbidden-option", "外部 diff"},

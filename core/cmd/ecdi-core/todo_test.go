@@ -10,6 +10,7 @@ package main
 //     同族判据，靠运行时闸兜底的写法已被 2026-11-21 明确否决。
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -227,5 +228,31 @@ func TestToolDefsFor_TodoWriteRootOnly(t *testing.T) {
 	}
 	if hasTodo(toolDefsFor(true, 1)) {
 		t.Fatal("子代理不得拿到 todo_write：它的任务是一次只读探查，不该立第二份清单")
+	}
+}
+
+func TestMaskHistory_PreservesLatestTodoWrite(t *testing.T) {
+	bigTodoArgs := fmt.Sprintf(`{"todos":[{"content":%q,"status":"in_progress"}]}`, strings.Repeat("步骤详情", 300))
+	oldTodoArgs := fmt.Sprintf(`{"todos":[{"content":%q,"status":"pending"}]}`, strings.Repeat("旧步骤", 300))
+	bigOther := strings.Repeat("输出内容", 400)
+
+	history := []chatMessage{
+		{Role: "user", Content: "开始"},
+		{Role: "assistant", ToolCalls: []apiToolCall{{ID: "t_old", Type: "function", Function: funcSpec{Name: "todo_write", Arguments: oldTodoArgs}}}},
+		{Role: "tool", ToolCallID: "t_old", Content: "ok"},
+		{Role: "assistant", ToolCalls: []apiToolCall{{ID: "t_last", Type: "function", Function: funcSpec{Name: "todo_write", Arguments: bigTodoArgs}}}},
+		{Role: "tool", ToolCallID: "t_last", Content: "ok"},
+		{Role: "assistant", ToolCalls: []apiToolCall{{ID: "r1", Type: "function", Function: funcSpec{Name: "read_file", Arguments: `{"path":"a"}`}}}},
+		{Role: "tool", ToolCallID: "r1", Content: bigOther},
+		{Role: "assistant", ToolCalls: []apiToolCall{{ID: "r2", Type: "function", Function: funcSpec{Name: "read_file", Arguments: `{"path":"b"}`}}}},
+		{Role: "tool", ToolCallID: "r2", Content: bigOther},
+	}
+
+	masked, _ := maskHistory(history, 1)
+	if masked[1].ToolCalls[0].Function.Arguments == oldTodoArgs {
+		t.Fatalf("更早的 todo_write 参数应允许被折叠")
+	}
+	if masked[3].ToolCalls[0].Function.Arguments != bigTodoArgs {
+		t.Fatalf("最后一条 todo_write 的参数必须保留原文，got %q", masked[3].ToolCalls[0].Function.Arguments)
 	}
 }

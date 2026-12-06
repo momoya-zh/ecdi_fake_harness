@@ -29,7 +29,26 @@ func validPermissionMode(v string) bool {
 	return v == permissionAsk || v == permissionEdit
 }
 
-// isProtectedWritePath：目标路径是否落在工作区的 `.git/` 下。
+// hasProtectedGitSegment：相对路径中是否含 `.git` 段（Windows 忽略大小写与尾随点/空格）。
+// 若相对路径计算失败或逃出根，按受保护处理（fail-closed）。
+func hasProtectedGitSegment(base, target string) bool {
+	rel, err := filepath.Rel(filepath.Clean(base), filepath.Clean(target))
+	if err != nil {
+		return true
+	}
+	if rel == ".." || strings.HasPrefix(filepath.ToSlash(rel), "../") {
+		return true
+	}
+	for _, seg := range strings.Split(filepath.ToSlash(rel), "/") {
+		trimmed := strings.TrimRight(seg, ". ")
+		if strings.EqualFold(trimmed, ".git") {
+			return true
+		}
+	}
+	return false
+}
+
+// isProtectedWritePath：目标路径是否落在工作区的 `.git/` 下（逻辑路径 + 真实路径双重判定）。
 // ★ 解析失败 / 越界一律返回 true：edit 档是**减少确认**，不是新增授权面，
 //   任何"说不清在哪"的路径都按受保护处理（回到 ask 门）。
 func isProtectedWritePath(root, p string) bool {
@@ -40,14 +59,13 @@ func isProtectedWritePath(root, p string) bool {
 	if err != nil {
 		return true
 	}
-	rel, err := filepath.Rel(filepath.Clean(root), abs)
-	if err != nil {
+	if hasProtectedGitSegment(root, abs) {
 		return true
 	}
-	for _, seg := range strings.Split(filepath.ToSlash(rel), "/") {
-		if strings.EqualFold(seg, ".git") {
-			return true
-		}
+	realRoot := realPathWithin(filepath.Clean(root))
+	realAbs := realPathWithin(abs)
+	if realRoot != "" && realAbs != "" && hasProtectedGitSegment(realRoot, realAbs) {
+		return true
 	}
 	return false
 }

@@ -153,6 +153,52 @@ void HarnessApp::RunFoldProbe() {
     }
 
     m_probeState.foldProbeLog.push_back(std::move(rec));
+
+    // ── 次级步骤折叠校验（仅正臂）────────────────────────────
+    if (foldIdx != static_cast<size_t>(-1)) {
+        FoldProbeRec stepRec;
+        stepRec.phase = "step-fold";
+        ToggleTurn(foldIdx);   // 展开第一回合 ⇒ 露出次级步骤条（但成员默认收起）
+
+        size_t firstStepIdx = static_cast<size_t>(-1);
+        size_t stepBarsVisible = 0;
+        size_t stepMembersHidden = 0;
+        for (const RowRec& r : m_sess->rows) {
+            const bool vis = r.panel && r.panel->IsVisible();
+            if (r.stepFoldBar && vis) {
+                ++stepBarsVisible;
+                if (firstStepIdx == static_cast<size_t>(-1)) firstStepIdx = r.timelineIdx;
+            }
+            if (r.stepFoldable && r.stepFoldHidden && !vis) ++stepMembersHidden;
+        }
+        size_t expandedStepMembers = 0;
+        if (firstStepIdx != static_cast<size_t>(-1)) {
+            ToggleStep(firstStepIdx);
+            for (const RowRec& r : m_sess->rows) {
+                if (r.stepFoldable && r.panel && r.panel->IsVisible()) ++expandedStepMembers;
+            }
+            ToggleStep(firstStepIdx);   // 收回
+        }
+        const size_t rowsAfterStep = m_sess->rows.size();
+        ToggleTurn(foldIdx);   // 收回第一回合，恢复初始状态
+
+        stepRec.folds = stepBarsVisible;
+        stepRec.hiddenRows = stepMembersHidden;
+        stepRec.expandRestores = expandedStepMembers;
+        stepRec.rowsBefore = rec.rowsBefore;
+        stepRec.rowsAfter = rowsAfterStep;
+        stepRec.matched = (stepBarsVisible >= 1 && stepMembersHidden >= 1 &&
+                           expandedStepMembers > 0 && rowsAfterStep == rec.rowsBefore);
+        if (!stepRec.matched) {
+            char note[256];
+            std::snprintf(note, sizeof(note),
+                          "stepBars=%zu stepHidden=%zu expandedMembers=%zu rows=%zu->%zu",
+                          stepBarsVisible, stepMembersHidden, expandedStepMembers,
+                          rec.rowsBefore, rowsAfterStep);
+            stepRec.note = note;
+        }
+        m_probeState.foldProbeLog.push_back(std::move(stepRec));
+    }
     m_probeState.foldProbeDone = true;
 }
 

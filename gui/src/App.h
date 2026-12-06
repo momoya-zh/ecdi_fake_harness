@@ -251,6 +251,8 @@ private:
         ECDI::TextBox* settingsMaxOut = nullptr;   // 输出上限 max_tokens（数字）
         ECDI::TextBox* settingsThinkingStyle = nullptr;  // 思考协议风格（reasoning_effort / thinking / enable_thinking）
         ECDI::TextBox* settingsPermissionMode = nullptr; // v6：默认权限模式（ask / edit）
+        ECDI::TextBox* settingsAllowReadOnlyCmds = nullptr; // v6：只读 git 命令自动放行（off / on）
+        ECDI::TextBox* settingsLiveStepFold = nullptr;      // v6：运行中次级折叠（b1 / b2）
         ECDI::TextBox* settingsThinkingEffort = nullptr; // 默认思考开关/强度（off / on / low / medium / high）
         ECDI::Panel* settingsProviderList = nullptr; // 提供商行容器（RebuildSettingsProviderList）
         // ★★ v4 第三步（2026-10-27）：编辑目标那一家的**模型子列表**容器。
@@ -356,6 +358,13 @@ private:
         ECDI::Panel* agentTaskBanner = nullptr;   // 子代理视图顶部的任务与状态卡（m_content 子节点）
         ECDI::Label* agentTaskTitle = nullptr;
         ECDI::Label* agentTaskBody = nullptr;
+        // ★★ 2026-12-05（T2）：输入框上方停靠的待办清单条（默认隐藏，仅当模型调用 todo_write 且有有效清单时显形）
+        ECDI::Panel* dockedTodoBar = nullptr;
+        ECDI::Panel* dockedTodoCard = nullptr;
+        ECDI::Button* dockedTodoHeader = nullptr;
+        ECDI::Button* dockedTodoDismiss = nullptr;
+        ECDI::ScrollView* dockedTodoScroll = nullptr;
+        ECDI::Label* dockedTodoBody = nullptr;
         // ★★ 2026-11-22（方案 B）：输入框上方停靠的待确认权限条（默认隐藏，有未答 ask 且在交互态时显形）
         ECDI::Panel* dockedAskBar = nullptr;
         ECDI::Panel* dockedAskCard = nullptr;
@@ -428,6 +437,9 @@ private:
     std::unique_ptr<ECDI::Widget> BuildSettingsSheet();
     void BuildTranscriptViewport(std::unique_ptr<ECDI::Widget> settingsSheet,
                                  std::unique_ptr<ECDI::Widget> previewSheet);
+    void BuildDockedTodoBar();
+    void LayoutDockedTodoBar();
+    void RefreshDockedTodoBar();
     void BuildDockedAskBar();
     void LayoutDockedAskBar();
     void RefreshDockedAskBar();
@@ -507,7 +519,7 @@ private:
     //   ★ 与 `rows` 的**不变量**：两表**等长且同序**（`rows[i].timelineIdx == i`）。
     //     这条不变量可机检，构建期由 `AddRow` 保证，重建期由 `MaterializeRows` 保证。
     struct TimelineEntry {
-        enum class Kind { Block, Notice, Ask, Fold };
+        enum class Kind { Block, Notice, Ask, Fold, StepFold };
         Kind kind = Kind::Block;
         // Block ⇒ 块 id（delta/block_end 回查）；Ask ⇒ 协议 ask 的 id（answer 回执用）；
         // Notice ⇒ 空（通知没有标识——它本来就不是协议对象）。
@@ -561,9 +573,15 @@ private:
         //     它是"收起"的把手），所以切换只翻 `foldHidden`，不增删条目。
         bool foldable = false;         // 属于回合过程（折叠时会被隐藏）
         bool foldHidden = false;
-        // 以下仅 `user` / `Kind::Fold` 条目使用：
+        // 以下仅 `user` / `Kind::Fold` / `Kind::StepFold` 条目使用：
         bool turnCollapsed = true;     // user 条目：这个回合现在是折叠的
-        std::string foldSummary;       // Fold 条目：摘要条文案（算好的结果，不在渲染时现算）
+        std::string foldSummary;       // Fold / StepFold 条目：摘要条文案（算好的结果，不在渲染时现算）
+        // ★★ 2026-12-05：次级折叠（Agent Step）
+        bool stepFoldable = false;     // 属于某个可次级折叠的步骤
+        bool stepFoldHidden = false;   // 当前因所在步骤折叠而隐藏
+        bool stepCollapsed = true;     // 锚点条目（步内第一条真实条目）：该步骤是否折叠
+        bool stepUserToggled = false;  // 锚点条目：用户手动点过，不再由 B1/B2 自动改写
+        bool stepRunning = false;      // StepFold 条目：本步仍在运行（B2 下转 spinner）
     };
 
 
@@ -630,6 +648,10 @@ private:
         //     模型会让 A==B 恒等，折叠这类"该可见的行没显示"的缺陷就再也测不出来了。
         bool foldable = false;                    // 本行属于回合过程（可被折叠）
         bool foldHidden = false;
+        bool stepFoldable = false;                // 本行属于次级步骤（可被步骤折叠）
+        bool stepFoldHidden = false;
+        bool stepFoldBar = false;                 // 本行就是次级步骤摘要条（Kind::StepFold）
+        bool stepRunning = false;                 // 次级步骤摘要条是否正在运行中
         bool tabHidden = false;                   // 当前子代理选项卡过滤隐藏（与 foldHidden 正交）
         // ★ 2026-12-05（待办清单）：本行因「不是最后一条 todo_write」而隐藏。
         //   ★ 必须是**行级标志**而不是只 SetVisible(false)：`Relayout` 的
@@ -965,6 +987,10 @@ private:
         std::string permissionMode = "ask";
         std::string pendingModeId;    // 已发出未确认的切换请求 id（I15 在途）
         std::string queuedMode;       // running/waiting 时排队；state 回 idle 后发出
+        std::string liveStepFold = "b1";   // 次级折叠模式：b1（当前步展开）/ b2（连当前步也收起）
+        bool todoBarExpanded = false;      // T2：浮动待办条是否展开完整清单
+        bool todoBarDismissed = false;     // T2：用户手动收起/关闭当前清单，新清单到达时复位
+        std::string todoBarLastCallId;     // T2：最近一次已生效的 todo_write id
         int ctxCapacity = 0;             // 当下分母：hello.context ⇒ usage.context ⇒ model ack 逐级覆盖
         std::string pendingModelId;      // 已发出未确认的切换请求 id（I11 在途）
         std::string queuedModelProvider; // running/waiting 时排队；state 回 idle 后发出
@@ -1194,6 +1220,11 @@ private:
     void ToggleTurn(size_t foldIdx);
     // 摘要条的控件构造（`Kind::Fold` 的渲染）。
     std::unique_ptr<ECDI::Widget> BuildFoldRow(const TimelineEntry& entry, RowRec& rec);
+    // ★★ 2026-12-05：次级折叠（Agent Step）——按「思考/中间回复 + 工具调用波次」切分
+    std::string StepSummary(const std::vector<size_t>& members, int stepNo, bool running) const;
+    void ToggleStep(size_t stepFoldIdx);
+    std::unique_ptr<ECDI::Widget> BuildStepFoldRow(const TimelineEntry& entry, RowRec& rec);
+    void FlushPendingFolding();
     // 可折叠行的点击回调绑定（构建期与重建期共用；含「写回条目」这一步）。
     //   ★★ 2026-10-27：形参从 `(const Block&, RowRec&)` 收成 `(RowRec&)`——
     //     `Block` 那一版只被 `(void)` 掉，而权限门行没有 Block（来自
@@ -1887,6 +1918,7 @@ private:
     bool m_summaryWritten = false;
     std::string m_backendName = "gdi";             // 实际运行的后端（GL 就绪检查后定；摘要用）
     bool m_liveUiDirty = false;
+    bool m_foldDirty = false;
     bool m_liveStructuralDirty = false;
     std::chrono::steady_clock::time_point m_lastLiveUiFlush{};
     int m_lastInspW = -1;

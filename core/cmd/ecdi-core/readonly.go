@@ -48,7 +48,7 @@ var gitReadOnlySubs = map[string]bool{
 //   - `--no-index`：读写工作区外的任意路径；
 //   - 其余（`--git-dir` 等）是全局选项，按语法本到不了这里，列出只为纵深防御。
 var forbiddenGitOptPrefixes = []string{
-	"-p", "--patch", "--output", "--ext-diff", "--textconv", "--no-index",
+	"-p", "-u", "--patch", "--output", "--ext-diff", "--textconv", "--no-index",
 	"--paginate", "--git-dir", "--work-tree", "--exec-path", "--upload-pack",
 	"--receive-pack",
 }

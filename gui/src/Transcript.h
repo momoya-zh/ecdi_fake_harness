@@ -32,6 +32,8 @@ struct Block {
     //   ★ 放在 `block_end` 而非 `block_start` 是协议的决定：token 数只有内容产完才知道。
     long long tokens = 0;
     bool ended = false;
+    bool hadAsk = false;       // v7：本 tool_call 是否触发过 ask 门
+    bool autoAllowed = false;  // v7 §3.15：write_file/edit_file 未经 ask 自动放行且成功
     // ★★ 协议 v5 §3.3（2026-11-04）：子代理归属（**可选字段**）。
     //   `agentId` 空 = 根代理的块（v3/v4 的每一块都是这样）。
     //   `parentId` = 发起这次委派的 `tool_call` 块 id（I13）；只在带 agent 时有意义。
@@ -145,6 +147,7 @@ private:
     size_t m_agentViolations = 0;                // ★ v5 I12 的 GUI 侧记账
     long long m_lastSeq = -1;
     bool m_seenSeq = false;
+    bool m_hasPermissionCap = false;
 };
 
 // ── Markdown 管道表格数据结构与纯函数解析器（富内容二期）─────────────────────

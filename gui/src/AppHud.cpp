@@ -201,7 +201,7 @@ void HarnessApp::Relayout() {
             if (r.panel) {
                 // ★ 2026-12-05：清单合并隐藏（todoHidden）与折叠同属"不占位"。
                 r.panel->SetVisible(inAgentTab ? (!r.tabHidden && !r.todoHidden)
-                                              : (!r.tabHidden && !r.foldHidden && !r.todoHidden));
+                                              : (!r.tabHidden && !r.foldHidden && !r.stepFoldHidden && !r.todoHidden));
                 if (r.panel->GetHeight() != kListRowHeight) {
                     r.panel->SetSize(layoutW, kListRowHeight);
                 }
@@ -239,7 +239,8 @@ void HarnessApp::Relayout() {
         //   `if (r.panel && !IsVisible()) SetVisible(true)`，那是给"折叠解除"准备的，
         //   漏了它就会把被合并的旧清单行重新翻出来（每重排一次翻一次）。
         const bool rowHidden =
-            inAgentTab ? (r.tabHidden || r.todoHidden) : (r.tabHidden || r.foldHidden || r.todoHidden);
+            inAgentTab ? (r.tabHidden || r.todoHidden)
+                       : (r.tabHidden || r.foldHidden || r.stepFoldHidden || r.todoHidden);
         // ★★ 2026-11-06（回合级折叠）：被折叠过程行**不参与排版**，`y` 也不推进。
         //   ★ 为什么必须在这里跳过、而不是只靠 `SetVisible(false)`：`ListLayout`
         //     会跳过不可见子控件（那是 list 模式那半边的全部理由），但 autosize
@@ -290,20 +291,21 @@ void HarnessApp::Relayout() {
             rowH = r.cachedRowH;
             if (r.panel) {
                 const bool isChatBubble =
-                    (!r.foldBar && !r.tool && !r.reasoning && !r.ask && !r.hasMarkdown);
+                    (!r.foldBar && !r.stepFoldBar && !r.tool && !r.reasoning && !r.ask && !r.hasMarkdown);
                 const int px = (isChatBubble && r.alignRight)
                                    ? (canvasX + innerW - r.cachedBubbleW)
                                    : canvasX;
                 r.panel->SetPosition(px, y);
             }
-            if (r.foldBar) {
+            if (r.foldBar || r.stepFoldBar) {
                 y += rowH + kRowGap;
                 continue;
             }
-        } else if (r.foldBar) {
+        } else if (r.foldBar || r.stepFoldBar) {
             if (r.headerBtn) {
-                r.headerBtn->SetSize(std::max(80, innerW - 2 * kRowPadX), kHeaderH);
-                r.headerBtn->SetPosition(kRowPadX, 2);
+                const int leftPad = r.stepFoldBar ? (kRowPadX + 8) : kRowPadX;
+                r.headerBtn->SetSize(std::max(80, innerW - leftPad - kRowPadX), kHeaderH);
+                r.headerBtn->SetPosition(leftPad, 2);
             }
             rowH = 2 + kHeaderH + 2;
             if (r.panel) {
@@ -877,6 +879,7 @@ void HarnessApp::Relayout() {
     //   「跳到最新」的几何与显隐跟着刷新一次（Relayout 覆盖 resize/侧栏/菜单/
     //   设置切换等全部几何路径）。
     RefreshJumpButton();
+    LayoutDockedTodoBar();
     LayoutDockedAskBar();
     // ★★ P4 Phase C：空状态引导的宽度跟随（resize/侧栏切换后重摆）。
     RefreshEmptyGuide();
@@ -959,6 +962,7 @@ void HarnessApp::FollowTailIfPinned(bool wasPinned) {
     // ★★ P4 Phase A：填行/重排后顺手刷新「跳到最新」——本函数的调用点天然
     //   覆盖所有内容增长路径（tick 填行 / Relayout / 切会话重建），无需另铺。
     RefreshJumpButton();
+    LayoutDockedTodoBar();
     LayoutDockedAskBar();
 }
 
@@ -1130,6 +1134,8 @@ void HarnessApp::AdvanceThinkingSpinners() {
         bool want = false;
         if (r.reasoning) {
             want = !r.ended;
+        } else if (r.stepFoldBar) {
+            want = r.stepRunning;
         } else if (r.tool) {
             bool jobRunning = false;
             if (!r.blockId.empty()) {

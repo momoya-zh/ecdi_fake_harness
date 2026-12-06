@@ -38,6 +38,30 @@ bool Transcript::OnLine(const std::string& jsonLine, std::string& error) {
         m_seenSeq = true;
     }
 
+    if (t == "hello") {
+        m_hasPermissionCap = false;
+        if (const json::Value* caps = m_last.Find("caps"); caps && caps->IsArray()) {
+            for (const auto& c : caps->array) {
+                if (c.IsString() && c.text == "permission") {
+                    m_hasPermissionCap = true;
+                    break;
+                }
+            }
+        }
+        return true;
+    }
+
+    if (t == "ask") {
+        for (size_t i = m_order.size(); i-- > 0;) {
+            auto bit = m_blocks.find(m_order[i]);
+            if (bit != m_blocks.end() && bit->second.kind == "tool_call" && !bit->second.ended) {
+                bit->second.hadAsk = true;
+                break;
+            }
+        }
+        return true;
+    }
+
     if (t == "block_start") {
         const std::string id = m_last.GetString("id");
         if (id.empty() || m_blocks.count(id) != 0) {
@@ -135,6 +159,11 @@ bool Transcript::OnLine(const std::string& jsonLine, std::string& error) {
         //   ★ **绝不用字符数兜底**——那是编造读数（本项目纪律：不把没测到的写成测到了）。
         it->second.tokens = static_cast<long long>(m_last.GetNumber("tokens", 0.0));
         it->second.ended = true;
+        if (it->second.kind == "tool_call" &&
+            (it->second.name == "write_file" || it->second.name == "edit_file") &&
+            it->second.ok && !it->second.hadAsk && m_hasPermissionCap) {
+            it->second.autoAllowed = true;
+        }
         return true;
     }
 
@@ -181,7 +210,7 @@ bool Transcript::OnLine(const std::string& jsonLine, std::string& error) {
     //   被计成 unknownTypes（那会在 I5 通知里把正常 v6 流报成"未知类型"）。
     static const char* kKnown[] = {"hello", "state", "block_start", "delta", "block_end",
                                    "ask", "usage", "error", "workspace", "bye", "model", "agent",
-                                   "job"};
+                                   "job", "mode"};
     bool known = false;
     for (const char* k : kKnown) known = known || (t == k);
     if (!known) {

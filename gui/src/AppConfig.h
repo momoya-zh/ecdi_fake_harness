@@ -93,6 +93,10 @@ struct AppConfig {
     //   会话内的切换只改当前会话，不改这里——「默认」与「这一轮用什么」是两件事。
     //   未知值在 Load 时一律回落 ask（配置层不猜更宽松的档）。
     std::string permissionMode = "ask";
+    // ★ v6 增补：只读 git 命令自动放行（`--allow-readonly-commands`），默认关。
+    bool allowReadOnlyCmds = false;
+    // ★ v6 增补：运行中次级折叠默认模式（"b1"=当前步展开、已完成收起；"b2"=连当前步也收起）。
+    std::string liveStepFold = "b1";
 
     // ── 布局与窗口尺寸记忆 ──
     //   ★ 2026-11-01（收口「太空」）：默认值从 1360×860 收到 1180×800。

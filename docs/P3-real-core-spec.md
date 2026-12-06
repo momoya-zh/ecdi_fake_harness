@@ -192,15 +192,14 @@ prompt(text, client_id)
 `run_command`、MCP、其它工具**任何档都逐次过 ask 门**；`--allow-tools` 与
 只读命令白名单（§4.3.1）独立生效，互不替代。
 
-**`.git/` 例外**（硬编码）：目标路径解析失败或含 `.git` 段 ⇒ 回到 ask。理由：
+**`.git/` 例外**（硬编码）：目标路径解析失败或含 `.git` 段（逻辑路径 + 真实路径双重判定，并归一 Windows 尾点/尾空格）⇒ 回到 ask。理由：
 hooks / config 可被写成可执行代码，不属于「改源码」授权覆盖的范围。
 
 **运行期切换**：gui→core `mode` 请求仅 `idle` 合法（GUI 排队），core 无论成败
 都回 `mode` 确认：成功回已采用档、失败回**当前仍在生效**的档（I15）。
 未知档位值 ⇒ `ok:false` + message，**不断流、不拒连**（未来加档不炸旧 GUI）。
 
-**启动期**：`--permission-mode` 未知值启动即退出（exit 2），不静默回落 ask——
-拼错的 `edti` 若被当成 ask，用户会以为自己在自动档、实际每条都在弹窗。
+**启动期**：`--permission-mode` 未知值在 `newSession` 之前启动即退出（exit 2），不静默回落 ask，且 `hello.permission` 严格反映真实初始档位。
 
 **判据**：`permission_test.go`（路径保护表 / skipAskReason 单变量 / `handleModeSwitch`
 成功与四种失败 / E2E 写盘两臂）；GUI 侧 `--perm-probe` 守 cap 门控与确认→文案。
@@ -273,8 +272,8 @@ hooks / config 可被写成可执行代码，不属于「改源码」授权覆�
 | core 状态 | **零状态**。清单的唯一真相 = 转录里**最后一条合法** `todo_write` 的 `args`。core 存副本会在切会话/重启/回放时出现两份真相 |
 | fail-closed | 缺字段 / `todos` 为 `null` / 非数组 / 单项非对象 / `content` 空 / 未知 `status` / 超 50 项 ⇒ 整批拒绝，`tool_result ok:false` + 中文原因。**不做「跳过坏项保留好项」**——半份清单比没有更误导 |
 | `null` ≠ `[]` | `null` 与「字段缺失」都算错误，只有显式 `[]` 才是清空（否则一次参数拼错的调用会静默抹掉清单） |
-| GUI 侧 | `AppTranscript.cpp` 按 `name == "todo_write"` 早退到 `BuildTodoRow`（与工具行**同构**：标题按钮 + CollapsiblePanel），正文多行 + 逐行 span（完成项置灰 + 删除线） |
-| 合并语义 | 每次覆盖在转录里留「call + result」两块（append-only 不变），**显示层**只保留最后一条可解析的清单；非法那次自己保持可见（错误要看得到），但**不**顶掉有效清单 |
+| GUI 侧 | T2 停靠浮动待办条（`dockedTodoBar`，位于输入卡上方、仅在模型调用且未清空/未关闭时按需显形，支持展开/收起）；合法 `todo_write` 的 call/result 在转录流中隐藏，非法调用保留可见（`参数无效` + 原始 `args`） |
+| 上下文防爆 | `maskHistory` 保留**最后一条** `todo_write` 调用参数原文不被折叠 |
 | 回合折叠 | `todo_write` 的 call/result **不参与回合折叠**（`RetagTurns` 里排除）：清单的价值正是事后看整体进度，被收进摘要条就什么都不剩 |
 | 判据 | core：`todo_test.go`（正负表 + 边界 + 摘要 + 免 ask A/B + 根代理独有）；GUI：`--todo-probe` 4 相；协议：`fixtures/todo/todo-session.jsonl`（结构基线 8/4/24） |
 | ★ 不可机检的边界 | 删除线：`TextWidget` 的 span 状态查询（`HasActiveSpans` / `SpansActiveForLayout`）在 ECDI 侧是 **protected**，无公开读法 ⇒ 探针只断言「三种状态符号齐备」，**不**假装测了删除线 |
