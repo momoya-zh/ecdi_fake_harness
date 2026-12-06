@@ -12,7 +12,7 @@
 
 A **tool-using LLM agent runtime in Go** (`ecdi-core`): streaming tool-call aggregation, `ask` permission gates with unified diff previews, workspace-pinned file tools, a Windows L1 command sandbox (Job Object + restricted token), parallel sub-agents, background jobs with incremental output, an MCP host (stdio + Streamable HTTP + legacy SSE), multi-provider switching with Windows Credential Manager storage, and a credential-free `--provider=script` mode. ~11.4k non-test lines of Go (plus 17 test files), **zero third-party dependencies**.
 
-The client (`harness_gui`) is a native Windows C++20 desktop app built externally against **ECDI**. The two halves communicate over a **versioned JSONL protocol** (`v7`, invariants `I1–I15`, executable validator). A scripted `fake-core` drives the exact same client for deterministic regression — **41 GUI probes, 25 protocol fixtures, and 160 archived eval readings** under [`evals/`](evals/).
+The client (`harness_gui`) is a native Windows C++20 desktop app built externally against **ECDI**. The two halves communicate over a **versioned JSONL protocol** (`v7`, invariants `I1–I15`, executable validator). A scripted `fake-core` drives the exact same client for deterministic regression — **41 GUI probes, 26 protocol fixtures, and 160 archived eval readings** under [`evals/`](evals/).
 
 **Honest limits:** Building `harness_gui` from source requires a self-built ECDI install prefix (`find_package(ECDI CONFIG REQUIRED)`, not vendored). Prebuilt Windows x64 binaries ([`docs/release-v0.1.0.md`](docs/release-v0.1.0.md)) avoid MSVC/ECDI setup, while live model runs require an OpenAI-compatible endpoint and API key. Protocol validation, Go tests, and `--provider=script` need neither ECDI nor an API key.
 
@@ -120,7 +120,7 @@ cd ..
 | 能力 | 落点 | 行为与边界 |
 |---|---|---|
 | **工具循环与传输容错** | `session.go` / `agent.go` / `llm.go` | 流式 `delta` 聚合为 `tool_calls` 回灌模型，支持单轮多工具调用；遇 HTTP/2 协议/帧错误自动降级 HTTP/1.1 重试 |
-| **权限模式** | `permission.go`（协议 v7 §3.15） | `ask` / `edit` 两档，运行期可切（仅 `idle`，GUI 排队）；`edit` **只**放行 `write_file` / `edit_file`（工作区内且不在 `.git/` 下），命令与 MCP 仍逐次确认；默认值存 `config.json`（v6），新会话按它拉起 core |
+| **权限模式** | `permission.go`（协议 v7 §3.15） | `plan` / `ask` / `edit` / `auto` 四档，运行期可切（仅 `idle`，GUI 排队）：`plan` 只读裁表并硬拒写/命令/MCP；`edit` 只放行工作区内非 `.git/` 写工具；`auto` 强绑 L1 沙盒 + 工作区 `cwd` + 破坏性/越界命令词法护栏（命中仍 ask，MCP 仍 ask）；默认值存 `config.json`（v6），新会话按它拉起 core |
 | **待办清单** | `todo.go`（协议零改动） | `todo_write` 整表覆盖（`pending` / `in_progress` / `completed`，≤50 项，`[]` = 清空）；**免 ask**且不进 `--allow-tools` 默认名单（纯显示，不扩大授权面）；非法输入整批 `ok:false`（`null` ≠ `[]`）；**core 零状态**——唯一真相是最后一条合法调用的 `args` |
 | **ask 权限门** | `tools.go` | 只读四件（`read_file` / `list_dir` / `find_files` / `grep`）默认免 ask，`--allow-tools` 可改写名单（`--allow-tools=` 恢复全 ask），写工具与命令留门内；`--allow-readonly-commands` 可再放行只读 git 查询（`status` / `rev-parse` / `ls-files` / `log`，纯字符串白名单、fail-closed），其余命令仍 ask；提案卡附 unified diff 与完整作用域 |
 | **路径约束** | `tools.go` | 按解析后的真实路径钉在工作区内，拒绝 `..` 逃逸、根外绝对路径及指向外部的符号链接 / junction |
@@ -139,7 +139,7 @@ cd ..
 | **转录与富内容** | 流式增量渲染；Markdown 块级（标题 / 代码块 / 列表 / 引用 / 分隔线 / 表格）+ 行内**粗体 · 斜体 · 删除线 · 行内 code（带底色）· 链接（点击打开）** + **脚注** + **`$…$` 行内公式与 `$$…$$` 二维公式**；思维链默认折叠；回答结束后**回合级折叠**（`› 已完成 · N 步 · X.Xs`，展开/收起行数不变）；正文可选中复制（`--selectable-rows`）及按块 / 全部复制 |
 | **输入与审批交互** | **版心对齐的单行浮卡输入区**（随正文版心同宽、折行自动长高、按钮并排底对齐、提示行外置卡片下方）；文件导入暂存（拷入 `<ws>/.ecdi/imports/`，>10MB 或无工作区拒绝）；ask 提案卡（unified diff + 作用域 + 审批留痕）；顶栏模型 / 思考 chip 切换（窄窗 `<1000px` 自动收起思考 chip）与上下文用量环；全局快捷键（`Ctrl+B` 侧栏 / `Ctrl+I` 检视栏 / `Ctrl+,` 设置 / `Ctrl+N` 新建 / `Ctrl+M` 模型 / `Ctrl+Shift+D` 视图模式 / `Esc` 逐层退出） |
 | **多会话与检视** | 多会话创建、切换、归档、删除与持久化恢复；工作区租约、真实目录列表与文件只读预览；子代理缩进与连续归属轨道 + 检视栏代理 / MCP / 模型卡；浅色 / 深色运行期整树重建；**用户模式 ↔ 开发者模式**分流；最小窗口尺寸 880×460（框架拦截不回弹） |
-| **权限档位** | 输入卡下方提示行最左的 `写入：需确认` / `写入：自动`——仅在 core 声明 `caps.permission` 时出现；点击 → `mode` 请求 → **收到确认后**才改文案（不乐观更新）；设置面板可配「默认权限模式」「只读 git 命令自动放行」与「运行中次级折叠默认（`b1`/`b2`）」 |
+| **权限档位** | 输入卡下方提示行最左的 `模式：规划` / `写入：需确认` / `写入：自动` / `模式：全自动`——仅在 core 声明 `caps.permission` 时出现；点击弹出 4 档浮层 → `mode` 请求 → **收到确认后**才改文案（不乐观更新）；设置面板可配「默认权限模式」「只读 git 命令自动放行」与「运行中次级折叠默认（`b1`/`b2`）」 |
 | **待办与次级折叠** | 输入卡上方按需停靠的浮动待办条（T2：不用即隐，流内合法 `todo_write` 隐去、非法保留可见）；按 Agent Step 切分的次级折叠（方案 B：已完成步默认收起，当前步默认 `b1` 展开 / 可配 `b2` 收起，未决 `ask` 永不隐藏），嵌套于一级回合折叠内 |
 | **异步管线与可观测性** | 读线程经 `Application::PostToUi` 异步唤醒（UI 线程阻塞 `0µs`，取代旧 8ms 轮询）；`seq` 缺口（I4）与未知 `kind`（I8）显式提示；内建 41 个 `--*-probe` 机读探针与活树指针不变量校验 |
 
@@ -157,7 +157,7 @@ cd ..
 
 | 目录 | 职责与规模 |
 |---|---|
-| [`protocol/`](protocol/) | **唯一协议契约**：[`PROTOCOL.md`](protocol/PROTOCOL.md)（v7）+ `fixtures/`（**25 份**夹具：13 正向 + 12 hostile）+ [`validate.py`](protocol/validate.py) + 4 个确定性生成脚本 |
+| [`protocol/`](protocol/) | **唯一协议契约**：[`PROTOCOL.md`](protocol/PROTOCOL.md)（v7）+ `fixtures/`（**26 份**夹具：14 正向 + 12 hostile）+ [`validate.py`](protocol/validate.py) + 4 个确定性生成脚本 |
 | [`gui/`](gui/) | 独立 CMake 工程 `harness_gui`——ECDI 外部消费者；**77 个源文件 / ~43.5k 行**（按主题拆分） |
 | [`core/`](core/) | [`cmd/ecdi-core`](core/cmd/ecdi-core) + `internal/{wire,memory,contextlog}` = **真 Core**（**~12.8k 行非测试 Go（35 文件）+ 20 份测试文件**）；根目录 `*.go` = **假 Core**（**~1k 行 / 3 文件**） |
 | [`evals/`](evals/) | **160 份**轮级机器可读 JSON 评估读数（唯一正式归档落点；临时调试读数在 gitignored `.scratch/`） |
@@ -246,7 +246,7 @@ cd ..
 </details>
 
 <details>
-<summary>展开查看：25 份协议夹具（13 正向/基线 + 12 Hostile）与 4 个生成脚本</summary>
+<summary>展开查看：26 份协议夹具（14 正向/基线 + 12 Hostile）与 4 个生成脚本</summary>
 
 所有夹具位于 [`protocol/fixtures/`](protocol/fixtures/)。其中 `hostile` 夹具必须声明与其待测不变量匹配的协议版本，否则会被版本门豁免成空转：
 
@@ -261,6 +261,7 @@ cd ..
 | `fixtures/proposal/write-edit-run-asks.jsonl` | v5/v6 | write/edit diff、run 作用域与 MCP 参数提案卡 |
 | `fixtures/todo/todo-session.jsonl` | v7 | `todo_write` 三次整表覆盖（第三次 `status` 非法）+ 对应 `tool_result`：合并显示 / 标题进度 / 非法不顶掉（`--todo-probe` 基线） |
 | `fixtures/permission/mode-switch.jsonl` | v7 | `hello.permission` + `mode` 成功/失败确认（I15 正向基线） |
+| `fixtures/permission/mode-plan-auto.jsonl` | v7 | `hello.permission="plan"` + `mode ok:true mode:"auto"` + 未知档回 `ok:false`（I15 扩档基线） |
 | `fixtures/hostile/mode-bad-ack.jsonl` | v7 Hostile | I15：`ok:true` 带未知档 / `ok` 非布尔 / `ok:false` 缺 `message` / id 重复 / 非 idle 成功 |
 | `fixtures/mcp/status.jsonl` | v6 | `hello.mcp` 正常（含 HTTP）、失败与禁用服务状态 |
 | `fixtures/jobs/background-task.jsonl` | v6 | `job start/output/end` + `job_output` / `job_kill` |
@@ -315,7 +316,7 @@ cd ..
 
 - **协议与验证**：JSONL `v7`（I1–I15）、25 份正负夹具、41 个 GUI 探针、`tools/regress.py` 全量门（含 `deadWidgetRefs` 活树不变量硬门）与 160 份 [`evals/`](evals/) 归档读数全部就位。
 - **Agent Core**：OpenAI 兼容多提供商热切换、路径约束 + ask 权限门 + Windows L1 沙盒、v5 子代理委派、v6 后台作业（含 GBK→UTF-8 转码）、stdio/HTTP/SSE MCP Host、三级上下文压缩、会话持久化及无凭据 `--provider=script` 全链路打通。
-- **权限模式（协议 v7）**：`ask` / `edit` 两档已可用——`edit` 只放行工作区内的 `write_file` / `edit_file`（`.git/` 除外），命令与 MCP 仍逐次确认；输入卡提示行的档位控件由 `caps.permission` 门控，设置面板可配默认档（`config.json` v6），切换走 `mode` 请求 + 确认（I15），运行期只在 `idle` 生效。
+- **权限模式（协议 v7）**：`plan` / `ask` / `edit` / `auto` 四档已全部可用——`plan` 只读规划（裁表并硬拒写/命令/MCP）；`edit` 只放行工作区内非 `.git/` 写工具；`auto` 强绑 L1 沙盒 + 工作区 `cwd` + 破坏性/越界命令词法护栏（删除/破坏命令与 MCP 仍逐次确认）；输入卡提示行档位控件由 `caps.permission` 门控，点击弹出 4 档浮层，设置面板可配默认档（`config.json` v6），切换走 `mode` 请求 + 确认（I15），运行期只在 `idle` 生效。
 - **桌面 GUI**：P1 / P1.5 / P4（A–K）落地（版心对齐单行浮卡 Composer、顶栏模型/思考 chip、用户模式 ↔ 开发者模式分流、回合级折叠、Markdown 块级+内联+表格、文件导入暂存、ask 提案卡、子代理连续归属竖线、后台作业卡、MCP 状态面）；**富内容第三波**（脚注、`$…$` / `$$…$$` 公式的 2D 排版、删除线、行内链接与 span 点击）与**界面收口**（overlay 下拉菜单、矢量主题图标、键盘导航、用户模式可选中行）已上线；`TODO-06` / `TODO-07` 非拥有指针生命周期隐患已修复并通过 Release + ASAN 双构建验证。
 - **预编译发布包**：`tools/make-dist.py` 可产出与校验 `dist/ecdi-harness-0.1.0-win64.zip`（含双 Core、GUI、样例夹具与许可证声明）。
 
@@ -327,7 +328,7 @@ cd ..
 | **GitHub Release 上传** | `v0.1.0` 打包与本地自检已就绪，上传对外发布由人工执行 |
 | **真模型质量基线读数** | [`tools/agent-eval/`](tools/agent-eval/) 16 任务矩阵 + 5 负对照变异体已完成 mock 校准，待接真实 API Key 跑 `--mode=live` 归档真模型读数 |
 | **后续功能与框架对齐** | MCP `notifications/progress` 进度往返与 GUI 进度面待做（OAuth 动态注册已拍板不做）；ECDI 侧仅剩 `REQ-19-B`（shell 打开文件）待框架排期，`REQ-21`~`REQ-25` 已全部闭合 |
-| **权限模式后续档位** | v7 只有 `ask` / `edit`；`plan`（只读出方案）与 `auto`（写+命令自动，强制 L1 + 工作区监禁）待做，`auto` 必须与世界删除操作永远 ask 一起设计 |
+| **权限模式后续档位** | ✅ **已补齐（2026-12-06）**：`plan`（只读裁表+硬拒）与 `auto`（L1 沙盒硬前置+工作区监禁+破坏性命令回 ask）已与 `PermissionPopup` 浮层一并落地 |
 | **`evals/` 归档口径** | 最新归档为 2026-12-01（160 份）；12-02 / 12-04 两轮（REQ-21~25、公式渲染）只有账本 §6 的文字读数，未落 JSON —— 归档口径仍待拍板 |
 
 > 命名说明：仓库名里的 `fake` 源于建仓初期。改名涉及克隆地址与外部链接变更，保持现状由维护者自行决定。

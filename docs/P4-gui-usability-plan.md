@@ -289,31 +289,29 @@ m_devMode = m_options.devMode || !m_options.firstRun || m_options.HasAnyProbe();
 
 `--grow / --import / --resize / --overlay / --model / --valign / --mode` 全绿（`ctx-denominator` 为 live 专用 designed-red），外加肉眼一条：1120 窗口下卡片与正文左缘对齐、宽窗口下卡片不再顶到检视栏。
 
-## 16. Phase L —— 权限档位指示（★ 2026-12-05，协议 v7）
+## 16. Phase L —— 权限档位指示（★ 2026-12-05 / 12-06 扩档，协议 v7）
 
-**诉求**：`edit` 档意味着「写文件不再弹窗」，这件事必须在界面上**一直看得见**，
+**诉求**：`edit`/`auto` 档意味着部分写入或命令不再弹窗，这件事必须在界面上**一直看得见**，
 否则用户不知道自己现在处于哪一档——看不见的自动授权比没有自动授权更危险。
 
 ### 16.1 落点与形态
 
-- 输入卡下方提示行**最左**：`写入：需确认` ⇄ `写入：自动`（宽固定 96，切换不重排）。
+- 输入卡下方提示行**最左**（宽固定 96，切换不重排）：`plan`→`模式：规划`（`kOkDark`）/ `ask`→`写入：需确认`（`kDarkMuted`）/ `edit`→`写入：自动`（`kDarkAccent`）/ `auto`→`模式：全自动`（`kWarnInk`）。
 - **cap 门控**：core 未声明 `caps.permission` ⇒ 整个控件不出现；此时提示行几何
   与 v6 **逐位相同**（旧夹具零漂移，`--grow/--import/--resize` 读数不动）。
-- `edit` 档文案用 accent 色：这一档「不拦你」这件事本身就是信息。
 
 ### 16.2 交互
 
-- 点击 → 发 `mode` 请求 → **收到确认后才改文案**（不乐观更新：失败时回显的是
-  core 当前仍在生效的档）。
-- running/waiting 时点击 → 排队，`state:idle` 后发出（与模型切换同族）。
-- 回放会话（无 core）点击 → 如实提示不可切换，不发请求。
-- 「默认权限模式」在设置面板（`config.json` v6）；会话内切换**只改当前会话**。
+- 点击打开 **`PermissionPopup` 4 档浮层**（`ECDI::OverlayLayer::Normal` + `LightDismissPolicy::PassThrough`，锚定于按钮上方，防止盲切误入 `auto`）→ 选档发 `mode` 请求 → **收到确认后才改文案**（不乐观更新：失败时回显的是 core 当前仍在生效的档）。
+- running/waiting 时选档 → 排队，`state:idle` 后发出（与模型切换同族）。
+- 回放会话（无 core）点击 → 如实提示不可切换，不发请求、不开浮层。
+- 「默认权限模式」在设置面板（`config.json` v6，预设 `plan/ask/edit/auto`）；会话内切换**只改当前会话**。
 
 ### 16.3 判据
 
-`--perm-probe` 5 相：`hello-cap` / `ack-applied` / `cap-off-negative` /
-`cap-restore` / `replay-toggle-refused`。协议侧 I15 由 `validate.py` 与
-`fixtures/hostile/mode-bad-ack.jsonl` 守。
+`--perm-probe` 8 相：`hello-cap` / `ack-applied` / `cap-off-negative` /
+`cap-restore` / `replay-toggle-refused` / `session-switch-sync` / `plan-auto-labels` / `permission-popup-lifecycle`。协议侧 I15 由 `validate.py` 与
+`fixtures/hostile/mode-bad-ack.jsonl`、`fixtures/permission/mode-plan-auto.jsonl` 守。
 
 ## 17. Phase M —— 待办清单（`todo_write`，T2 浮动待办条）与次级步骤折叠（方案 B）
 

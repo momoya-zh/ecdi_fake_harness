@@ -223,7 +223,7 @@ bool AppConfig::Load(std::string& error) {
     // ★ v6（协议 v7）：默认权限模式。老配置没有这个字段 ⇒ ask（= v6 行为）。
     permissionMode = "ask";
     if (const auto* pm = root.Find("permissionMode"); pm && pm->IsString()) {
-        if (pm->text == "ask" || pm->text == "edit") permissionMode = pm->text;
+        if (IsValidPermissionMode(pm->text)) permissionMode = pm->text;
     }
     allowReadOnlyCmds = false;
     if (const auto* ro = root.Find("allowReadOnlyCmds"); ro && ro->IsBool()) {

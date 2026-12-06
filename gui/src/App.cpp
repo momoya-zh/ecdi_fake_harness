@@ -453,6 +453,10 @@ bool HarnessApp::HandleGlobalKeyDown(const ECDI::KeyDownEvent& event) {
             SetThinkingPopupOpen(false);
             return true;
         }
+        if (m_permissionPopupOpen) {
+            SetPermissionPopupOpen(false);
+            return true;
+        }
         if (m_moreMenuOpen) {
             SetMoreMenuOpen(false);
             return true;
@@ -482,7 +486,7 @@ bool HarnessApp::HandleGlobalKeyDown(const ECDI::KeyDownEvent& event) {
     }
     if (event.IsAltDown() && !event.IsCtrlDown() &&
         !m_previewOpen && !m_settingsVisible && !m_modelPopupOpen &&
-        !m_thinkingPopupOpen && !m_moreMenuOpen &&
+        !m_thinkingPopupOpen && !m_permissionPopupOpen && !m_moreMenuOpen &&
         m_sess && m_hud.dockedAskBar && m_hud.dockedAskBar->IsVisible() &&
         !m_dockedAskId.empty()) {
         if (key == ECDI::KeyCode::Y || key == ECDI::KeyCode::N) {

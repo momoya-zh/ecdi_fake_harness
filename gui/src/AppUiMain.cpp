@@ -199,6 +199,7 @@ void HarnessApp::BuildMainArea(ECDI::Widget& root) {
     UpdateModelChip();
     SetThinkingPopupOpen(m_thinkingPopupOpen);
     UpdateThinkingChip();
+    SetPermissionPopupOpen(m_permissionPopupOpen);
     SetMoreMenuOpen(m_moreMenuOpen);
     // ★ P3.6：模型列表首帧/重建后置脏（tick 里统一重建——列表行是动态的）。
     m_modelListDirty = true;
@@ -1052,8 +1053,8 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildSettingsSheet() {
         addPresetRow("默认思考强度（off/on/low/medium/high）", &m_hud.settingsThinkingEffort,
                      {"off", "on", "low", "medium", "high"});
         // ★ v7：**默认**权限模式（新会话按它拉起 core；会话内切换不改它）。
-        addPresetRow("默认权限模式（ask=逐次确认 / edit=写文件自动）",
-                     &m_hud.settingsPermissionMode, {"ask", "edit"});
+        addPresetRow("默认权限模式（plan=只读 / ask=确认 / edit=写自动 / auto=全自动）",
+                     &m_hud.settingsPermissionMode, {"plan", "ask", "edit", "auto"});
         addPresetRow("只读 git 命令自动放行（off=关闭 / on=放行 status/log/ls-files/rev-parse）",
                      &m_hud.settingsAllowReadOnlyCmds, {"off", "on"});
         addPresetRow("运行中次级折叠默认（b1=当前步展开 / b2=连当前步也收起）",
@@ -1577,13 +1578,15 @@ void HarnessApp::BuildComposer() {
     auto composer = std::make_unique<PromptBar>();
     m_promptBar = composer.get();
     // ★ v7（协议 §3.15）：档位控件的点击入口。
-    //   只发「切到另一档」；请求/排队/cap 门控都在 `RequestPermissionMode` 里。
+    //   缺 cap / 回放无 writer / 已断开 ⇒ 直接走 RequestPermissionMode 发拒切提示；
+    //   其余情况弹出 4 档选择浮层（防止盲切误入 auto）。
     composer->SetOnPermissionToggle([this] {
-        const std::string& cur = (m_sess && !m_sess->queuedMode.empty())
-                                     ? m_sess->queuedMode
-                                     : (m_sess ? m_sess->permissionMode : std::string("ask"));
-        const std::string target = (cur == "edit") ? "ask" : "edit";
-        RequestPermissionMode(target);
+        if (!m_sess || !m_sess->hasPermissionCap || !m_sess->writer ||
+            m_sess->disconnected || m_sess->protocolIncompatible) {
+            RequestPermissionMode("ask");
+            return;
+        }
+        SetPermissionPopupOpen(!m_permissionPopupOpen);
     });
     composer->SetSize(600, 92);
     // ★★ 2026-12-02（单行卡片）：模型 / 思考 chip **迁回顶栏右侧**。

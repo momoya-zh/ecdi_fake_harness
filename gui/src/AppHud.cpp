@@ -893,6 +893,7 @@ void HarnessApp::Relayout() {
     //   `SetPosition` 有同值守卫 ⇒ 空闲帧零代价（不会置脏、不会多一次重绘）。
     RepositionModelPopup();
     RepositionThinkingPopup();
+    RepositionPermissionPopup();
     RepositionMoreMenuPopup();
     SyncInspectorLayout(false);
 }

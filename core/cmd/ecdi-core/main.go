@@ -64,7 +64,7 @@ func main() {
 		"自动放行只读命令（v1 仅 git status/rev-parse/ls-files/log；其余命令仍 ask）")
 	// ★ 2026-12-05（协议 v7）：初始权限模式。默认 ask ⇒ 既有行为逐位不变。
 	permissionMode := flag.String("permission-mode", permissionAsk,
-		"初始权限模式：ask（默认，逐次确认）/ edit（写文件自动放行，.git/ 除外）")
+		"初始权限模式：plan（只读规划）/ ask（默认，逐次确认）/ edit（写文件自动）/ auto（写+常规命令自动，强绑 L1 沙盒，破坏性命令仍 ask）")
 	workspace := flag.String("workspace", "", "初始工作区；缺省 = 进程 cwd")
 	quiet := flag.Bool("quiet", false, "关闭 stderr 日志")
 	resumeID := flag.String("resume", "", "恢复会话 ID（从 .ecdi/sessions/<id> 续接）")
@@ -228,8 +228,14 @@ func main() {
 	// ★ 未知档位**启动即拒**（必须在 newSession 之前：不能等拉起 MCP、发出 hello 才退出；
 	//   拼错的 `--permission-mode=edti` 若被当成 ask，用户会以为自己在自动档、实际每条都在弹窗，反之更危险）。
 	if !validPermissionMode(*permissionMode) {
-		fmt.Fprintf(os.Stderr, "[ecdi-core] 未知权限模式 %q（只认 ask / edit）\n", *permissionMode)
+		fmt.Fprintf(os.Stderr, "[ecdi-core] 未知权限模式 %q（只认 plan / ask / edit / auto）\n", *permissionMode)
 		os.Exit(2)
+	}
+	if *permissionMode == permissionAuto {
+		if ok, why := autoSandboxReady(); !ok {
+			fmt.Fprintf(os.Stderr, "[ecdi-core] %s\n", why)
+			os.Exit(2)
+		}
 	}
 
 	lines := make(chan wire.StampedLine, 64)

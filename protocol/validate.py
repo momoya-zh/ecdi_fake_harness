@@ -401,12 +401,14 @@ def check_stream(parsed, findings, is_resume=False, last_seq=None):
 
     # ---- PROTOCOL 7 (v7, 2026-12-05): I15 permission-mode acks --------------
     # I15: each `mode` response carries a non-empty `id` unique in the stream,
-    #      boolean `ok`, and a valid `mode` ("ask"/"edit"); `ok:false` requires a
-    #      non-empty `message` AND still reports the mode currently in effect --
-    #      guessing on failure is how a GUI ends up showing "edit" while the core
-    #      keeps asking (or, far worse, showing "ask" while writes sail through).
+    #      boolean `ok`, and a valid `mode` ("plan"/"ask"/"edit"/"auto");
+    #      `ok:false` requires a non-empty `message` AND still reports the mode
+    #      currently in effect -- guessing on failure is how a GUI ends up
+    #      showing "edit"/"auto" while the core keeps asking (or, far worse,
+    #      showing "ask" while writes/commands sail through).
     #      Unknown `mode` on a success ack is a violation too: the ack must name
     #      a mode this protocol version defines.
+    VALID_MODES = ("plan", "ask", "edit", "auto")
     v7_stream = isinstance(declared_protocol, int) and declared_protocol >= 7
     if v7_stream:
         seen_mode_ids = set()
@@ -438,7 +440,7 @@ def check_stream(parsed, findings, is_resume=False, last_seq=None):
                 if not isinstance(m.get("message"), str) or not m.get("message"):
                     findings.hit("I15", i,
                                  "mode ok:false without non-empty 'message'")
-                if mode_val not in ("ask", "edit"):
+                if mode_val not in VALID_MODES:
                     findings.hit("I15", i,
                                  "mode ok:false without valid current 'mode' "
                                  "(got %r)" % (mode_val,))
@@ -447,7 +449,7 @@ def check_stream(parsed, findings, is_resume=False, last_seq=None):
                     findings.hit("I15", i,
                                  "mode ok:true while state is %r (only legal "
                                  "in 'idle')" % cur_state)
-                if mode_val not in ("ask", "edit"):
+                if mode_val not in VALID_MODES:
                     findings.hit("I15", i,
                                  "mode ok:true with unknown 'mode' %r"
                                  % (mode_val,))

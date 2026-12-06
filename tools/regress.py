@@ -234,6 +234,7 @@ FIXTURES = [
     # ★ v7（2026-12-05）：权限模式。hello `permission:"ask"` + 两条 ack（成功切 edit /
     #   失败带 message），给 `--perm-probe` 与 I15 正向基线用。
     ("permission-mode", "protocol/fixtures/permission/mode-switch.jsonl", (4, 2, 17)),
+    ("permission-plan-auto", "protocol/fixtures/permission/mode-plan-auto.jsonl", (2, 1, 11)),
     # ★ 2026-12-05：待办清单。三次更新（前两次合法、第三次 status 非法）
     #   ⇒ 基线是「8 块 / 4 delta / 24 行」，与合并显示无关（转录仍是 append-only，
     #   合并只发生在可见性层）。

@@ -88,7 +88,7 @@ struct AppConfig {
     std::string defaultProviderId;
     std::string corePath;           // 可选：ecdi-core.exe 路径覆盖；空 = 自动解析
     std::vector<std::string> knownWorkspaces; // 已知工作区路径列表
-    // ★ v6（2026-12-05，协议 v7 §3.15）：默认权限模式 `ask` / `edit`。
+    // ★ v6（2026-12-05，协议 v7 §3.15）：默认权限模式 `plan` / `ask` / `edit` / `auto`。
     //   它是**启动默认值**：新会话按它拉起 core（`--permission-mode=`），
     //   会话内的切换只改当前会话，不改这里——「默认」与「这一轮用什么」是两件事。
     //   未知值在 Load 时一律回落 ask（配置层不猜更宽松的档）。
@@ -137,3 +137,8 @@ struct AppConfig {
     static std::string ProviderIdFromBaseUrl(const std::string& baseUrl);
     static std::string CredentialTargetFor(const std::string& providerId);
 };
+
+// ★ v7（协议 §3.15）：四档权限模式唯一校验入口（配置 / 设置 / 流 / 发起请求共用）。
+inline bool IsValidPermissionMode(const std::string& m) {
+    return m == "plan" || m == "ask" || m == "edit" || m == "auto";
+}

@@ -115,6 +115,27 @@ void HarnessApp::RunPermissionProbe() {
                     std::string("hiddenInNew=") + BoolText(hiddenInNew) + " restored=" +
                         BoolText(restoredInOrig) + " text=" + TextOf(m_promptBar->permissionButton()));
 
+                // plan / auto 文案投影校验，随后还原回 edit。
+                m_sess->permissionMode = "plan";
+                SyncPermissionControl();
+                const std::string planText = TextOf(m_promptBar->permissionButton());
+                m_sess->permissionMode = "auto";
+                SyncPermissionControl();
+                const std::string autoText = TextOf(m_promptBar->permissionButton());
+                m_sess->permissionMode = "edit";
+                SyncPermissionControl();
+                rec("plan-auto-labels",
+                    planText == "模式：规划" && autoText == "模式：全自动",
+                    "plan=" + planText + " auto=" + autoText);
+
+                // PermissionPopup 浮层开合生命周期（打开非空、关闭归零，收尾无悬垂句柄）。
+                SetPermissionPopupOpen(true);
+                const bool popOpened = m_permissionPopupOpen && m_hud.permissionPopup != nullptr;
+                SetPermissionPopupOpen(false);
+                const bool popClosed = !m_permissionPopupOpen && m_hud.permissionPopup == nullptr;
+                rec("permission-popup-lifecycle", popOpened && popClosed,
+                    std::string("opened=") + BoolText(popOpened) + " closed=" + BoolText(popClosed));
+
                 m_probeState.permProbeStep = 3;
                 m_probeState.permProbeDone = true;
                 return;

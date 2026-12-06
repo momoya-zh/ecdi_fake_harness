@@ -781,11 +781,21 @@ void PromptBar::SetPermissionIndicator(bool visible, const std::string& mode) {
     if (!m_permBtn) return;
     const bool wasVisible = m_permBtn->IsVisible();
     if (wasVisible != visible) m_permBtn->SetVisible(visible);
-    const bool edit = (mode == "edit");
-    const std::string text = edit ? "写入：自动" : "写入：需确认";
+    std::string text = "写入：需确认";
+    ECDI::Color color = harness::kDarkMuted;
+    if (mode == "plan") {
+        text = "模式：规划";
+        color = harness::kOkDark;
+    } else if (mode == "edit") {
+        text = "写入：自动";
+        color = harness::kDarkAccent;
+    } else if (mode == "auto") {
+        text = "模式：全自动";
+        color = harness::kWarnInk;
+    }
     if (m_permBtn->GetText() != text) m_permBtn->SetText(text);
-    // ★ 色也是信息：自动档用 accent（「这一项现在不拦你」必须看得见）。
-    m_permBtn->SetTextColor(edit ? harness::kDarkAccent : harness::kDarkMuted);
+    // ★ 色也是信息：不同档位用对应语义色区分，防止误以为在安全档。
+    m_permBtn->SetTextColor(color);
     m_permMode = mode;
     // 显隐变化会挪提示行起点 ⇒ 必须重排一次；仅换文案时宽度固定，不重排。
     if (wasVisible != visible) LayoutChildren();

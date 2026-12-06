@@ -236,3 +236,201 @@ func TestLoopE2E_PermissionEditWrites(t *testing.T) {
 		t.Fatalf("ask 档批准后也必须真的写盘，got %q", askBody)
 	}
 }
+
+func TestIsDestructiveCommand(t *testing.T) {
+	destructive := []struct {
+		cmd  string
+		note string
+	}{
+		{"", "空命令"},
+		{"rm -rf build", "rm"},
+		{"rmdir /s /q out", "rmdir"},
+		{"del /f foo.txt", "del"},
+		{"Remove-Item -Recurse tmp", "PowerShell Remove-Item"},
+		{"ri tmp", "PowerShell ri 别名"},
+		{"Clear-Content data.txt", "Clear-Content"},
+		{"format C:", "format"},
+		{"taskkill /f /im foo.exe", "taskkill"},
+		{"Stop-Process -Name foo", "Stop-Process"},
+		{"icacls a.txt /grant everyone:F", "icacls"},
+		{"git clean -fd", "git clean"},
+		{"git --no-pager push origin main", "git 全局选项绕过 push"},
+		{"git -c color.ui=false reset --hard", "git -c 全局选项绕过 reset"},
+		{"git reset --hard HEAD~1", "git reset"},
+		{"git push origin main", "git push"},
+		{"git rebase main", "git rebase"},
+		{"git restore .", "git restore"},
+		{"git checkout -- a.txt", "git checkout --"},
+		{"git branch -D feat", "git branch -D"},
+		{"git tag -d v0.1.0", "git tag -d"},
+		{"git stash drop", "git stash drop"},
+		{"git gc --prune=now", "git gc --prune"},
+		{"find . -name '*.tmp' -delete", "find -delete"},
+		{"robocopy a b /mir", "robocopy /mir"},
+		{"reg delete HKCU\\Software\\Test", "reg delete"},
+		{"cat ../secret.txt", "父目录越界"},
+		{`type ..\secret.txt`, "Windows 父目录越界"},
+		{`type C:\Windows\win.ini`, "盘符绝对路径"},
+		{`dir \\server\share`, "UNC 路径"},
+		{"ls ~/.ssh", "家目录越界"},
+		{"echo $env:APPDATA", "环境变量外部路径"},
+		{"cat .git/config", ".git 路径"},
+		{"cat .git./HEAD", "Windows 尾点 .git"},
+		{"pwsh -enc AAA", "编码混淆"},
+		{"iex (cat a.ps1)", "Invoke-Expression"},
+		{"sudo apt update", "提权"},
+		{"python -c \"import os; os.remove('a')\"", "脚本内嵌删除"},
+		{`cmd /c "del a.txt"`, "嵌套 cmd /c 删除"},
+		{`pwsh -Command "rm -rf tmp"`, "嵌套 pwsh -Command 删除"},
+		{"go test ./... && rm -rf tmp", "链式后半段破坏"},
+	}
+	for _, tc := range destructive {
+		bad, why := isDestructiveCommand(tc.cmd)
+		if !bad {
+			t.Errorf("%q（%s）: 期望判为破坏性/越界命令，实际放行", tc.cmd, tc.note)
+		} else if why == "" {
+			t.Errorf("%q: 拒绝理由不应为空", tc.cmd)
+		}
+	}
+
+	safe := []struct {
+		cmd  string
+		note string
+	}{
+		{"go test ./...", "常规 go test"},
+		{"go build -o bin/ecdi-core.exe ./cmd/ecdi-core", "常规 go build"},
+		{"cmake --build gui/build", "常规 cmake 构建"},
+		{"python tools/regress.py", "常规 python 脚本"},
+		{"git status -sb", "git status"},
+		{"git diff --stat", "git diff"},
+		{"git log -n 10 --oneline", "git log"},
+		{"git commit -m \"feat: ok\"", "git commit"},
+		{"go test ./... | findstr PASS", "无害管道"},
+		{`cmd /c "echo ok"`, "无害嵌套 cmd"},
+	}
+	for _, tc := range safe {
+		if bad, why := isDestructiveCommand(tc.cmd); bad {
+			t.Errorf("%q（%s）: 不应误判为破坏性命令，got reason=%q", tc.cmd, tc.note, why)
+		}
+	}
+}
+
+func TestPlanMode_ToolDefsAndRuntimeBlock(t *testing.T) {
+	s, col, _, _ := newTestSession(t, "http://127.0.0.1:0", "", "")
+	s.permissionMode = permissionPlan
+	s.allowTools["write_file"] = true
+	s.allowTools["run_command"] = true
+	s.autoReadOnlyCmds = true
+
+	defs := s.toolDefs()
+	for _, d := range defs {
+		if isPlanBlockedTool(d.Name) {
+			t.Fatalf("plan 档 toolDefs() 不得暴露 %s", d.Name)
+		}
+	}
+	hasRead := false
+	hasTodo := false
+	for _, d := range defs {
+		if d.Name == "read_file" {
+			hasRead = true
+		}
+		if d.Name == "todo_write" {
+			hasTodo = true
+		}
+	}
+	if !hasRead || !hasTodo {
+		t.Fatalf("plan 档应保留 read_file 与 todo_write（hasRead=%v, hasTodo=%v）", hasRead, hasTodo)
+	}
+
+	// 运行期兜底：即使模型硬调被禁工具，也必须不发 ask、不执行、直接拦截
+	answerCh := make(chan wire.GuiMsg, 1)
+	s.runToolCall(t.Context(), aggregatedCall{
+		ID:        "call-plan-block",
+		Name:      "write_file",
+		Arguments: `{"path":"blocked.txt","content":"should-not-write"}`,
+	}, answerCh)
+
+	wd, _ := os.Getwd()
+	if _, err := os.Stat(filepath.Join(wd, "blocked.txt")); err == nil {
+		t.Fatal("plan 档拦截下不得写盘")
+	}
+	msgs := parseAll(t, col)
+	sawResult := false
+	sawEnd := false
+	for _, m := range msgs {
+		if m["t"] == "ask" {
+			t.Fatal("plan 档硬拒不得弹 ask")
+		}
+		if m["t"] == "block_end" && m["summary"] == "规划模式拦截" && m["ok"] == false {
+			sawEnd = true
+		}
+		if m["t"] == "delta" {
+			if txt, _ := m["text"].(string); strings.Contains(txt, "只读规划模式（plan）") {
+				sawResult = true
+			}
+		}
+	}
+	if !sawResult || !sawEnd {
+		t.Fatalf("plan 档拦截应产出明确说明与 summary=规划模式拦截（sawResult=%v, sawEnd=%v）", sawResult, sawEnd)
+	}
+}
+
+func TestAutoMode_SandboxAndDestructiveGate(t *testing.T) {
+	origCfg := getSandboxConfig()
+	origErr := getSandboxProbeErr()
+	t.Cleanup(func() {
+		setSandboxConfig(origCfg)
+		setSandboxProbeErr(origErr)
+	})
+
+	// 1. L1 正常就绪：常规命令与工作区写放行；.git/ 写、破坏命令、越界 cwd、MCP 回 ask
+	setSandboxConfig(SandboxConfig{Enabled: true, MemoryLimitMB: 1024, MaxProcesses: 32, DropPrivileges: true})
+	setSandboxProbeErr(nil)
+
+	root := t.TempDir()
+	s := &session{allowTools: map[string]bool{}, permissionMode: permissionAuto, cwd: root}
+	cases := []struct {
+		name string
+		tool string
+		args map[string]any
+		want bool
+	}{
+		{"auto-write", "write_file", map[string]any{"path": "a.txt"}, true},
+		{"auto-git-write", "write_file", map[string]any{"path": ".git/config"}, false},
+		{"auto-safe-cmd", "run_command", map[string]any{"command": "go test ./..."}, true},
+		{"auto-rm-cmd", "run_command", map[string]any{"command": "rm -rf build"}, false},
+		{"auto-escape-cwd", "run_command", map[string]any{"command": "echo hi", "cwd": "../outside"}, false},
+		{"auto-mcp", "mcp__srv__tool", map[string]any{"x": "1"}, false},
+	}
+	for _, tc := range cases {
+		got, _ := s.skipAskReason(aggregatedCall{Name: tc.tool}, tc.args)
+		if got != tc.want {
+			t.Errorf("%s: skipAskReason=%v，期望 %v", tc.name, got, tc.want)
+		}
+	}
+
+	// 2. L1 关闭或自检失败：run_command 回 ask，且 handleModeSwitch("auto") 拒绝
+	setSandboxConfig(SandboxConfig{Enabled: false})
+	if got, _ := s.skipAskReason(aggregatedCall{Name: "run_command"}, map[string]any{"command": "go test ./..."}); got {
+		t.Fatal("--sandbox=false 时 auto 不得放行 run_command")
+	}
+
+	sess, col, _, _ := newTestSession(t, "http://127.0.0.1:0", "", "")
+	sess.permissionMode = permissionAsk
+	sess.handleModeSwitch(wire.GuiMsg{ID: "pm-auto-fail", Mode: permissionAuto}, wire.StateIdle)
+	msgs := parseAll(t, col)
+	last := msgs[len(msgs)-1]
+	if last["t"] != "mode" || last["ok"] != false || last["mode"] != permissionAsk {
+		t.Fatalf("L1 关闭时切 auto 必须回 ok:false 并保留 ask，got %v", last)
+	}
+
+	// 3. L1 启用但自检失败：同样拒绝切入 auto
+	setSandboxConfig(SandboxConfig{Enabled: true})
+	setSandboxProbeErr(fmt.Errorf("nested job denied"))
+	sess.handleModeSwitch(wire.GuiMsg{ID: "pm-auto-probe-fail", Mode: permissionAuto}, wire.StateIdle)
+	msgs = parseAll(t, col)
+	last = msgs[len(msgs)-1]
+	if last["t"] != "mode" || last["ok"] != false || last["mode"] != permissionAsk {
+		t.Fatalf("L1 自检失败时切 auto 必须回 ok:false 并保留 ask，got %v", last)
+	}
+}

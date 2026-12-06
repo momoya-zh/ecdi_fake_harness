@@ -6,7 +6,7 @@
 >
 > ★ **订正（2026-11-04）**：本行此前停在 v3，v4（多提供商 / `model` 热切换）只登记在 §4、§3.11、§5 与 §9 的版本表里，**头部没回写**——与账本头部曾落后于 §6 是同一类漂移，记此以免再犯。
 >
-> ★ **v6 → v7**：新增 `job` 之后的第五个控制面概念——**权限模式**：`hello.caps` 增 `"permission"`，`hello` 增可选 `permission`（`ask` / `edit`）；gui→core 新增 `mode` 请求（§4），core→gui 新增 `mode` 确认（§3.15）；新增不变量 **I15**。★ 语义变化的边界：`edit` 档**只**把 `write_file` / `edit_file` 从 ask 门里放出来（工作区内且不在 `.git/` 下），`run_command` / MCP / 其它工具仍逐次确认；`ask` 档 = v6 行为逐位不变。★ 升主版本的理由：`edit` 让「写文件不再弹窗」，v6 GUI 不认识 `hello.permission` ⇒ 会静默自动写，必须靠版本门上界拒绝（§9）。
+> ★ **v6 → v7**：新增 `job` 之后的第五个控制面概念——**权限模式**：`hello.caps` 增 `"permission"`，`hello` 增可选 `permission`（`plan` / `ask` / `edit` / `auto`）；gui→core 新增 `mode` 请求（§4），core→gui 新增 `mode` 确认（§3.15）；新增不变量 **I15**。★ 语义变化的边界：`plan` 档只读规划（裁表并硬拒写/命令/MCP）；`ask` 档 = v6 行为逐位不变；`edit` 档只把 `write_file` / `edit_file` 从 ask 门里放出来（工作区内且不在 `.git/` 下）；`auto` 档在 L1 沙盒就绪前提下自动放行工作区写工具与非破坏性命令，`.git/`、越界、MCP 与删除/破坏性命令仍逐次过 ask 门。★ 升主版本的理由：`edit`/`auto` 让部分操作不再弹窗，v6 GUI 不认识 `hello.permission` ⇒ 会静默自动执行，必须靠版本门上界拒绝（§9）。
 >
 > ★ **v4 → v5**：新增 `agent`（子代理生命周期，core→gui 控制面）与 `block_start` 的可选 `agent` / `parent`；新增不变量 **I12 / I13**；`hello.caps` 增 `"agents"`。★ 仍遵守「只增不改」：七个 `kind` 的语义、`state` 的含义、`ask` 的既有字段**一个都没动**，只是给块加了一层「它是谁做的、由谁派发的」归属信息。
 >
@@ -122,7 +122,7 @@ core 执行 `run_command` / 后台作业时，**负责把子进程输出转成 U
 | `core` | 核心版本，仅用于显示 |
 | `session` | 会话 id；`--resume` 时回放同一 id |
 | `caps` | 能力声明，GUI 据此决定是否显示对应交互。★ **v3**：支持工作区切换的 core **必须**声明 `"workspace"`；未声明的 core，GUI **不得**显示工作区选择器。★ **v5**：支持子代理的 core **必须**声明 `"agents"`；未声明 ⇒ GUI **不得**显示代理卡、`toolDefs` 也不该出现 `task`（§3.12）。★ **v6**：`"jobs"`（§3.13）与 **`"mcp"`**（2026-11-05 增补，MCP Host 已注册 ≥1 个外部工具；**纯信息性**——GUI 只在 `hello.mcp` 在场时显示 MCP 状态，未知 cap 必须忽略，不得据此拒连）。★ **v7**：`"permission"`——支持运行期权限模式切换的 core **必须**声明；未声明 ⇒ GUI **不得**显示档位控件、**不得**发 `mode` 请求（对它是未知消息，I5 忽略并记录） |
-| `permission` | ★ **v7 新增（可选）**：当前权限模式，`"ask"` / `"edit"`。**只在声明了 `caps.permission` 时发**；缺 cap 时**不得**发（GUI 按 `ask` 处理并不显示控件）。切换走 §3.15 |
+| `permission` | ★ **v7 新增（可选）**：当前权限模式，`"plan"` / `"ask"` / `"edit"` / `"auto"`。**只在声明了 `caps.permission` 时发**；缺 cap 时**不得**发（GUI 按 `ask` 处理并不显示控件）。切换走 §3.15 |
 | `context` | ★ **v2 新增（可选）**：上下文窗口容量（**token 数**）。= 「上下文占用百分比」的**分母** |
 | `mcp` | ★ **2026-11-06 增补（可选，仍属 v6，只增不改）**：MCP Host 的**启动期状态快照**（见下）。字段：`source`（`explicit` / `workspace` / `global`；空 = 未发现配置）、`config`（实际读取的路径；显式路径不存在时为用户给的那个路径）、`services`（`[{name, tools, transport}]`，**按服务名升序**；`tools` = 已注册进模型工具表的数量，撞名消解后仍被跳过的不计；`transport` 可选：`stdio` / `http` / `sse`，GUI 只对远程显示它）、`failed`（`[{name, error}]`，按服务名升序）、`disabled`（被 `"disabled": true` 跳过的服务数）、`problem`（配置层错误：解析失败 / 显式路径不存在）。`services` / `failed` **恒为数组**（可为空，不得为 `null`）。★ **在场规则**：只要发现或尝试过配置就发（全部失败 / 全部禁用也发）；完全没配置则**不发**。★ 与 `caps.mcp` **正交**：`caps.mcp` 只表示"已注册 ≥1 个外部工具"，校验失败时 GUI 必须靠 `hello.mcp.failed` 显示失败，**不得**用 `caps` 反推。★ 这是启动期快照，不是实时状态；服务运行期崩掉 / 自动重启走 `system` 块（hub 的死亡/重启通告），不在这里改写历史。运行期状态覆盖走 `t:"mcp"`（§3.14，2026-11-07 增补） |
 
@@ -547,18 +547,20 @@ GUI 收到时可能处于任何 core 状态，处理它**不得**触碰转录块
 | `mode` | ✅ | 成功 = **已采用**的档；失败 = **当前仍在生效**的档（GUI 必须用它把本地状态对齐，不得猜测或沿用请求值） |
 | `message` | `ok:false` 时必填 | 可直接显示的原因 |
 
-★ **两档语义（v7 只有两档；未知值必须 `ok:false`，不得断流、不得拒连——未来加档不炸旧 GUI）**：
+★ **四档语义（v7 定义 `plan` / `ask` / `edit` / `auto`；未知值必须 `ok:false`，不得断流、不得拒连——未来加档不炸旧 GUI）**：
 
 | 档 | `write_file` / `edit_file` | `run_command` | MCP / 其它工具 |
 |---|---|---|---|
+| `plan` | **裁表并硬拒**（不弹 ask、不执行） | **裁表并硬拒**（不弹 ask、不执行） | MCP **裁表并硬拒**；只读四件 / `todo_write` / `task` / 作业控制可用 |
 | `ask`（默认） | 逐次过 ask 门 | 逐次过 ask 门 | 逐次过 ask 门 |
 | `edit` | **自动放行**（工作区内且不在任何 `.git/` 段下） | 逐次过 ask 门 | 逐次过 ask 门 |
+| `auto` | **自动放行**（工作区内且不在任何 `.git/` 段下） | **自动放行**（须 L1 沙盒就绪 + 工作区 `cwd` + 非删除/破坏性命令；否则回 ask 门） | 逐次过 ask 门 |
 
-- ★ `edit` 档的例外是**硬编码的**：路径解析失败（越界）或落在 `.git/` 下 ⇒ 回到 ask 门。
+- ★ `plan` 档是**只读规划**：`toolDefs` 阶段即裁剪掉写工具、命令工具与 MCP 工具；若模型仍构造调用，运行期在 ask 门之前直接拒绝（即使配置了 `--allow-tools` 或 `--allow-readonly-commands` 亦同）。
+- ★ `edit` / `auto` 档的 `.git/` 例外是**硬编码的**：路径解析失败（越界）或落在 `.git/` 下（逻辑路径 + 真实路径双重判定，含 Windows 尾点/尾空格归一）⇒ 回到 ask 门。
   `.git/` 被排除的理由是 hooks / config 可被写成可执行代码，那不是「改源码」授权覆盖的范围。
-- ★ `--allow-tools` 与只读命令白名单（core 侧 `--allow-readonly-commands`）**独立生效**，
-  权限模式不替代、也不扩大它们：三者叠加时取**并集之外的保守侧**——即任一通路放行即放行，
-  但 `edit` 档永远不会放行命令。
+- ★ `auto` 档的**L1 沙盒硬前置**：启用 `--permission-mode=auto` 或运行期切到 `auto` 时，若 L1 沙盒未开启（`--sandbox=false`）或启动期自检失败，core **必须拒绝**（启动期 exit 2，运行期回 `ok:false` 并保留原档）。同时 `auto` 档对 `run_command` 施加删除/破坏性/越界词法护栏：命中删文件、清盘、`git clean/reset/push`、越界路径引用或嵌套壳混淆等操作**永远回到 ask 门**（诚实边界：词法护栏是合作性防线，真实 OS 隔离由 L1 沙盒与宿主环境承担）。MCP 工具不在本地 L1 命令沙盒内，**永远不**因 `auto` 自动放行。
+- ★ `--allow-tools` 与只读命令白名单（core 侧 `--allow-readonly-commands`）**独立生效**（`plan` 档除外）：三者叠加时，`edit` 档永远不会放行命令，`auto` 档在 L1 未就绪或命中破坏性命令时同样回到 ask 门。
 - ★ 切换**不改 `state`**、**不丢对话历史**、只影响**之后**发生的工具调用（正在进行的那一次
   已经过了门，不追溯）。
 - ★ 审计：自动放行不新增协议消息（`tool_call` 块本身即留痕）；GUI 该在对应工具卡上标出
@@ -575,7 +577,7 @@ GUI 收到时可能处于任何 core 状态，处理它**不得**触碰转录块
 | `answer` | `id`、`choice` | 回答一个未决 `ask` |
 | `workspace` | `request_id`、`path` | 请求切换工作区（仅 `idle` 时合法） |
 | `model` | `id`、`provider`、`model?`、`context?`、`maxOutput?`、`thinkingStyle?`、`thinkingEffort?` | ★ **v4**：请求切换提供商/模型（仅 `idle` 时合法；GUI 在 running/waiting 时**排队**，`idle` 后才发——「等上一个完整输出完」在 GUI 侧兑现）。`provider` = 提供商 id；`model`/`context`/`maxOutput` 可选。★ 2026-11-21：`thinkingStyle`/`thinkingEffort` 可选，**空串 = 清零**（见 §3.11「三态」）。**cap：core 必须声明 `"model"`**，未声明的 core 收到此消息按 I5 忽略并记录 |
-| `mode` | `id`、`mode` | ★ **v7**：请求切换权限模式（仅 `idle` 时合法；GUI 排队，规则同 `model`）。`mode` ∈ `ask` / `edit`；未知值由 core 回 `ok:false`（§3.15），**不是**拒连。**cap：core 必须声明 `"permission"`**，未声明的 core 收到此消息按 I5 忽略并记录 |
+| `mode` | `id`、`mode` | ★ **v7**：请求切换权限模式（仅 `idle` 时合法；GUI 排队，规则同 `model`）。`mode` ∈ `plan` / `ask` / `edit` / `auto`；未知值或前置条件不满足（如 `auto` 缺 L1 沙盒）由 core 回 `ok:false`（§3.15），**不是**拒连。**cap：core 必须声明 `"permission"`**，未声明的 core 收到此消息按 I5 忽略并记录 |
 | `bye` | — | GUI 即将关闭，请 core 退出 |
 
 ```json
@@ -621,7 +623,7 @@ GUI 收到时可能处于任何 core 状态，处理它**不得**触碰转录块
 | **I12** | ★ **v5**：`agent` 的 `id` 一份流内**唯一**；`phase` ∈ {`start`,`end`}，两者各**恰好一次**；`phase=start` 必须**先于**任何携带该 `agent` 的 `block_start` / `ask`；`phase=end` **之后**不得再出现该 `agent` 的任何块或 `ask` | 子代理的行挂在一个不存在的代理上 / 代理结束后还在吐内容（界面上是幽灵缩进行，谁也说不清它属于谁） |
 | **I13** | ★ **v5**：带 `parent` 的块**必须同时带 `agent`**，且 `parent` 必须指向一个**已存在的 `tool_call` 块**、且该块**属于父代理**（深度固定 1 ⇒ 子代理的父一定是根代理 ⇒ 那个 `tool_call` 不得带 `agent`） | 子代理的行挂到错误的委派下面 / 归属竖线画到别人的调用上 |
 | **I14** | ★ **v6**：`job` 的 `id` 一份流内**唯一**；首条必须是 `phase:"start"`；`output`/`end` 只能在 start 之后；`end` **恰好一次**，之后不得再有该 id 的任何消息；`phase` ∈ {`start`,`output`,`end`}；`start` 必须带 `command`/`cwd`，且 `call` 指向一个**已 `block_start` 的 `tool_call`** | 作业输出挂到不存在的作业上 / 作业结束后还在吐内容（界面上是永不结束的后台卡） |
-| **I15** | ★ **v7**：`mode` 请求（gui→core）与确认（core→gui）的 `id` 一份流内**互不相同**；请求**仅 `idle` 合法**（GUI 排队兑现「等上一个完整输出完」）；`mode` ∈ {`ask`,`edit`}，未知值 ⇒ 确认 `ok:false`（不得断流、不得拒连）；确认 `ok` 必须是布尔，`ok:false` 必带非空 `message`；成功确认的 `mode` 是 core **实际采用**的档 | 档位错位（界面显示 edit、实际仍是 ask）或反之——后者意味着**未确认就自动写盘**，是本协议里唯一会让「一次点击」改写文件而不留问句的路径 |
+| **I15** | ★ **v7**：`mode` 请求（gui→core）与确认（core→gui）的 `id` 一份流内**互不相同**；请求**仅 `idle` 合法**（GUI 排队兑现「等上一个完整输出完」）；`mode` ∈ {`plan`,`ask`,`edit`,`auto`}，未知值 ⇒ 确认 `ok:false`（不得断流、不得拒连）；确认 `ok` 必须是布尔，`ok:false` 必带非空 `message`；成功确认的 `mode` 是 core **实际采用**的档 | 档位错位（界面显示 edit/auto、实际仍是 ask）或反之——后者意味着**未确认就自动写盘或执行**，是本协议里唯一会让「一次点击」改写文件而不留问句的路径 |
 
 > ★ **I9 / I10 / I12 / I13 / I14 / I15 的适用范围**：按 `hello.protocol` 分流——I9/I10 只约束 `>= 3`，I12/I13 只约束 `>= 5`，I14 只约束 `>= 6`，I15 只约束 `>= 7`。v1/v2/v3/v4 夹具**早于**
 > `client_id` / `workspace` / `agent` / `job` / `mode` 存在，对它们施加这些义务就是把历史记录判成违规。`validate.py` 按 `hello.protocol` 分流，不是按文件名或目录名。
@@ -929,7 +931,7 @@ python protocol/validate.py            # 退出码 = 未通过预期的夹具数
 
 | 版本 | 日期 | 变更 | 旧 GUI 的表现 |
 |---|---|---|---|
-| **7** | 2026-12-05 | §3.1 `caps` 增 `"permission"` + 可选 `hello.permission`（`ask`/`edit`）· §3.15 新增 core→gui `mode` 确认 · §4 新增 gui→core `mode` 请求（cap 门控，idle-only）· §5 新增 **I15** · §3.15 增两档语义表与「自动」徽标判据（由「该卡前有没有 `ask`」推导，不新增消息） | v6 GUI 拒连（上限规则）。★ 这正是要的：`edit` 档让写文件不再弹窗，而 v6 GUI 不认识 `hello.permission` ⇒ 会**静默自动写**；升主版本把它变成显式拒连，而不是静默降级 |
+| **7** | 2026-12-05（12-06 扩档） | §3.1 `caps` 增 `"permission"` + 可选 `hello.permission`（`plan`/`ask`/`edit`/`auto`）· §3.15 新增 core→gui `mode` 确认 · §4 新增 gui→core `mode` 请求（cap 门控，idle-only）· §5 新增 **I15** · §3.15 增四档语义表（含 `plan` 只读裁表硬拒、`auto` 强制 L1 沙盒+工作区监禁+破坏性命令回 ask）与「自动」徽标判据（由「该卡前有没有 `ask`」推导，不新增消息） | v6 GUI 拒连（上限规则）。★ 这正是要的：`edit`/`auto` 档让写文件或常规命令不再弹窗，而 v6 GUI 不认识 `hello.permission` ⇒ 会**静默自动执行**；升主版本把它变成显式拒连，而不是静默降级 |
 | **6** | 2026-11-05 | §3.13 新增 `job`（后台作业生命周期：`start`/`output`/`end`；**不进 `state`、不进 `usage`**）· §3.1 `caps` 增 `"jobs"` · §3.6 `detail` 增可选 `background` · §5 新增 **I14** · §7 增后台作业卡渲染规格（挂在发起它的 run_command 卡）· §1.3 子进程输出统一转 UTF-8（GBK 控制台）· **2026-11-06 增补（仍属 v6，只增不改）**：§3.6 `detail.tool` 枚举增 `"mcp"` 判别值（`server`/`toolName`/`argsKv` 三字段），§7 增 mcp 提案卡键值行规格——MCP 工具的 ask 自此带 detail（此前刻意不带，一版复合名事故后回落问句） · **2026-11-06 增补（三）**：§3.1 增可选 `hello.mcp`（MCP 启动期状态：`source`/`config`/`services`/`failed`/`disabled`/`problem`；`caps.mcp` 语义不变），§7 增会话头副标/检视栏 MCP 卡/失败 `system` 行——产品面可见性（此前配了 `mcp.json` 界面无任何确认）；**同日增补（四）**：`hello.mcp.services[].transport`（`stdio`/`http`/`sse`，远程传输标识；MCP 传输本身不新增协议消息） | v5 GUI 把 `job` 按 I5 **忽略并计数**（`unknownTypes` +1）⇒ 后台作业不可见，但**不崩、不丢转录**；对 `tool:"mcp"` 落一行「（提案类型 mcp）」中性说明（回落义务），不崩不空卡。★ 声明 `protocol:6` 的 core 会被 v5 GUI **拒绝连接**（§9 上限规则）⇒ core 升 6 必须同步升级 GUI |
 | **5** | 2026-11-04 | §3.12 新增 `agent`（子代理生命周期：`start`/`end`、独立轮数与 token 用量；**不进 `state`、不进 `usage`**）· §3.3 增可选 `agent` / `parent`（归属正交维度，**不新增 `kind`**）· §3.1 `caps` 增 `"agents"` · §5 新增 **I12 / I13** · §7 增子代理缩进与归属竖线的渲染规格 · **2026-11-05 增补（仍属 v5，只增不改）**：§3.6 `ask` 增可选 `detail`（提案卡：write/edit 带 `diff`、run/task 带结构化字段；渲染数据**非不变量对象**，validate 不查），§7 增 `ask` 提案卡渲染规格 | v4 GUI 把 `agent` 按 I5 **忽略并计数**（`unknownTypes` +1），`agent`/`parent` 是未知字段也按 I5 忽略 ⇒ 子代理的行**全部平铺在根层级**、代理卡不存在，但**不崩、不丢内容**；`detail` 同为未知字段被忽略 ⇒ 问句照显、无提案体。★ 声明 `protocol:5` 的 core 会被 v4 GUI **拒绝连接**（§9 上限规则）⇒ core 升 5 时必须连同 `caps` 声明 `agents` |
 | **4** | 2026-10-25 | §4 新增 gui→core `model`（提供商/模型热切换，cap `"model"`；仅 `idle` 合法，排队语义在 GUI）· §3.11 新增 core→gui `model` 确认（I10 同族）· §5 新增 **I11** · §3.7 `usage` 增可选 `context`（分母按轮覆盖，§3.1 的未定项定案）· **2026-10-27 增补**：§4 `model` 请求增可选 `model`（同一端点下换模型；省略 = 沿用注册表），§3.11 明确「取不到模型名必须回 `ok:false`」 | v3 GUI 把 `model` 消息按 I5 忽略并计数（`unknownTypes` +1），不能热切换但一切照旧；声明 `protocol:4` 的 core 会被 v3 GUI **拒绝连接**（§9 上限规则），故 core 升 4 时必须连同 caps 声明 `model` |

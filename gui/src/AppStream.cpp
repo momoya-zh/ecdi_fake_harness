@@ -908,7 +908,7 @@ void HarnessApp::RouteLastMessage() {
         m_sess->permissionMode = "ask";
         if (m_sess->hasPermissionCap) {
             const std::string pm = msg.GetString("permission");
-            if (pm == "ask" || pm == "edit") m_sess->permissionMode = pm;
+            if (IsValidPermissionMode(pm)) m_sess->permissionMode = pm;
         }
         SyncPermissionControl();
         // spawn 时 GUI 已知道初始提供商（--provider-id 与配置一致）
@@ -1195,7 +1195,7 @@ void HarnessApp::RouteLastMessage() {
             return;
         }
         const std::string adopted = msg.GetString("mode");
-        if (adopted == "ask" || adopted == "edit") m_sess->permissionMode = adopted;
+        if (IsValidPermissionMode(adopted)) m_sess->permissionMode = adopted;
         if (!ok->boolean) {
             AddNoticeRow("[权限模式切换失败] " + msg.GetString("message", "（无原因）"),
                          kErrorDark);

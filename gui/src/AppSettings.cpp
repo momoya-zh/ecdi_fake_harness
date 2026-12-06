@@ -153,6 +153,7 @@ void HarnessApp::SetMoreMenuOpen(bool open) {
     m_moreMenuOpen = true;
     if (m_modelPopupOpen) SetModelPopupOpen(false);
     if (m_thinkingPopupOpen) SetThinkingPopupOpen(false);
+    if (m_permissionPopupOpen) SetPermissionPopupOpen(false);
     auto pop = BuildMoreMenuPopup();
     pop->SetVisible(true);
 
@@ -241,6 +242,7 @@ void HarnessApp::ApplySettingsVisibility() {
     //   ★ 无递归：`SetModelPopupOpen(false)` 只走 `CloseModelPopup`，不回投影设置。
     if (m_settingsVisible && m_modelPopupOpen) SetModelPopupOpen(false);
     if (m_settingsVisible && m_thinkingPopupOpen) SetThinkingPopupOpen(false);
+    if (m_settingsVisible && m_permissionPopupOpen) SetPermissionPopupOpen(false);
     LayoutSettingsOverlay();
 }
 
@@ -478,12 +480,12 @@ void HarnessApp::OnSettingsSave() {
         m_hud.settingsThinkingStyle ? m_hud.settingsThinkingStyle->GetText() : std::string());
     const std::string thinkingEffort = TrimCopy(
         m_hud.settingsThinkingEffort ? m_hud.settingsThinkingEffort->GetText() : std::string());
-    // ★ v7：默认权限模式。只认 ask / edit（空串保持 ask）；其它值报错拒存。
+    // ★ v7：默认权限模式。只认 plan / ask / edit / auto（空串保持 ask）；其它值报错拒存。
     std::string permissionMode = TrimCopy(
         m_hud.settingsPermissionMode ? m_hud.settingsPermissionMode->GetText() : std::string());
     if (permissionMode.empty()) permissionMode = "ask";
-    if (permissionMode != "ask" && permissionMode != "edit") {
-        setHint("默认权限模式只认 ask 或 edit", kErrorDark);
+    if (!IsValidPermissionMode(permissionMode)) {
+        setHint("默认权限模式只认 plan / ask / edit / auto", kErrorDark);
         return;
     }
     std::string allowReadOnlyText = TrimCopy(
@@ -1052,6 +1054,7 @@ void HarnessApp::SetModelPopupOpen(bool open) {
     m_modelPopupOpen = true;
     if (m_moreMenuOpen) SetMoreMenuOpen(false);   // 互斥：两处下拉不同开
     if (m_thinkingPopupOpen) SetThinkingPopupOpen(false);
+    if (m_permissionPopupOpen) SetPermissionPopupOpen(false);
     auto pop = BuildModelPopup();
     pop->SetVisible(true);
     if (m_hud.modelSearch) m_hud.modelSearch->SetText("");
@@ -1874,6 +1877,7 @@ void HarnessApp::SetThinkingPopupOpen(bool open) {
     m_thinkingPopupOpen = true;
     if (m_moreMenuOpen) SetMoreMenuOpen(false);
     if (m_modelPopupOpen) SetModelPopupOpen(false);
+    if (m_permissionPopupOpen) SetPermissionPopupOpen(false);
     auto pop = BuildThinkingPopup();
     pop->SetVisible(true);
 

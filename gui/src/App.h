@@ -250,7 +250,7 @@ private:
         ECDI::TextBox* settingsContext = nullptr;  // 上下文容量（token，数字）
         ECDI::TextBox* settingsMaxOut = nullptr;   // 输出上限 max_tokens（数字）
         ECDI::TextBox* settingsThinkingStyle = nullptr;  // 思考协议风格（reasoning_effort / thinking / enable_thinking）
-        ECDI::TextBox* settingsPermissionMode = nullptr; // v6：默认权限模式（ask / edit）
+        ECDI::TextBox* settingsPermissionMode = nullptr; // v6：默认权限模式（plan / ask / edit / auto）
         ECDI::TextBox* settingsAllowReadOnlyCmds = nullptr; // v6：只读 git 命令自动放行（off / on）
         ECDI::TextBox* settingsLiveStepFold = nullptr;      // v6：运行中次级折叠（b1 / b2）
         ECDI::TextBox* settingsThinkingEffort = nullptr; // 默认思考开关/强度（off / on / low / medium / high）
@@ -286,6 +286,8 @@ private:
         ECDI::Label* modelPopupFoot = nullptr;   // 底注（仅 idle 发出 · 运行中排队）
         ECDI::Panel* thinkingPopup = nullptr;    // 思考开关/强度浮窗
         ECDI::Panel* thinkingPopupList = nullptr;
+        ECDI::Panel* permissionPopup = nullptr;  // v7：权限模式 4 档浮窗
+        ECDI::Panel* permissionPopupList = nullptr;
         ECDI::Label* stateChip = nullptr;    // 顶栏：running / idle
         ECDI::Label* sessProgress = nullptr; // 左栏：回放进度 n/N
         ECDI::Label* convTitle = nullptr;    // 中栏会话头：标题（原型 C .conversation-head）
@@ -1518,6 +1520,10 @@ private:
     void SendPermissionMode(const std::string& target);
     void SendPendingModeSwitchIfIdle();
     void SyncPermissionControl();
+    std::unique_ptr<ECDI::Widget> BuildPermissionPopup();
+    void SetPermissionPopupOpen(bool open);
+    void ClosePermissionPopup();
+    void RepositionPermissionPopup();
     void RequestModelSwitch(const std::string& providerId, const std::string& modelName);
     void SendModelSwitch(const std::string& providerId, const std::string& modelName);
     void SendPendingModelSwitchIfIdle();                   // state=idle 时的排队兑现点
@@ -1869,6 +1875,7 @@ private:
     // ★★ P4 H：模型浮窗开合（模型侧状态——重建后按它恢复，同 m_moreMenuOpen）。
     bool m_modelPopupOpen = false;
     bool m_thinkingPopupOpen = false;
+    bool m_permissionPopupOpen = false;
     int m_lastThinkingChipMaxW = 0;
     std::string m_editingProviderId; // 设置面板当前编辑的提供商（空 = 新增）
     // ★★ v4 第三步（2026-10-27）：编辑目标那一家里**正在编辑的模型名**（空 = 新增模型）。

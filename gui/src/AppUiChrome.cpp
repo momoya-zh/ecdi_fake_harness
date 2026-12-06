@@ -193,6 +193,8 @@ void HarnessApp::RebuildUi() {
     //     判据由 `--overlay-probe` 的 `thinking-rebuild` 相守着。
     const bool thinkingPopupWasOpen = m_thinkingPopupOpen;
     SetThinkingPopupOpen(false);
+    const bool permissionPopupWasOpen = m_permissionPopupOpen;
+    SetPermissionPopupOpen(false);
     const bool moreMenuWasOpen = m_moreMenuOpen;
     SetMoreMenuOpen(false);
 
@@ -242,6 +244,7 @@ void HarnessApp::RebuildUi() {
     //   必须写在 `BuildUi` **之前**——那一行投影就是这条状态的唯一消费者。
     m_modelPopupOpen = modelPopupWasOpen;
     m_thinkingPopupOpen = thinkingPopupWasOpen;
+    m_permissionPopupOpen = permissionPopupWasOpen;
     m_moreMenuOpen = moreMenuWasOpen;
     BuildUi(*m_window);
 

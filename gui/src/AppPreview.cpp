@@ -384,6 +384,7 @@ void HarnessApp::ApplyPreviewVisibility() {
     // ★ 2026-11-21：思考浮窗与模型下拉同层同族（Normal 层、注册式）⇒ 同一条互斥。
     //   漏掉它，模态开着时点外会先命中的是浮窗而不是遮罩（探测序见上三行）。
     if (m_previewOpen && m_thinkingPopupOpen) SetThinkingPopupOpen(false);
+    if (m_previewOpen && m_permissionPopupOpen) SetPermissionPopupOpen(false);
     LayoutPreviewOverlay();
 }
 

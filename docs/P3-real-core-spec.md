@@ -186,23 +186,28 @@ prompt(text, client_id)
 元断言（白名单外程序零放行）、单变量 A/B（只改 `autoReadOnlyCmds`：开 ⇒ `git status` 0 次 ask，
 关 ⇒ 同命令 1 次 ask），外加会话级 E2E（放行后 `tool_call → tool_result` 链仍完整）。
 
-### 4.3.2 权限模式（协议 v7 §3.15，2026-12-05）
+### 4.3.2 权限模式（协议 v7 §3.15，2026-12-05 / 12-06 扩档）
 
-**两档**：`ask`（默认，= v6 行为）/ `edit`（`write_file` / `edit_file` 自动放行）。
-`run_command`、MCP、其它工具**任何档都逐次过 ask 门**；`--allow-tools` 与
-只读命令白名单（§4.3.1）独立生效，互不替代。
+**四档**：`plan`（只读规划）/ `ask`（默认，= v6 行为）/ `edit`（`write_file` / `edit_file` 自动放行）/ `auto`（写+常规命令自动放行）。
+`--allow-tools` 与只读命令白名单（§4.3.1）独立生效，互不替代（`plan` 档除外：硬件裁表并拦截写/命令/MCP）。
+
+- **`plan` 档**：`toolDefs()` 裁剪掉 `write_file` / `edit_file` / `run_command` 与全部 `mcp__*`（保留只读四件、`todo_write`、`task` 及作业控制工具）；`runToolCall` 在 `skipAskReason`/`askQuestion` 之前双重硬拒（不弹 ask、不执行、`summary = "规划模式拦截"`），即便配置了 `--allow-tools` 或 `--allow-readonly-commands` 亦同。
+- **`auto` 档（L1 沙盒硬前置 + 破坏性命令词法护栏）**：
+  - 要求 `getSandboxConfig().Enabled && getSandboxProbeErr() == nil`；启动期 `--permission-mode=auto` 不满足即 exit 2，运行期 `mode` 切入不满足回 `ok:false` 并保留原档；
+  - `write_file` / `edit_file` 同 `edit` 档（工作区内且非 `.git/`）；
+  - `run_command` 须同时满足「L1 就绪 + 工作区 `cwd` + `!isDestructiveCommand(cmd)`」才自动放行，否则回到 ask 门（删文件/清盘/`git clean/reset/push`、越界路径引用、`.git/` 与嵌套壳混淆均回 ask；词法护栏属合作性防线，真实 OS 隔离由 L1 沙盒承担）；
+  - MCP 工具**永远不**因 `auto` 自动放行。
 
 **`.git/` 例外**（硬编码）：目标路径解析失败或含 `.git` 段（逻辑路径 + 真实路径双重判定，并归一 Windows 尾点/尾空格）⇒ 回到 ask。理由：
 hooks / config 可被写成可执行代码，不属于「改源码」授权覆盖的范围。
 
 **运行期切换**：gui→core `mode` 请求仅 `idle` 合法（GUI 排队），core 无论成败
 都回 `mode` 确认：成功回已采用档、失败回**当前仍在生效**的档（I15）。
-未知档位值 ⇒ `ok:false` + message，**不断流、不拒连**（未来加档不炸旧 GUI）。
+未知档位值或前置条件不满足 ⇒ `ok:false` + message，**不断流、不拒连**（未来加档不炸旧 GUI）。
 
-**启动期**：`--permission-mode` 未知值在 `newSession` 之前启动即退出（exit 2），不静默回落 ask，且 `hello.permission` 严格反映真实初始档位。
+**启动期**：`--permission-mode` 未知值（或 `auto` 时 L1 沙盒不可用）在 `newSession` 之前启动即退出（exit 2），不静默回落 ask，且 `hello.permission` 严格反映真实初始档位。
 
-**判据**：`permission_test.go`（路径保护表 / skipAskReason 单变量 / `handleModeSwitch`
-成功与四种失败 / E2E 写盘两臂）；GUI 侧 `--perm-probe` 守 cap 门控与确认→文案。
+**判据**：`permission_test.go`（路径保护表 / `isDestructiveCommand` 正负表 / `plan` 裁表与运行期硬拒 / `auto` L1 门控与破坏命令回 ask / `handleModeSwitch` 成功与失败 / E2E 写盘两臂）；GUI 侧 `--perm-probe` 守 cap 门控、4 档文案与 `PermissionPopup` 生命周期。
 
 ### 4.4 工具规格（只读四件）
 

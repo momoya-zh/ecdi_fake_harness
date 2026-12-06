@@ -683,8 +683,18 @@ func (l *turnListener) drain() []wire.StampedLine {
 }
 
 // toolDefs：上交给模型的根代理完整工具列表（内置 + 子代理 task + MCP 扩展工具）。
+// ★ plan 档（协议 v7）：只读规划——裁剪掉 write_file / edit_file / run_command 与外部 MCP。
 func (s *session) toolDefs() []toolDef {
 	defs := toolDefsFor(s.agents.on, 0)
+	if s.permissionMode == permissionPlan {
+		filtered := make([]toolDef, 0, len(defs))
+		for _, d := range defs {
+			if !isPlanBlockedTool(d.Name) {
+				filtered = append(filtered, d)
+			}
+		}
+		return filtered
+	}
 	if s.mcp != nil {
 		defs = append(defs, s.mcp.ToolDefs()...)
 	}
@@ -984,11 +994,24 @@ func (s *session) skipAskReason(c aggregatedCall, argsMap map[string]any) (bool,
 	if c.Name == "todo_write" {
 		return true, "tool todo_write is display-only (skipping ask)"
 	}
-	// 权限模式 edit（协议 v7 §3.15）：只放行写工具，且 `.git/` 除外。
-	// ★ 顺序在只读命令之后、askQuestion 之前：两条通路互不替代（edit 不放行命令）。
-	if s.permissionMode == permissionEdit && (c.Name == "write_file" || c.Name == "edit_file") {
+	// 权限模式 edit / auto（协议 v7 §3.15）：放行工作区内非 `.git/` 的写工具。
+	// ★ 顺序在只读命令之后、askQuestion 之前：edit 不放行命令；auto 在 L1 就绪 +
+	//   工作区 cwd + 非破坏性命令时放行 run_command（MCP 永远不自动放行）。
+	if (s.permissionMode == permissionEdit || s.permissionMode == permissionAuto) &&
+		(c.Name == "write_file" || c.Name == "edit_file") {
 		if p, _ := argsMap["path"].(string); p != "" && !isProtectedWritePath(s.cwd, p) {
-			return true, fmt.Sprintf("tool %s auto-allowed (permission=edit): %s", c.Name, p)
+			return true, fmt.Sprintf("tool %s auto-allowed (permission=%s): %s", c.Name, s.permissionMode, p)
+		}
+	}
+	if s.permissionMode == permissionAuto && c.Name == "run_command" {
+		if ok, _ := autoSandboxReady(); ok {
+			if _, err := resolveCommandCwd(argsMap, s.cwd); err == nil {
+				if cmd, _ := argsMap["command"].(string); cmd != "" {
+					if bad, _ := isDestructiveCommand(cmd); !bad {
+						return true, fmt.Sprintf("run_command auto-allowed (permission=auto): %s", cmd)
+					}
+				}
+			}
 		}
 	}
 	return false, ""
@@ -1002,26 +1025,32 @@ func (s *session) runToolCall(turnCtx context.Context, c aggregatedCall, answerC
 	s.emit(map[string]any{"t": "block_start", "id": callID,
 		"kind": "tool_call", "name": c.Name, "args": argsMap})
 
+	planBlocked := s.permissionMode == permissionPlan && isPlanBlockedTool(c.Name)
 	denied := false
-	if skip, why := s.skipAskReason(c, argsMap); skip {
-		s.log("%s", why)
-	} else {
-		// ★ detail 在问句之前组装（2026-11-05）：write_file 要读**批准前**的磁盘
-		//   内容算 diff（diff.go）——只读，安全；执行仍在门后。
-		// MCP 工具：先查 hub 把压缩名还原成（服务名, 真实工具名），问句与提案卡
-		// 共用这一次查询（mcp.go Lookup）——给人看的必须是配置里的真名。
-		var mcpRef *mcpToolRef
-		if strings.HasPrefix(c.Name, "mcp__") {
-			if server, orig, ok := s.mcp.Lookup(c.Name); ok {
-				mcpRef = &mcpToolRef{serverName: server, origName: orig}
+	if !planBlocked {
+		if skip, why := s.skipAskReason(c, argsMap); skip {
+			s.log("%s", why)
+		} else {
+			// ★ detail 在问句之前组装（2026-11-05）：write_file 要读**批准前**的磁盘
+			//   内容算 diff（diff.go）——只读，安全；执行仍在门后。
+			// MCP 工具：先查 hub 把压缩名还原成（服务名, 真实工具名），问句与提案卡
+			// 共用这一次查询（mcp.go Lookup）——给人看的必须是配置里的真名。
+			var mcpRef *mcpToolRef
+			if strings.HasPrefix(c.Name, "mcp__") {
+				if server, orig, ok := s.mcp.Lookup(c.Name); ok {
+					mcpRef = &mcpToolRef{serverName: server, origName: orig}
+				}
 			}
+			denied = s.askQuestion(turnCtx, askPrompt(c.Name, argsMap, c.Arguments, mcpRef),
+				askDetail(c.Name, argsMap, s.cwd, mcpRef), answerCh)
 		}
-		denied = s.askQuestion(turnCtx, askPrompt(c.Name, argsMap, c.Arguments, mcpRef),
-			askDetail(c.Name, argsMap, s.cwd, mcpRef), answerCh)
 	}
 
 	var res toolResult
 	switch {
+	case planBlocked:
+		s.log("tool %s blocked by permission=plan", c.Name)
+		res = toolResult{OK: false, Output: "当前处于只读规划模式（plan），已禁止写入、命令与外部 MCP 工具；请先给出方案，或请用户切换到 ask / edit / auto 后再执行。"}
 	case turnCtx.Err() != nil:
 		res = toolResult{OK: false, Output: "（用户取消）"}
 	case denied:
@@ -1044,7 +1073,9 @@ func (s *session) runToolCall(turnCtx context.Context, c aggregatedCall, answerC
 
 	// tool_call 收尾（REQ-02：GUI 的工具卡标题用 block_end.summary 更新）
 	summary := "已执行"
-	if denied {
+	if planBlocked {
+		summary = "规划模式拦截"
+	} else if denied {
 		summary = "用户拒绝"
 	} else if turnCtx.Err() != nil {
 		summary = "已取消"
@@ -1905,16 +1936,25 @@ func (b *streamBlocks) resetForRetry() {
 // renderRequest：系统消息（现建——工作区切换即时生效）+ **折叠后的历史视图**。
 // ★ 返回的 stats 供 ensureContextBudget 发可见提示；它是纯函数，不改 s.history。
 func (s *session) renderRequest() ([]chatMessage, maskStats) {
+	permHint := "write_file / edit_file / run_command 每次都要经过用户确认"
+	switch s.permissionMode {
+	case permissionPlan:
+		permHint = "当前处于只读规划模式（plan）：只可使用 read_file / list_dir / find_files / grep / task / todo_write 调研与制定方案；已禁止 write_file / edit_file / run_command 与外部 MCP 工具"
+	case permissionEdit:
+		permHint = "当前处于写入自动模式（edit）：工作区内（.git/ 除外）的 write_file / edit_file 自动放行；run_command 与外部 MCP 仍需用户确认"
+	case permissionAuto:
+		permHint = "当前处于全自动模式（auto，L1 沙盒开启）：工作区内（.git/ 除外）的写工具与常规非破坏性 run_command 自动放行；删除/破坏性命令与外部 MCP 仍需用户确认"
+	}
 	sys := fmt.Sprintf("你是一个运行在用户本机 GUI（harness）里的编码 agent。当前工作区：%s。\n"+
 		"相对路径以工作区为根解析；越界路径（含符号链接指向外面）会被直接拒绝。\n"+
-		"工具：read_file / list_dir / find_files / grep 可直接用；write_file / edit_file / run_command "+
-		"每次都要经过用户确认，被拒绝时不要重试同一操作，先解释你要做什么或换个做法。\n"+
+		"工具：read_file / list_dir / find_files / grep 可直接用；%s，"+
+		"被拒绝时不要重试同一操作，先解释你要做什么或换个做法。\n"+
 		"改动代码优先 edit_file（逐字节精确替换），只有新建或整体重写才用 write_file；"+
 		"一条命令只做一件事，别把多步 shell 塞进一次调用。\n"+
 		"长期记忆：工作区 .ecdi/memory/*.md（仅扫描直接层 .md 文件并按文件名排序注入系统提示，预算为上下文容量的 10%%；通过 write_file / edit_file 修改后在下一轮请求即时生效）。"+
 		"todo_write 是可选的待办清单工具：处理复杂多步任务时可按需调用它向用户同步进度（整表覆盖，同一时刻最多一项 in_progress）；"+
 		"简单任务或无需跟踪时不必调用。"+
-		"用用户的语言回答。", s.cwd)
+		"用用户的语言回答。", s.cwd, permHint)
 	if s.agents.on {
 		sys += fmt.Sprintf("\n你还可以用 task 工具把**只读**探查任务派给子代理"+
 			"（同一条回复里给多个 task 会并行，最多 %d 路；每个子代理上限 %d 轮 / %s）。"+
@@ -2004,8 +2044,14 @@ func (s *session) handleModeSwitch(msg wire.GuiMsg, arrived wire.State) {
 	case arrived != wire.StateIdle:
 		ack["message"] = fmt.Sprintf("请求到达时状态是 %s，权限模式切换只在 idle 受理", arrived)
 	case !validPermissionMode(msg.Mode):
-		ack["message"] = fmt.Sprintf("未知权限模式 %q（只认 ask / edit）", msg.Mode)
+		ack["message"] = fmt.Sprintf("未知权限模式 %q（只认 plan / ask / edit / auto）", msg.Mode)
 	default:
+		if msg.Mode == permissionAuto {
+			if ok, why := autoSandboxReady(); !ok {
+				ack["message"] = why
+				break
+			}
+		}
 		s.permissionMode = msg.Mode
 		ack["ok"] = true
 		ack["mode"] = msg.Mode

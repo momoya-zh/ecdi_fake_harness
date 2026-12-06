@@ -268,6 +268,26 @@ int main() {
         Check("9d permissionMode=edit 往返", v6back.permissionMode == "edit");
         Check("9e allowReadOnlyCmds=true 往返", v6back.allowReadOnlyCmds);
         Check("9f liveStepFold=b2 往返", v6back.liveStepFold == "b2");
+
+        for (const char* m : {"plan", "auto"}) {
+            v6back.permissionMode = m;
+            Check("9g Save plan/auto", v6back.Save(err), err);
+            AppConfig tmp;
+            Check("9h Reload plan/auto", tmp.Load(err) && tmp.permissionMode == m, tmp.permissionMode);
+        }
+
+        // 非法 permissionMode 值在 Load 时必须回落 "ask"
+        std::string raw = ReadFile(path);
+        const size_t pos = raw.find("\"permissionMode\":\"auto\"");
+        if (pos != std::string::npos) {
+            raw.replace(pos, std::string("\"permissionMode\":\"auto\"").size(),
+                        "\"permissionMode\":\"yolo\"");
+            WriteFile(path, raw);
+        }
+        AppConfig invalidFallback;
+        Check("9i 非法 permissionMode 回落 ask",
+              invalidFallback.Load(err) && invalidFallback.permissionMode == "ask",
+              invalidFallback.permissionMode);
     }
 
     fs::remove(path);
