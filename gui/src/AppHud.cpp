@@ -15,6 +15,7 @@
 
 #include "App.h"
 #include "AppInternal.h"
+#include "Json.h"
 #include "SplitterBar.h"
 #include "ThemeUsing.h"
 #include "UiKit.h"
@@ -320,8 +321,89 @@ void HarnessApp::Relayout() {
             continue;
         } else {
             int bubbleW = innerW;
-            // ★ 协议 v2：思维链卡与工具卡**同一套几何**（通栏 + 折叠体），故共用本分支
-            if (r.tool || r.reasoning || r.ask) {
+            if (r.ask && (r.askClarify || r.askPlanCard)) {
+                const int contentW = std::max(80, innerW - 2 * kRowPadX);
+                int curY = 8;
+                if (r.headerBtn) {
+                    const int conclW = (r.conclusion && r.conclusion->IsVisible()) ? 240 : 0;
+                    r.headerBtn->SetSize(std::max(80, contentW - conclW), 22);
+                    r.headerBtn->SetPosition(kRowPadX, curY);
+                }
+                if (r.conclusion && r.conclusion->IsVisible()) {
+                    r.conclusion->AutoSize();
+                    const int cw = r.conclusion->GetWidth();
+                    const int ch = r.conclusion->GetHeight();
+                    r.conclusion->SetPosition(innerW - cw - kRowPadX, curY + (22 - ch) / 2);
+                }
+                curY += 26;
+                if (r.label) {
+                    r.label->SetSize(contentW, 20);
+                    r.label->AutoSize();
+                    r.label->SetPosition(kRowPadX, curY);
+                    curY += r.label->GetHeight() + 10;
+                }
+                if (r.planBodySv && r.planBodyLabel) {
+                    const int innerPlanW = std::max(60, contentW - 20);
+                    r.planBodyLabel->SetSize(innerPlanW, 20);
+                    r.planBodyLabel->AutoSize();
+                    r.planBodyLabel->SetPosition(8, 6);
+                    const int lblH = r.planBodyLabel->GetHeight();
+                    const int svH = std::clamp(lblH + 12, 36, 260);
+                    r.planBodySv->SetSize(contentW, svH);
+                    r.planBodySv->SetPosition(kRowPadX, curY);
+                    r.planBodySv->SetContentExtent(innerPlanW + 16, lblH + 12);
+                    curY += svH + 10;
+                }
+                if (!r.answered) {
+                    for (size_t oi = 0; oi < r.clarifyOptionBtns.size(); ++oi) {
+                        ECDI::Button* ob = r.clarifyOptionBtns[oi];
+                        if (ob && ob->IsVisible()) {
+                            ob->SetSize(contentW, 30);
+                            ob->SetPosition(kRowPadX, curY);
+                            curY += 34;
+                        }
+                        if (oi < r.clarifyOptionDescs.size() && r.clarifyOptionDescs[oi] &&
+                            r.clarifyOptionDescs[oi]->IsVisible()) {
+                            ECDI::Label* dl = r.clarifyOptionDescs[oi];
+                            dl->SetSize(std::max(60, contentW - 16), 18);
+                            dl->AutoSize();
+                            dl->SetPosition(kRowPadX + 12, curY - 2);
+                            curY += dl->GetHeight() + 6;
+                        }
+                    }
+                    const bool hasInput = r.clarifyInput && r.clarifyInput->IsVisible();
+                    const bool hasSubmit = r.clarifySubmitBtn && r.clarifySubmitBtn->IsVisible();
+                    const bool hasDismiss = r.clarifyDismissBtn && r.clarifyDismissBtn->IsVisible();
+                    if (hasInput || hasSubmit || hasDismiss) {
+                        curY += 4;
+                        int rightX = innerW - kRowPadX;
+                        const int disW = r.askPlanCard ? 72 : 64;
+                        const int subW = r.askPlanCard ? 76 : 68;
+                        if (hasDismiss) {
+                            rightX -= disW;
+                            r.clarifyDismissBtn->SetSize(disW, 28);
+                            r.clarifyDismissBtn->SetPosition(rightX, curY);
+                        }
+                        if (hasSubmit) {
+                            if (hasDismiss) rightX -= 6;
+                            rightX -= subW;
+                            r.clarifySubmitBtn->SetSize(subW, 28);
+                            r.clarifySubmitBtn->SetPosition(rightX, curY);
+                        }
+                        if (hasInput) {
+                            const int inpW = std::max(80, rightX - kRowPadX - ((hasSubmit || hasDismiss) ? 8 : 0));
+                            r.clarifyInput->SetSize(inpW, 28);
+                            r.clarifyInput->SetPosition(kRowPadX, curY);
+                        }
+                        curY += 28;
+                    }
+                }
+                rowH = curY + 8;
+                if (r.panel) {
+                    r.panel->SetSize(innerW, rowH);
+                    r.panel->SetPosition(canvasX, y);
+                }
+            } else if (r.tool || r.reasoning || r.ask) {
                 const int bodyW = innerW - 2 * kRowPadX;
                 const int wrapW = std::max(40, bodyW - 20);
                 int bodyH = r.bodyH;
@@ -373,6 +455,10 @@ void HarnessApp::Relayout() {
                     r.body->SetPosition(kRowPadX, 2 + kHeaderH + 2);
                 }
                 rowH = 2 + kHeaderH + 2 + (r.expanded ? bodyH : 0);
+                if (r.accentRail) {
+                    r.accentRail->SetPosition(2, 4);
+                    r.accentRail->SetSize(2, std::max(14, rowH - 8));
+                }
                 if (r.ask) {
                     const int btnY = 2 + (kHeaderH - 28) / 2;
                     if (r.allowBtn) {
@@ -507,8 +593,8 @@ void HarnessApp::Relayout() {
                                     }
                                 }
                                 if (copyBtn) {
-                                    copyBtn->SetSize(48, 20);
-                                    copyBtn->SetPosition(cardW - 48 - 8, 6);
+                                    copyBtn->SetSize(64, 20);
+                                    copyBtn->SetPosition(cardW - 64 - 8, 6);
                                 }
                                 const int topPad = (meta.cachedMathW > viewW - 2 * (48 + 16)) ? 28 : 10;
                                 const int barFoot = (meta.cachedMathW > viewW) ? (4 + 2) : 0;
@@ -564,8 +650,8 @@ void HarnessApp::Relayout() {
                                 auto* btn = bar->GetChildAt(1);
                                 lang->AutoSize();
                                 lang->SetPosition(10, (barH - lang->GetHeight()) / 2);
-                                btn->SetSize(48, 20);
-                                btn->SetPosition(cardW - 2 - 48 - 8, (barH - 20) / 2);
+                                btn->SetSize(64, 20);
+                                btn->SetPosition(cardW - 2 - 64 - 8, (barH - 20) / 2);
                             }
                             const int viewW = cardW - 2;
                             int contentW = 0;
@@ -680,7 +766,7 @@ void HarnessApp::Relayout() {
                     }
                 }
                 if (r.copyBtn && r.copyBtn->IsVisible()) {
-                    r.copyBtn->SetSize(48, 22);
+                    r.copyBtn->SetSize(64, 22);
                     r.copyBtn->SetPosition(kRowPadX, curY);
                     curY += 22 + 8;
                 }
@@ -730,7 +816,7 @@ void HarnessApp::Relayout() {
                     if (ch.wrapped) anyWrapped = true;
                 }
                 if (r.copyBtn && r.copyBtn->IsVisible()) {
-                    r.copyBtn->SetSize(48, 22);
+                    r.copyBtn->SetSize(64, 22);
                     r.copyBtn->SetPosition(kRowPadX, curY + 2);
                     rowH = curY + 2 + 22 + 8;
                 } else {
@@ -740,7 +826,7 @@ void HarnessApp::Relayout() {
                               ? maxBubbleW
                               : std::min(maxBubbleW, maxUsedW + 2 * kRowPadX + 2);
                 if (r.copyBtn && r.copyBtn->IsVisible()) {
-                    bubbleW = std::max(bubbleW, 48 + 2 * kRowPadX);
+                    bubbleW = std::max(bubbleW, 64 + 2 * kRowPadX);
                 }
                 if (r.panel) {
                     r.panel->SetSize(bubbleW, rowH);
@@ -773,7 +859,7 @@ void HarnessApp::Relayout() {
                     r.label->SetPosition(kRowPadX, 8);
                 }
                 if (r.copyBtn && r.copyBtn->IsVisible()) {
-                    r.copyBtn->SetSize(48, 22);
+                    r.copyBtn->SetSize(64, 22);
                     r.copyBtn->SetPosition(kRowPadX, r.label ? r.label->GetHeight() + 10 : 8);
                     rowH = (r.label ? r.label->GetHeight() + 10 : 0) + 22 + 8;
                 } else {
@@ -944,6 +1030,203 @@ void HarnessApp::SyncInspectorLayout(bool force) {
     }
     const int contentH = measureBottom();
     sv->SetContentExtent(finalW, contentH);
+}
+
+std::vector<HarnessApp::FileChangeSummary> HarnessApp::CollectSessionFileChanges() const {
+    std::vector<FileChangeSummary> out;
+    if (!m_sess) return out;
+
+    auto countLines = [](const std::string& s) -> int {
+        if (s.empty()) return 0;
+        int n = 1;
+        for (char c : s) {
+            if (c == '\n') ++n;
+        }
+        return n;
+    };
+
+    for (const std::string& id : m_sess->transcript.Order()) {
+        const Block* b = m_sess->transcript.FindBlock(id);
+        if (!b || b->kind != "tool_call") continue;
+        if (b->name != "edit_file" && b->name != "write_file") continue;
+        if (b->ended && !b->ok) continue;
+        if (b->argsPretty.empty()) continue;
+
+        json::Value root;
+        std::string err;
+        if (!json::Parse(b->argsPretty, root, err) || !root.IsObject()) continue;
+
+        std::string path = root.GetString("path");
+        if (path.empty()) path = root.GetString("file_path");
+        if (path.empty()) continue;
+
+        int add = 0;
+        int rem = 0;
+        if (b->name == "write_file") {
+            add = countLines(root.GetString("content"));
+        } else {
+            auto countPair = [&](const json::Value& obj) {
+                std::string oldS = obj.GetString("old_string");
+                if (oldS.empty()) oldS = obj.GetString("old_text");
+                if (oldS.empty()) oldS = obj.GetString("from");
+                if (oldS.empty()) oldS = obj.GetString("target");
+
+                std::string newS = obj.GetString("new_string");
+                if (newS.empty()) newS = obj.GetString("new_text");
+                if (newS.empty()) newS = obj.GetString("to");
+                if (newS.empty()) newS = obj.GetString("replacement");
+
+                rem += countLines(oldS);
+                add += countLines(newS);
+            };
+            if (const json::Value* edits = root.Find("edits"); edits && edits->IsArray()) {
+                for (const json::Value& item : edits->array) {
+                    if (item.IsObject()) countPair(item);
+                }
+            } else {
+                countPair(root);
+            }
+        }
+
+        size_t idx = out.size();
+        for (size_t i = 0; i < out.size(); ++i) {
+            if (out[i].path == path) {
+                idx = i;
+                break;
+            }
+        }
+        if (idx == out.size()) {
+            out.push_back(FileChangeSummary{path, add, rem, 1});
+        } else {
+            out[idx].added += add;
+            out[idx].removed += rem;
+            out[idx].edits += 1;
+        }
+    }
+    return out;
+}
+
+void HarnessApp::BuildChangesCard(ECDI::Widget& insp, int rowH) {
+    auto card = std::make_unique<ECDI::Panel>();
+    m_hud.inspChangesCard = card.get();
+    card->SetVisible(false);
+    card->SetSize(200, 49 + rowH);
+    card->SetStyle(ECDI::PanelStyleOverride{
+        .background = kContentBg,
+        .cornerRadius = kRadiusCard2,
+        .borderWidth = 1.0f,
+        .borderColor = kCardBorder});
+    card->SetLayout(std::make_unique<ECDI::VerticalLayout>(8, true, 12));
+    card->AddChild(uikit::Label("变更文件", 176, 14, kDarkMuted, harness::kFontMicro));
+
+    auto list = std::make_unique<ECDI::Panel>();
+    m_hud.changesList = list.get();
+    list->SetSize(176, rowH);
+    list->SetLayout(std::make_unique<ECDI::VerticalLayout>(4, true, 0));
+    card->AddChild(std::move(list));
+
+    insp.AddChild(std::move(card));
+}
+
+void HarnessApp::RebuildChangesCard() {
+    auto changes = CollectSessionFileChanges();
+    const bool show = !changes.empty();
+
+    int totalAdd = 0;
+    int totalDel = 0;
+    for (const auto& c : changes) {
+        totalAdd += c.added;
+        totalDel += c.removed;
+    }
+
+    if (m_hud.convDiffChip) {
+        std::string chipText;
+        if (show) {
+            chipText = (totalAdd > 0 || totalDel > 0)
+                           ? ("+" + std::to_string(totalAdd) + " -" + std::to_string(totalDel))
+                           : (std::to_string(changes.size()) + " 文件");
+        }
+        bool headChanged = false;
+        if (m_hud.convDiffChip->GetText() != chipText) {
+            m_hud.convDiffChip->SetText(chipText);
+            headChanged = true;
+        }
+        const int wantW = show
+                              ? std::clamp(static_cast<int>(chipText.size()) * 7 + 16, 68, 124)
+                              : 96;
+        if (m_hud.convDiffChip->GetWidth() != wantW) {
+            m_hud.convDiffChip->SetSize(wantW, 24);
+            headChanged = true;
+        }
+        if (m_hud.convDiffChip->IsVisible() != show) {
+            m_hud.convDiffChip->SetVisible(show);
+            headChanged = true;
+        }
+        if (headChanged) {
+            SyncHeadTitlesWidth();
+            if (ECDI::Widget* head = m_hud.convDiffChip->GetParent()) {
+                head->Arrange();
+            }
+        }
+    }
+
+    if (!m_hud.changesList || !m_hud.inspChangesCard) return;
+
+    while (m_hud.changesList->GetChildCount() > 0) {
+        m_hud.changesList->RemoveChild(m_hud.changesList->GetChildAt(0));
+    }
+
+    const bool visChanged = (m_hud.inspChangesCard->IsVisible() != show);
+    if (visChanged) {
+        m_hud.inspChangesCard->SetVisible(show);
+    }
+    if (!show) {
+        if (visChanged) SyncInspectorLayout();
+        return;
+    }
+
+    constexpr int kChangeRowH = 22;
+    constexpr int kChangeRowGap = 4;
+    constexpr size_t kMaxShown = 8;
+    const size_t shown = std::min(changes.size(), kMaxShown);
+
+    for (size_t i = 0; i < shown; ++i) {
+        const FileChangeSummary& ch = changes[i];
+        std::string base = std::filesystem::path(ch.path).filename().generic_string();
+        if (base.empty()) base = ch.path;
+        std::string stat;
+        if (ch.added > 0 || ch.removed > 0) {
+            stat = "  +" + std::to_string(ch.added) + " -" + std::to_string(ch.removed);
+        }
+        auto btn = std::make_unique<ECDI::Button>(base + stat);
+        btn->SetSize(176, kChangeRowH);
+        btn->SetFont(harness::MonoFont(12.5f));
+        btn->SetTextColor(kDarkInk);
+        btn->SetStyle(ECDI::ButtonStyleOverride{
+            .background = kContentBg,
+            .border = kContentBg,
+            .borderWidth = 0.0f,
+            .cornerRadius = 5.0f,
+            .pressedBackground = kAccentBorder,
+            .hoverBackground = kAccentSoft,
+            .textAlignment = ECDI::TextAlignment::Left});
+        const std::string targetPath = ch.path;
+        btn->SetOnClick([this, targetPath] { OpenPreview(targetPath); });
+        m_hud.changesList->AddChild(std::move(btn));
+    }
+
+    size_t rows = shown;
+    if (changes.size() > kMaxShown) {
+        const std::string more = "另有 " + std::to_string(changes.size() - kMaxShown) + " 个文件";
+        m_hud.changesList->AddChild(uikit::Label(more, 176, kChangeRowH, kDarkMuted, harness::kFontMicro));
+        ++rows;
+    }
+
+    const int listH = static_cast<int>(rows) * kChangeRowH +
+                      static_cast<int>(rows > 0 ? rows - 1 : 0) * kChangeRowGap;
+    m_hud.changesList->SetSize(176, listH);
+    m_hud.inspChangesCard->SetSize(200, 49 + listH);
+    SyncInspectorLayout();
 }
 
 bool HarnessApp::IsPinnedToTail() const {
@@ -1249,6 +1532,14 @@ void HarnessApp::ApplyDevModeVisibility() {
     setVis(m_hud.historyCount, m_devMode, sideDirty);
     const bool showWsStatus = m_devMode || (m_sess && !m_sess->workspacePath.empty());
     setVis(m_hud.workspaceStatus, showWsStatus, sideDirty);
+    if (m_hud.workspaceCard) {
+        const int wantWsH = showWsStatus ? 92 : 72;
+        if (m_hud.workspaceCard->GetHeight() != wantWsH) {
+            m_hud.workspaceCard->SetSize(m_hud.workspaceCard->GetWidth(), wantWsH);
+            m_hud.workspaceCard->Arrange();
+            sideDirty = true;
+        }
+    }
     if (sideDirty && m_hud.sidebar) {
         m_hud.sidebar->Arrange();
     }
@@ -1317,7 +1608,18 @@ void HarnessApp::SyncHeadTitlesWidth() {
     const int contExtra = (m_hud.continueBtn && m_hud.continueBtn->IsVisible())
                               ? (m_hud.continueBtn->GetWidth() + 8)
                               : 0;
-    const int reserved = 2 * 8 + btnW * 3 + 8 * 4 + 10 + contExtra;
+    const int baseReserved = 2 * 6 + btnW * 3 + 8 * 4 + 10 + contExtra;
+    int diffExtra = 0;
+    if (m_hud.convDiffChip && !m_hud.convDiffChip->GetText().empty()) {
+        const int chipNeed = m_hud.convDiffChip->GetWidth() + 8;
+        const bool canFitChip = (head->GetWidth() - (baseReserved + chipNeed)) >= 80;
+        if (m_hud.convDiffChip->IsVisible() != canFitChip) {
+            m_hud.convDiffChip->SetVisible(canFitChip);
+            head->Arrange();
+        }
+        if (canFitChip) diffExtra = chipNeed;
+    }
+    const int reserved = baseReserved + diffExtra;
 
     int tw = head->GetWidth() - reserved;
     if (tw > cap) tw = cap;
@@ -1326,7 +1628,7 @@ void HarnessApp::SyncHeadTitlesWidth() {
 
     bool dirty = false;
     if (m_hud.convTitle && m_hud.convTitle->GetWidth() != tw) {
-        m_hud.convTitle->SetSize(tw, 22);
+        m_hud.convTitle->SetSize(tw, 20);
         dirty = true;
     }
     if (m_hud.convSub && m_hud.convSub->GetWidth() != tw) {
@@ -1335,7 +1637,7 @@ void HarnessApp::SyncHeadTitlesWidth() {
     }
     ECDI::Widget* titles = m_hud.convSub ? m_hud.convSub->GetParent() : nullptr;
     if (titles && titles->GetWidth() != tw) {
-        titles->SetSize(tw, 44);
+        titles->SetSize(tw, 40);
         dirty = true;
     }
     if (!dirty) return;

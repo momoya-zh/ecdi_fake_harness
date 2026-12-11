@@ -15,6 +15,7 @@
 #include "Json.h"
 #include "ThemeUsing.h"
 #include "Transcript.h"
+#include "UiKit.h"
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -447,6 +448,8 @@ void HarnessApp::OnReplayTick() {
                 {&CliOptions::modeProbe, &ProbeState::modeProbeDone, &HarnessApp::RunModeProbe},
                 {&CliOptions::permProbe, &ProbeState::permProbeDone, &HarnessApp::RunPermissionProbe},
                 {&CliOptions::todoProbe, &ProbeState::todoProbeDone, &HarnessApp::RunTodoProbe},
+                {&CliOptions::clarifyProbe, &ProbeState::clarifyProbeDone, &HarnessApp::RunClarifyProbe},
+                {&CliOptions::planProbe, &ProbeState::planProbeDone, &HarnessApp::RunPlanProbe},
             };
             for (const ProbeStep& step : kSettleSteps) {
                 if (m_options.*step.enabled && !(m_probeState.*step.done)) (this->*step.run)();
@@ -796,7 +799,10 @@ void HarnessApp::RouteLastMessage() {
                 title += " · 失败";
             }
             row->headerBtn->SetText(title);
-            if (!block->ok) row->headerBtn->SetTextColor(kErrorDark);
+            if (!block->ok) {
+                row->headerBtn->SetTextColor(kErrorDark);
+                if (row->spinner) row->spinner->SetLeadingColor(kErrorDark);
+            }
         } else if (isCall) {
             // 工具调用：标题 = 工具名（+ 可选摘要）——此前 summary 在此被丢弃
             // ★ 2026-10-18：`▸` → `›`（字形可用性实测，见上方 isResult 分支注释）
@@ -823,13 +829,19 @@ void HarnessApp::RouteLastMessage() {
                 }
             }
             row->headerBtn->SetText(title);
-            if (!block->ok) row->headerBtn->SetTextColor(kErrorDark);
+            if (!block->ok) {
+                row->headerBtn->SetTextColor(kErrorDark);
+                if (row->spinner) row->spinner->SetLeadingColor(kErrorDark);
+            }
         }
         // ★★ 协议 v6（2026-11-05）：工具卡标题刚被 block_end 重算过，后台状态
         //   会被这一刀抹掉 ⇒ 立刻按 jobsByCall 重新贴回去（同一函数，重建亦同）。
         //   ★ 不用 isCall/isResult 分支判断：ApplyJobToRow 只认 call 块 id，
         //     结果行天然 no-op，少一个位置判断就少一处漂移点。
         if (block) ApplyJobToRow(*row, block->id);
+        if (isCall && (block->name == "edit_file" || block->name == "write_file")) {
+            RebuildChangesCard();
+        }
         return;
     }
     if (t == "ask") {
@@ -1183,12 +1195,14 @@ void HarnessApp::RouteLastMessage() {
         //   ★ 回放（没有 writer）也照常吸收：夹具里的 ack 是唯一能自动验证
         //     「确认 → 控件文案翻转」这条链的载体。
         const std::string ackId = msg.GetString("id");
+        const std::string askId = msg.GetString("askId");
+        const bool planPush = !askId.empty();
         const bool replay = (m_sess->writer == nullptr);
-        if (!replay && (m_sess->pendingModeId.empty() || ackId != m_sess->pendingModeId)) {
+        if (!replay && !planPush && (m_sess->pendingModeId.empty() || ackId != m_sess->pendingModeId)) {
             AddNoticeRow("[mode ack 不匹配] " + ackId, kErrorDark);
             return;
         }
-        if (!replay) m_sess->pendingModeId.clear();
+        if (!replay && !planPush) m_sess->pendingModeId.clear();
         const json::Value* ok = msg.Find("ok");
         if (!ok || !ok->IsBool()) {
             AddNoticeRow("[mode ack 无效：ok 必须是 boolean]", kErrorDark);
@@ -1199,9 +1213,12 @@ void HarnessApp::RouteLastMessage() {
         if (!ok->boolean) {
             AddNoticeRow("[权限模式切换失败] " + msg.GetString("message", "（无原因）"),
                          kErrorDark);
+        } else if (planPush && IsValidPermissionMode(adopted)) {
+            m_sess->queuedMode.clear();
+            AddNoticeRow("[方案已批准：权限模式已切换为 " + adopted + "]", kDarkMuted);
         }
         SyncPermissionControl();
-        SendPendingModeSwitchIfIdle();
+        if (!planPush) SendPendingModeSwitchIfIdle();
         m_hudDirty = true;
         return;
     }

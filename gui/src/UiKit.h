@@ -326,6 +326,33 @@ private:
 //   （`ctx.MeasureText`）量：`Button::CalculateTextPosition` 的 Left 分支
 //   offsetX = 0（无内边距，已核实），故文字右边界 = x + textWidth。
 //   量一次缓存住：流式期间标题不变（token 副标只在 block_end 出现，那时已停转）。
+enum class Icon {
+    None,
+    Hamburger,
+    PanelLeft,
+    PanelRight,
+    Share,
+    Dots,
+    Sun,
+    Moon,
+    ChevronDown,
+    Plus,
+    Expand,
+    Brand,
+    Folder,
+    Search,
+    File,
+    Edit,
+    Terminal,
+    Shield,
+    Settings,
+    Copy,
+    Send,
+    Stop
+};
+inline void DrawVectorIcon(ECDI::PaintContext& ctx, Icon icon, float cx, float cy,
+                           const ECDI::Color& ink, float scale);
+
 class SpinnerButton : public TipButton {
 public:
     using TipButton::TipButton;
@@ -352,14 +379,43 @@ public:
         m_textW = 0.0f;
     }
 
+    void SetLeadingIcon(Icon icon, const ECDI::Color& color) {
+        if (m_leadingIcon == icon && m_leadingColor == color) return;
+        m_leadingIcon = icon;
+        m_leadingColor = color;
+        Invalidate();
+    }
+
+    void SetLeadingColor(const ECDI::Color& color) {
+        if (m_leadingColor == color) return;
+        m_leadingColor = color;
+        if (m_leadingIcon != Icon::None) Invalidate();
+    }
+
 protected:
+    ECDI::Point CalculateTextPosition(int x, int y, float textWidth,
+                                      float lineHeight) const override {
+        if (m_leadingIcon != Icon::None) {
+            return ECDI::Point{
+                static_cast<float>(x) + 20.0f,
+                static_cast<float>(y) + (static_cast<float>(GetHeight()) - lineHeight) * 0.5f};
+        }
+        return TipButton::CalculateTextPosition(x, y, textWidth, lineHeight);
+    }
+
     void OnPaint(ECDI::PaintContext& ctx, int x, int y) override {
         TipButton::OnPaint(ctx, x, y);   // 底色 / hover / pressed / 文本归基类
+        if (m_leadingIcon != Icon::None) {
+            const float icx = static_cast<float>(x) + 8.0f;
+            const float icy = static_cast<float>(y) + static_cast<float>(GetHeight()) * 0.5f + kTextInkDy;
+            DrawVectorIcon(ctx, m_leadingIcon, icx, icy, m_leadingColor, 0.85f);
+        }
         if (!m_spinning) return;
 
         // 标题右边界 + 8px 间隙 + 外半径(5.5 + 1.6/2)；再钳到行内（防长标题越界）
         const float textW = MeasureTitleW(ctx);
-        const float cx = std::min(static_cast<float>(x) + textW + 14.0f,
+        const float leadW = (m_leadingIcon != Icon::None) ? 20.0f : 0.0f;
+        const float cx = std::min(static_cast<float>(x) + leadW + textW + 14.0f,
                                   static_cast<float>(x) + GetWidth() - 16.0f);
         // ★ 行盒内居中 ≠ 墨迹居中：14px 字号墨迹中线比行盒中线低 2px
         //   （同 `kTextInkDy`，2026-11-01 截图实测）。
@@ -392,6 +448,8 @@ private:
     ECDI::Font m_font{};                 // 仅用于量标题宽（见 SetSpinFont）
     std::string m_measuredText;
     float m_textW = 0.0f;
+    Icon m_leadingIcon = Icon::None;
+    ECDI::Color m_leadingColor{};
 };
 
 // ── 矢量图标按钮（docs/vector-icons.md §4）────────────────────────────────────
@@ -400,7 +458,146 @@ private:
 //   按钮的圆角底 / hover 120ms 色过渡 / pressed 态 / 点击消费 全在 Button 里实现了，
 //   纯 Widget 派生要把这些重写一遍（ThemedCaptionButton 那么做是因为系统 CaptionButton
 //   是 final 且无样式 API，它必须整体替换——**不是**通用范式）。
-enum class Icon { None, Hamburger, PanelLeft, PanelRight, Share, Dots, Sun, Moon, ChevronDown, Plus, Expand };
+inline void DrawVectorIcon(ECDI::PaintContext& ctx, Icon icon, float cx, float cy,
+                           const ECDI::Color& ink, float scale = 1.0f) {
+    const ECDI::Point c{ cx, cy };
+    auto pt = [&](float dx, float dy) {
+        return ECDI::Point{ cx + dx * scale, cy + dy * scale };
+    };
+    auto line = [&](float x1, float y1, float x2, float y2, float w = 1.0f) {
+        ctx.DrawLine(pt(x1, y1), pt(x2, y2), w * scale, ink);
+    };
+    switch (icon) {
+    case Icon::Hamburger:
+        line(-6, -4, 6, -4); line(-6, 0, 6, 0); line(-6, 4, 6, 4);
+        break;
+    case Icon::PanelLeft:
+    case Icon::PanelRight: {
+        const float sx = (icon == Icon::PanelLeft) ? -2.0f : 2.0f;
+        line(-6, -4.5f, 6, -4.5f);
+        line(6, -4.5f, 6, 4.5f);
+        line(6, 4.5f, -6, 4.5f);
+        line(-6, 4.5f, -6, -4.5f);
+        line(sx, -4.5f, sx, 4.5f);
+        break;
+    }
+    case Icon::Share:
+        line(-5.5f, -0.5f, -5.5f, 4.5f);
+        line(-5.5f, 4.5f, 5.5f, 4.5f);
+        line(5.5f, 4.5f, 5.5f, -0.5f);
+        line(0, 2, 0, -5);
+        line(-3, -2, 0, -5);
+        line(0, -5, 3, -2);
+        break;
+    case Icon::Dots:
+        for (float dx : { -4.5f, 0.0f, 4.5f }) {
+            ctx.DrawRoundedRect(
+                ECDI::Rect{ cx + (dx - 1.3f) * scale, cy - 1.3f * scale,
+                            2.6f * scale, 2.6f * scale },
+                1.3f * scale, ink);
+        }
+        break;
+    case Icon::Sun:
+        ctx.DrawArc(c, 3.0f * scale, 0.0f, 360.0f, 1.0f * scale, ink);
+        for (int i = 0; i < 8; ++i) {
+            const float rad = static_cast<float>(i) * 45.0f * 3.14159265f / 180.0f;
+            const float sn = std::sin(rad), cs = std::cos(rad);
+            line(cs * 4.6f, sn * 4.6f, cs * 6.2f, sn * 6.2f);
+        }
+        break;
+    case Icon::Moon:
+        ctx.DrawArc(c, 4.5f * scale, 45.0f, 270.0f, 1.0f * scale, ink);
+        break;
+    case Icon::ChevronDown:
+        line(-4, -1.5f, 0, 2.5f); line(0, 2.5f, 4, -1.5f);
+        break;
+    case Icon::Plus:
+        line(-5.0f, 0.0f, 5.0f, 0.0f);
+        line(0.0f, -5.0f, 0.0f, 5.0f);
+        break;
+    case Icon::Expand:
+        line(-4.5f,  4.5f,  4.5f, -4.5f);
+        line( 0.5f, -4.5f,  4.5f, -4.5f);
+        line( 4.5f, -4.5f,  4.5f, -0.5f);
+        line(-4.5f,  4.5f, -0.5f,  4.5f);
+        line(-4.5f,  4.5f, -4.5f,  0.5f);
+        break;
+    case Icon::Brand:
+        line(-4.5f, -3.0f, -1.0f, 0.0f, 1.3f);
+        line(-1.0f, 0.0f, -4.5f, 3.0f, 1.3f);
+        line(0.5f, 3.0f, 4.5f, 3.0f, 1.3f);
+        break;
+    case Icon::Terminal:
+        line(-4.5f, -3.0f, -1.0f, 0.0f);
+        line(-1.0f, 0.0f, -4.5f, 3.0f);
+        line(0.5f, 3.0f, 4.5f, 3.0f);
+        break;
+    case Icon::Folder:
+        line(-5.5f, -4.0f, -1.5f, -4.0f);
+        line(-1.5f, -4.0f, 0.0f, -2.5f);
+        line(0.0f, -2.5f, 5.5f, -2.5f);
+        line(5.5f, -2.5f, 5.5f, 4.5f);
+        line(5.5f, 4.5f, -5.5f, 4.5f);
+        line(-5.5f, 4.5f, -5.5f, -4.0f);
+        break;
+    case Icon::Search:
+        ctx.DrawArc(pt(-1.5f, -1.5f), 3.6f * scale, 0.0f, 360.0f, 1.1f * scale, ink);
+        line(1.1f, 1.1f, 5.0f, 5.0f, 1.1f);
+        break;
+    case Icon::File:
+        line(-4.0f, -5.5f, 4.0f, -5.5f);
+        line(4.0f, -5.5f, 4.0f, 5.5f);
+        line(4.0f, 5.5f, -4.0f, 5.5f);
+        line(-4.0f, 5.5f, -4.0f, -5.5f);
+        line(-2.0f, -1.5f, 2.0f, -1.5f);
+        line(-2.0f, 1.8f, 2.0f, 1.8f);
+        break;
+    case Icon::Edit:
+        line(-4.5f, 4.5f, -2.0f, 4.0f);
+        line(-2.0f, 4.0f, 4.5f, -2.5f);
+        line(4.5f, -2.5f, 2.5f, -4.5f);
+        line(2.5f, -4.5f, -4.0f, 2.0f);
+        line(-4.0f, 2.0f, -4.5f, 4.5f);
+        break;
+    case Icon::Shield:
+        line(0.0f, -5.5f, 4.5f, -3.5f);
+        line(4.5f, -3.5f, 4.5f, 0.5f);
+        line(4.5f, 0.5f, 0.0f, 5.5f);
+        line(0.0f, 5.5f, -4.5f, 0.5f);
+        line(-4.5f, 0.5f, -4.5f, -3.5f);
+        line(-4.5f, -3.5f, 0.0f, -5.5f);
+        break;
+    case Icon::Settings:
+        line(-5.5f, -2.5f, -3.2f, -2.5f);
+        line(0.2f, -2.5f, 5.5f, -2.5f);
+        ctx.DrawArc(pt(-1.5f, -2.5f), 1.7f * scale, 0.0f, 360.0f, 1.0f * scale, ink);
+        line(-5.5f, 2.5f, -0.2f, 2.5f);
+        line(3.2f, 2.5f, 5.5f, 2.5f);
+        ctx.DrawArc(pt(1.5f, 2.5f), 1.7f * scale, 0.0f, 360.0f, 1.0f * scale, ink);
+        break;
+    case Icon::Copy:
+        line(-1.5f, -1.5f, 4.5f, -1.5f);
+        line(4.5f, -1.5f, 4.5f, 4.5f);
+        line(4.5f, 4.5f, -1.5f, 4.5f);
+        line(-1.5f, 4.5f, -1.5f, -1.5f);
+        line(-4.5f, 1.5f, -4.5f, -4.5f);
+        line(-4.5f, -4.5f, 1.5f, -4.5f);
+        break;
+    case Icon::Send:
+        line(0.0f, 4.5f, 0.0f, -4.5f, 1.3f);
+        line(-3.5f, -1.0f, 0.0f, -4.5f, 1.3f);
+        line(0.0f, -4.5f, 3.5f, -1.0f, 1.3f);
+        break;
+    case Icon::Stop:
+        ctx.DrawRoundedRect(
+            ECDI::Rect{ cx - 3.5f * scale, cy - 3.5f * scale,
+                        7.0f * scale, 7.0f * scale },
+            1.5f * scale, ink);
+        break;
+    case Icon::None:
+        break;
+    }
+}
 
 class IconButton : public TipButton {
 public:
@@ -417,6 +614,13 @@ public:
         Invalidate();
     }
     Icon GetIcon() const noexcept { return m_icon; }
+
+    void SetIconColors(const ECDI::Color& normal, const ECDI::Color& hot) {
+        if (m_ink == normal && m_inkHot == hot) return;
+        m_ink = normal;
+        m_inkHot = hot;
+        Invalidate();
+    }
 
     // ★ 文本模式仍然可用：SetText 非空 ⇒ §5.4 的"文本优先"分支生效。
 protected:
@@ -439,73 +643,89 @@ private:
     void DrawGlyph(ECDI::PaintContext& ctx, int x, int y, const ECDI::Color& ink) const {
         const float cx = static_cast<float>(x) + GetWidth()  * 0.5f;
         const float cy = static_cast<float>(y) + GetHeight() * 0.5f;
-        const ECDI::Point c{ cx, cy };
-        auto pt = [&](float dx, float dy) { return ECDI::Point{ cx + dx, cy + dy }; };
-        auto line = [&](float x1, float y1, float x2, float y2) {
-            ctx.DrawLine(pt(x1, y1), pt(x2, y2), 1.0f, ink);
-        };
-        switch (m_icon) {
-        case Icon::Hamburger:
-            line(-6, -4, 6, -4); line(-6, 0, 6, 0); line(-6, 4, 6, 4);
-            break;
-        case Icon::PanelLeft:
-        case Icon::PanelRight: {
-            const float sx = (m_icon == Icon::PanelLeft) ? -2.0f : 2.0f;
-            line(-6, -4.5f, 6, -4.5f);
-            line(6, -4.5f, 6, 4.5f);
-            line(6, 4.5f, -6, 4.5f);
-            line(-6, 4.5f, -6, -4.5f);
-            line(sx, -4.5f, sx, 4.5f);
-            break;
-        }
-        case Icon::Share:
-            line(-5.5f, -0.5f, -5.5f, 4.5f);
-            line(-5.5f, 4.5f, 5.5f, 4.5f);
-            line(5.5f, 4.5f, 5.5f, -0.5f);
-            line(0, 2, 0, -5);
-            line(-3, -2, 0, -5);
-            line(0, -5, 3, -2);
-            break;
-        case Icon::Dots:
-            for (float dx : { -4.5f, 0.0f, 4.5f }) {
-                ctx.DrawRoundedRect(ECDI::Rect{ cx + dx - 1.3f, cy - 1.3f, 2.6f, 2.6f },
-                                    1.3f, ink);
-            }
-            break;
-        case Icon::Sun:
-            ctx.DrawArc(c, 3.0f, 0.0f, 360.0f, 1.0f, ink);
-            for (int i = 0; i < 8; ++i) {
-                const float rad = static_cast<float>(i) * 45.0f * 3.14159265f / 180.0f;
-                const float sn = std::sin(rad), cs = std::cos(rad);
-                line(cs * 4.6f, sn * 4.6f, cs * 6.2f, sn * 6.2f);
-            }
-            break;
-        case Icon::Moon:
-            ctx.DrawArc(c, 4.5f, 45.0f, 270.0f, 1.0f, ink);
-            break;
-        case Icon::ChevronDown:
-            line(-4, -1.5f, 0, 2.5f); line(0, 2.5f, 4, -1.5f);
-            break;
-        case Icon::Plus:
-            line(-5.0f, 0.0f, 5.0f, 0.0f);
-            line(0.0f, -5.0f, 0.0f, 5.0f);
-            break;
-        case Icon::Expand:
-            line(-4.5f,  4.5f,  4.5f, -4.5f);
-            line( 0.5f, -4.5f,  4.5f, -4.5f);
-            line( 4.5f, -4.5f,  4.5f, -0.5f);
-            line(-4.5f,  4.5f, -0.5f,  4.5f);
-            line(-4.5f,  4.5f, -4.5f,  0.5f);
-            break;
-        case Icon::None:
-            break;
-        }
+        DrawVectorIcon(ctx, m_icon, cx, cy, ink, 1.0f);
     }
 
     Icon m_icon;
     bool m_hovered = false;
     ECDI::Color m_ink    = harness::kDarkMuted;   // 常态
     ECDI::Color m_inkHot = harness::kDarkInk;     // hover
+};
+
+// ── 左侧带矢量图标的文本按钮 ──────────────────────────────────────────────
+class IconTextButton : public TipButton {
+public:
+    IconTextButton(Icon icon, const std::string& text, std::string tip = {},
+                   std::function<void(TipButton*)> onEnter = nullptr,
+                   std::function<void(TipButton*)> onLeave = nullptr,
+                   float iconScale = 0.85f, float iconGap = 6.0f, float leftPad = 10.0f)
+        : TipButton(text, std::move(tip), std::move(onEnter), std::move(onLeave)),
+          m_icon(icon), m_iconScale(iconScale), m_iconGap(iconGap), m_leftPad(leftPad) {}
+
+    void SetIcon(Icon icon) {
+        if (icon == m_icon) return;
+        m_icon = icon;
+        Invalidate();
+    }
+
+protected:
+    ECDI::Point CalculateTextPosition(int x, int y, float textWidth,
+                                      float lineHeight) const override {
+        const float iconW = (m_icon == Icon::None) ? 0.0f : (14.0f * m_iconScale + m_iconGap);
+        const float w = static_cast<float>(GetWidth());
+        const float h = static_cast<float>(GetHeight());
+        float offsetX = m_leftPad + iconW;
+        if (m_style.textAlignment.value == ECDI::TextAlignment::Center) {
+            offsetX = std::max(iconW, (w - textWidth - iconW) * 0.5f + iconW);
+        }
+        m_lastTextOffsetX = offsetX;
+        const float offsetY = (h - lineHeight) * 0.5f;
+        return ECDI::Point{ static_cast<float>(x) + offsetX,
+                            static_cast<float>(y) + offsetY };
+    }
+
+    void OnPaint(ECDI::PaintContext& ctx, int x, int y) override {
+        TipButton::OnPaint(ctx, x, y);
+        if (m_icon == Icon::None) return;
+        const float icx = static_cast<float>(x) + m_lastTextOffsetX - m_iconGap - 7.0f * m_iconScale;
+        const float icy = static_cast<float>(y) + static_cast<float>(GetHeight()) * 0.5f;
+        DrawVectorIcon(ctx, m_icon, icx, icy, GetTextColor(), m_iconScale);
+    }
+
+private:
+    Icon m_icon;
+    float m_iconScale;
+    float m_iconGap;
+    float m_leftPad;
+    mutable float m_lastTextOffsetX = 0.0f;
+};
+
+// ── 固定尺寸矢量图标徽标（用于品牌标 / 空状态图标）────────────────────────────
+class IconBadge : public ECDI::Panel {
+public:
+    IconBadge(Icon icon, int size, const ECDI::Color& bg, const ECDI::Color& border,
+              const ECDI::Color& ink, float radius, float iconScale = 1.0f)
+        : m_icon(icon), m_ink(ink), m_iconScale(iconScale) {
+        SetSize(size, size);
+        SetStyle(ECDI::PanelStyleOverride{
+            .background = bg,
+            .cornerRadius = radius,
+            .borderWidth = (border == bg) ? 0.0f : 1.0f,
+            .borderColor = border});
+    }
+
+protected:
+    void OnPaint(ECDI::PaintContext& ctx, int x, int y) override {
+        ECDI::Panel::OnPaint(ctx, x, y);
+        const float cx = static_cast<float>(x) + static_cast<float>(GetWidth()) * 0.5f;
+        const float cy = static_cast<float>(y) + static_cast<float>(GetHeight()) * 0.5f;
+        DrawVectorIcon(ctx, m_icon, cx, cy, m_ink, m_iconScale);
+    }
+
+private:
+    Icon m_icon;
+    ECDI::Color m_ink;
+    float m_iconScale;
 };
 
 // ── 附件胶囊矢量文档图标（替代 emoji 📄，全字体后端一致清晰）─────────────────

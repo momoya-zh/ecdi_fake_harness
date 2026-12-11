@@ -290,6 +290,34 @@ int main() {
               invalidFallback.permissionMode);
     }
 
+    // ── 10. Provider.apiFormat 迁移/往返/回落 ───────────────────────
+    {
+        AppConfig cfg;
+        std::string err;
+        Check("10a 默认 apiFormat=openai-chat", cfg.Load(err) && !cfg.providers.empty() &&
+              cfg.providers[0].apiFormat == "openai-chat", err);
+        for (const char* fmt : {"openai-responses", "anthropic"}) {
+            cfg.providers[0].apiFormat = fmt;
+            Check("10b Save apiFormat", cfg.Save(err), err);
+            AppConfig back;
+            Check("10c Reload apiFormat",
+                  back.Load(err) && !back.providers.empty() && back.providers[0].apiFormat == fmt,
+                  back.providers.empty() ? err : back.providers[0].apiFormat);
+        }
+        std::string raw = ReadFile(path);
+        const size_t pos = raw.find("\"apiFormat\":\"anthropic\"");
+        if (pos != std::string::npos) {
+            raw.replace(pos, std::string("\"apiFormat\":\"anthropic\"").size(),
+                        "\"apiFormat\":\"unknown-proto\"");
+            WriteFile(path, raw);
+        }
+        AppConfig badFmt;
+        Check("10d 非法 apiFormat 回落 openai-chat",
+              badFmt.Load(err) && !badFmt.providers.empty() &&
+              badFmt.providers[0].apiFormat == "openai-chat",
+              badFmt.providers.empty() ? err : badFmt.providers[0].apiFormat);
+    }
+
     fs::remove(path);
     std::printf("\n%s (%d failure(s))\n", g_fail ? "FAILED" : "PASS", g_fail);
     return g_fail ? 1 : 0;

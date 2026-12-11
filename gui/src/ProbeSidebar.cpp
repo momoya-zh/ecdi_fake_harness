@@ -122,7 +122,7 @@ void HarnessApp::RunSidebarProbeLive() {
         ECDI::Button* newBtn = nullptr;
         for (size_t c = 0; c < m_hud.sidebar->GetChildCount(); ++c) {
             auto* b = dynamic_cast<ECDI::Button*>(m_hud.sidebar->GetChildAt(c));
-            if (b && b->GetText() == "＋ 新建会话") { newBtn = b; break; }
+            if (b && b->GetText() == "新建会话") { newBtn = b; break; }
         }
         if (!newBtn) {
             fail("live-after-delete", "no 「＋ 新建会话」 button on sidebar");
@@ -465,7 +465,7 @@ void HarnessApp::RunSidebarProbe() {
         if (m_hud.sidebar) {
             for (size_t c = 0; c < m_hud.sidebar->GetChildCount(); ++c) {
                 auto* b = dynamic_cast<ECDI::Button*>(m_hud.sidebar->GetChildAt(c));
-                if (b && b->GetText() == "＋ 新建会话") { newBtn = b; break; }
+                if (b && b->GetText() == "新建会话") { newBtn = b; break; }
             }
         }
         const bool clicked = newBtn && clickCentreOf(newBtn);

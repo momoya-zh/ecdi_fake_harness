@@ -353,7 +353,8 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildBlockRow(const Block& block, RowR
         }
 
         if (block.kind == "assistant") {
-            auto copy = std::make_unique<ECDI::Button>("复制");
+            auto copy = std::make_unique<uikit::IconTextButton>(
+                uikit::Icon::Copy, "复制", "", nullptr, nullptr, 0.78f, 4.0f, 6.0f);
             rec.copyBtn = copy.get();
             copy->SetVisible(false);   // 由 SyncTurnCopyButtons 统一控制仅在每轮回答末尾显示
             copy->SetTextColor(Pick(m_options.probeContrast, kDarkMuted, kProbeInk));
@@ -364,7 +365,8 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildBlockRow(const Block& block, RowR
                 .borderWidth = 0.0f,
                 .cornerRadius = kRadiusBtn,
                 .pressedBackground = kToolHeaderPressed,
-                .hoverBackground = kToolHeaderHover});
+                .hoverBackground = kToolHeaderHover,
+                .textAlignment = ECDI::TextAlignment::Center});
             const std::string bid = block.id;
             auto* copyRaw = copy.get();
             copy->SetOnClick([this, bid, copyRaw] { CopyTurnTextByBlockId(bid, copyRaw); });
@@ -446,6 +448,15 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildBlockRow(const Block& block, RowR
         }
         rec.body->GetContent()->AddChild(std::move(label));
         panel->AddChild(std::move(body));
+
+        auto rail = std::make_unique<ECDI::Panel>();
+        rec.accentRail = rail.get();
+        rail->SetStyle(ECDI::PanelStyleOverride{
+            .background = Pick(m_options.probeContrast, kReasoningBorder, kProbeInk),
+            .cornerRadius = 1.0f,
+            .borderWidth = 0.0f});
+        rail->SetEnabled(false);
+        panel->AddChild(std::move(rail));
         return panel;
     }
 
@@ -511,6 +522,38 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildBlockRow(const Block& block, RowR
     const Block* call = (block.kind == "tool_result")
                             ? m_sess->transcript.FindBlock(block.forId)
                             : nullptr;
+    auto resolveToolVisual = [&](uikit::Icon& iconOut, ECDI::Color& colorOut) {
+        const std::string& tname = (call && !call->name.empty()) ? call->name : block.name;
+        if (tname == "grep" || tname == "grep_repo" || tname == "find_files") {
+            iconOut = uikit::Icon::Search;
+            colorOut = kDarkAccent;
+        } else if (tname == "edit_file" || tname == "write_file") {
+            iconOut = uikit::Icon::Edit;
+            colorOut = kWarn;
+        } else if (tname == "run_command" || tname.rfind("job_", 0) == 0) {
+            iconOut = uikit::Icon::Terminal;
+            colorOut = kOkDark;
+        } else if (tname == "web_fetch") {
+            iconOut = uikit::Icon::Share;
+            colorOut = kDarkAccent;
+        } else if (tname.rfind("mcp__", 0) == 0) {
+            iconOut = uikit::Icon::Settings;
+            colorOut = kReasoningInk;
+        } else if (tname == "agent") {
+            iconOut = uikit::Icon::Brand;
+            colorOut = kReasoningInk;
+        } else {
+            iconOut = uikit::Icon::File;
+            colorOut = kDarkMuted;
+        }
+        if (block.ended && !block.ok) {
+            colorOut = kErrorDark;
+        }
+    };
+    uikit::Icon toolIcon = uikit::Icon::File;
+    ECDI::Color toolColor = kDarkMuted;
+    resolveToolVisual(toolIcon, toolColor);
+
     // ★★ 运行中工具 / 长耗时 MCP / 后台作业：复用 SpinnerButton 在标题右侧画出运转指示
     //   （开停由 AdvanceThinkingSpinners 与 ApplyJobToRow 统一驱动，探针模式静态关闭）。
     auto header = std::make_unique<uikit::SpinnerButton>(
@@ -519,6 +562,7 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildBlockRow(const Block& block, RowR
         [this](uikit::TipButton*) { HideTooltip(); });
     rec.headerBtn = header.get();
     rec.spinner = header.get();
+    header->SetLeadingIcon(toolIcon, Pick(m_options.probeContrast, toolColor, kProbeInk));
     // 结束且失败 ⇒ 标题转错误色（增量路径在 `block_end` 做，重建在这里做，同一判据）
     header->SetTextColor((block.ended && !block.ok)
                              ? kErrorDark
@@ -621,6 +665,15 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildBlockRow(const Block& block, RowR
     // Phase 30 批二：CollapsiblePanel 收起态钉住内容可见性（#51④）——
     // 收起溢绘已由框架修复，应用侧 SetVisible workaround 退役。
     panel->AddChild(std::move(body));
+
+    auto rail = std::make_unique<ECDI::Panel>();
+    rec.accentRail = rail.get();
+    rail->SetStyle(ECDI::PanelStyleOverride{
+        .background = Pick(m_options.probeContrast, kLine, kProbeInk),
+        .cornerRadius = 1.0f,
+        .borderWidth = 0.0f});
+    rail->SetEnabled(false);
+    panel->AddChild(std::move(rail));
     return panel;
 }
 
@@ -664,6 +717,122 @@ void HarnessApp::BindAskButtons(size_t rowIdx) {
     if (!m_sess || rowIdx >= m_sess->rows.size()) return;
     RowRec& stored = m_sess->rows[rowIdx];
     const uint64_t rowGen = m_sess->rowGeneration;
+    if (stored.askPlanCard) {
+        const size_t tIdx = stored.timelineIdx;
+        for (size_t i = 0; i < stored.clarifyOptionBtns.size(); ++i) {
+            ECDI::Button* ob = stored.clarifyOptionBtns[i];
+            if (!ob) continue;
+            ob->SetOnClick([this, rowIdx, rowGen, tIdx, i] {
+                RowRec* r = FindRowByGeneration(rowIdx, rowGen);
+                if (!r || !m_sess || tIdx >= m_sess->timeline.size() || r->answered) return;
+                const TimelineEntry& entry = m_sess->timeline[tIdx];
+                if (i >= entry.askOptions.size()) return;
+                const std::string optKey = entry.askOptions[i].key;
+                std::string customText = r->clarifyInput ? r->clarifyInput->GetText() : std::string();
+                const auto first = customText.find_first_not_of(" \t\r\n");
+                if (first == std::string::npos) customText.clear();
+                else customText = customText.substr(first, customText.find_last_not_of(" \t\r\n") - first + 1);
+                MarkClarifyAnswered(*r, optKey, {optKey}, customText);
+            });
+        }
+        if (stored.clarifySubmitBtn) {
+            stored.clarifySubmitBtn->SetOnClick([this, rowIdx, rowGen] {
+                RowRec* r = FindRowByGeneration(rowIdx, rowGen);
+                if (!r || r->answered) return;
+                std::string customText = r->clarifyInput ? r->clarifyInput->GetText() : std::string();
+                const auto first = customText.find_first_not_of(" \t\r\n");
+                if (first == std::string::npos) return;
+                customText = customText.substr(first, customText.find_last_not_of(" \t\r\n") - first + 1);
+                MarkClarifyAnswered(*r, "revise", {}, customText);
+            });
+        }
+        if (stored.clarifyDismissBtn) {
+            stored.clarifyDismissBtn->SetOnClick([this, rowIdx, rowGen] {
+                RowRec* r = FindRowByGeneration(rowIdx, rowGen);
+                if (!r || r->answered) return;
+                std::string customText = r->clarifyInput ? r->clarifyInput->GetText() : std::string();
+                const auto first = customText.find_first_not_of(" \t\r\n");
+                if (first == std::string::npos) customText.clear();
+                else customText = customText.substr(first, customText.find_last_not_of(" \t\r\n") - first + 1);
+                MarkClarifyAnswered(*r, "revise", {}, customText);
+            });
+        }
+        return;
+    }
+    if (stored.askClarify) {
+        const size_t tIdx = stored.timelineIdx;
+        for (size_t i = 0; i < stored.clarifyOptionBtns.size(); ++i) {
+            ECDI::Button* ob = stored.clarifyOptionBtns[i];
+            if (!ob) continue;
+            ob->SetOnClick([this, rowIdx, rowGen, tIdx, i] {
+                RowRec* r = FindRowByGeneration(rowIdx, rowGen);
+                if (!r || !m_sess || tIdx >= m_sess->timeline.size() || r->answered) return;
+                TimelineEntry& entry = m_sess->timeline[tIdx];
+                if (i >= entry.askOptions.size()) return;
+                const std::string optKey = entry.askOptions[i].key;
+                if (!entry.askMultiSelect) {
+                    MarkClarifyAnswered(*r, optKey, {optKey}, "");
+                    return;
+                }
+                auto& sel = entry.clarifyDraftSelected;
+                auto it = std::find(sel.begin(), sel.end(), optKey);
+                const bool nowSelected = (it == sel.end());
+                if (nowSelected) sel.push_back(optKey);
+                else sel.erase(it);
+                if (i < r->clarifyOptionBtns.size() && r->clarifyOptionBtns[i]) {
+                    ECDI::Button* btn = r->clarifyOptionBtns[i];
+                    btn->SetText((nowSelected ? "\xE2\x97\x8F " : "\xE2\x97\x8B ") + entry.askOptions[i].label);
+                    btn->SetStyle(ECDI::ButtonStyleOverride{
+                        .background = kPanel2,
+                        .border = nowSelected ? kBtnPrimary : kLine,
+                        .borderWidth = nowSelected ? 1.5f : 1.0f,
+                        .cornerRadius = 8.0f,
+                        .pressedBackground = kToolHeaderPressed,
+                        .hoverBackground = kToolHeaderHover,
+                        .textAlignment = ECDI::TextAlignment::Left});
+                }
+                RequestRepaint();
+            });
+        }
+        if (stored.clarifySubmitBtn) {
+            stored.clarifySubmitBtn->SetOnClick([this, rowIdx, rowGen, tIdx] {
+                RowRec* r = FindRowByGeneration(rowIdx, rowGen);
+                if (!r || !m_sess || tIdx >= m_sess->timeline.size() || r->answered) return;
+                const TimelineEntry& entry = m_sess->timeline[tIdx];
+                std::string customText = r->clarifyInput ? r->clarifyInput->GetText() : std::string();
+                {
+                    const auto first = customText.find_first_not_of(" \t\r\n");
+                    if (first == std::string::npos) customText.clear();
+                    else customText = customText.substr(first, customText.find_last_not_of(" \t\r\n") - first + 1);
+                }
+                if (!entry.askMultiSelect) {
+                    if (customText.empty()) return;
+                    MarkClarifyAnswered(*r, "custom", {}, customText);
+                    return;
+                }
+                std::vector<std::string> ordered;
+                for (const AskOption& opt : entry.askOptions) {
+                    if (std::find(entry.clarifyDraftSelected.begin(), entry.clarifyDraftSelected.end(), opt.key) !=
+                        entry.clarifyDraftSelected.end()) {
+                        ordered.push_back(opt.key);
+                    }
+                }
+                if (ordered.empty() && customText.empty()) return;
+                std::string ch = "multi";
+                if (ordered.empty()) ch = "custom";
+                else if (ordered.size() == 1 && customText.empty()) ch = ordered[0];
+                MarkClarifyAnswered(*r, ch, ordered, customText);
+            });
+        }
+        if (stored.clarifyDismissBtn) {
+            stored.clarifyDismissBtn->SetOnClick([this, rowIdx, rowGen] {
+                if (RowRec* r = FindRowByGeneration(rowIdx, rowGen)) {
+                    MarkClarifyAnswered(*r, "dismiss", {}, "");
+                }
+            });
+        }
+        return;
+    }
     if (stored.allowBtn) {
         stored.allowBtn->SetOnClick([this, rowIdx, rowGen] {
             if (RowRec* r = FindRowByGeneration(rowIdx, rowGen)) MarkAnswered(*r, "allow");
@@ -814,6 +983,9 @@ void HarnessApp::SyncRowViewState() {
         TimelineEntry& entry = m_sess->timeline[r.timelineIdx];
         if (r.body) entry.expanded = r.expanded;
         if (r.ask) entry.answered = r.answered;
+        if ((r.askClarify || r.askPlanCard) && r.clarifyInput && !r.answered) {
+            entry.clarifyDraftText = r.clarifyInput->GetText();
+        }
     }
 }
 
@@ -1072,9 +1244,9 @@ std::string HarnessApp::TurnSummary(size_t begin, size_t end) const {
 namespace {
 
 bool IsReadOnlyToolName(const std::string& name) {
-    return name == "read_file" || name == "list_dir" || name == "find_files" ||
-           name == "grep" || name == "grep_repo" || name == "job_list" ||
-           name == "job_output";
+    return name == "read_file" || name == "read_image" || name == "list_dir" ||
+           name == "find_files" || name == "grep" || name == "grep_repo" ||
+           name == "job_list" || name == "job_output";
 }
 
 }  // namespace
@@ -1637,6 +1809,7 @@ HarnessApp::AskDetail HarnessApp::ParseAskDetail(const json::Value& msg) {
     d.tool = det->GetString("tool");
     if (d.tool.empty()) return d;
     d.has = true;
+    d.url = det->GetString("url");
     d.path = det->GetString("path");
     d.diff = det->GetString("diff");
     d.replaceAll = det->GetBool("replaceAll", false);
@@ -1807,6 +1980,20 @@ void HarnessApp::AppendProposalLines(const AskDetail& d,
         finishSv();
         return;
     }
+    if (d.tool == "web_fetch") {
+        addLine("网址  " + d.url, kDarkInk);
+        out.kvLines = 1;
+        if (d.timeoutSeconds > 0) {
+            addLine("超时  " + std::to_string(d.timeoutSeconds) + " 秒", kDarkMuted);
+            ++out.kvLines;
+        }
+        for (const auto& line : SplitLines(d.note)) {
+            addLine(line, kDarkMuted);
+            ++out.kvLines;
+        }
+        finishSv();
+        return;
+    }
     // 未知 tool：has=true 但不认识——发一行中性说明，不猜语义（§3.6 回落义务）。
     addLine("（提案类型 " + d.tool + "）", kDarkMuted);
     out.kvLines = 1;
@@ -1825,6 +2012,69 @@ void HarnessApp::AppendProposalLines(const AskDetail& d,
 //     · 两个按钮留在 header 行、**不进折叠体**——`--answer-probe` 靠控件的绝对中心点
 //       合成点击（`ProbeTranscript.cpp` 的 `clickCentreOf`），按钮一旦随折叠体隐藏就必红，
 //       真用户也可能收起后找不到「允许」。
+std::vector<HarnessApp::AskOption> HarnessApp::ParseAskOptions(const json::Value& msg) {
+    std::vector<HarnessApp::AskOption> out;
+    const json::Value* arr = msg.Find("options");
+    if (!arr || !arr->IsArray()) return out;
+    for (size_t i = 0; i < arr->array.size(); ++i) {
+        const json::Value& item = arr->array[i];
+        HarnessApp::AskOption opt;
+        if (item.IsString()) {
+            opt.key = std::to_string(i + 1);
+            opt.label = item.text;
+        } else if (item.IsObject()) {
+            opt.key = item.GetString("key");
+            if (opt.key.empty()) opt.key = std::to_string(i + 1);
+            opt.label = item.GetString("label");
+            opt.description = item.GetString("description");
+        }
+        if (!opt.label.empty()) out.push_back(std::move(opt));
+    }
+    return out;
+}
+
+std::string HarnessApp::FormatClarifySummary(const HarnessApp::TimelineEntry& entry) {
+    if (entry.answer == "approve_edit") return "已批准（写入自动）";
+    if (entry.answer == "approve_ask") return "已批准（逐次确认）";
+    if (entry.answer == "approve_auto") return "已批准（全自动）";
+    if (entry.answer == "revise") return "需修改方案";
+    if (entry.answer == "dismiss" || entry.answer == "cancel" || entry.answer == "deny") {
+        return "已跳过";
+    }
+    std::vector<std::string> labels;
+    for (const std::string& k : entry.answerChoices) {
+        std::string lbl = k;
+        for (const auto& o : entry.askOptions) {
+            if (o.key == k) { lbl = o.label; break; }
+        }
+        labels.push_back(lbl);
+    }
+    if (labels.empty() && !entry.answer.empty() && entry.answer != "custom" && entry.answer != "multi") {
+        std::string lbl = entry.answer;
+        for (const auto& o : entry.askOptions) {
+            if (o.key == entry.answer) { lbl = o.label; break; }
+        }
+        labels.push_back(lbl);
+    }
+    std::string out;
+    if (labels.size() == 1) {
+        out = "已选：" + labels[0];
+    } else if (labels.size() > 1) {
+        out = "已选 " + std::to_string(labels.size()) + " 项";
+    } else if (!entry.answerText.empty()) {
+        out = "自定义回答";
+    } else {
+        out = "已回答";
+    }
+    if (out.size() > 36) {
+        size_t cut = 36;
+        while (cut > 0 && (static_cast<unsigned char>(out[cut]) & 0xC0) == 0x80) --cut;
+        out.resize(cut);
+        out += "…";
+    }
+    return out;
+}
+
 std::unique_ptr<ECDI::Widget> HarnessApp::BuildAskRow(const TimelineEntry& entry, RowRec& rec) {
     // ★★ 2026-10-27：**去卡片化**（与工具行同一刀）。原来这里是"暖色底 + 圆角 +
     //   1px 描边"的卡片；现在与工具行/正文一样平铺在画布上。
@@ -1850,6 +2100,279 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildAskRow(const TimelineEntry& entry
     }
     rec.ask = true;
     rec.askId = entry.id;   // P1.5：answer 回执要带 id
+
+    if (entry.askKind == "plan" && !entry.askOptions.empty()) {
+        rec.askPlanCard = true;
+        rec.askAllowCustom = entry.askAllowCustom;
+        rec.expanded = true;
+
+        auto header = std::make_unique<ECDI::Button>("方案确认（plan）");
+        rec.headerBtn = header.get();
+        header->SetTextColor(entry.answered ? kDarkMuted : kAskQInk);
+        header->SetFont(harness::SansFont(harness::kFontSmall, 600));
+        header->SetStyle(ECDI::ButtonStyleOverride{
+            .background = ECDI::Color(0, 0, 0, 0),
+            .border = ECDI::Color(0, 0, 0, 0),
+            .borderWidth = 0.0f,
+            .cornerRadius = 0.0f,
+            .textAlignment = ECDI::TextAlignment::Left});
+        header->SetEnabled(false);
+        panel->AddChild(std::move(header));
+
+        auto qLbl = std::make_unique<ECDI::Label>(entry.text);
+        rec.label = qLbl.get();
+        qLbl->SetTextColor(entry.answered ? kDarkMuted : kDarkInk);
+        qLbl->SetFont(harness::SansFont(15.0f, 600));
+        qLbl->SetWordWrap(true);
+        panel->AddChild(std::move(qLbl));
+
+        if (!entry.askPlan.empty()) {
+            auto sv = std::make_unique<ECDI::ScrollView>();
+            sv->SetScrollStep(28);
+            harness::internal::ApplyCompactScrollBars(*sv);
+            rec.planBodySv = sv.get();
+            auto pLbl = std::make_unique<ECDI::Label>(entry.askPlan);
+            pLbl->SetTextColor(entry.answered ? kDarkMuted : kDarkInk);
+            pLbl->SetFont(harness::SansFont(13.5f));
+            pLbl->SetWordWrap(true);
+            rec.planBodyLabel = pLbl.get();
+            sv->GetContentView().AddChild(std::move(pLbl));
+            panel->AddChild(std::move(sv));
+        }
+
+        for (size_t i = 0; i < entry.askOptions.size(); ++i) {
+            const AskOption& opt = entry.askOptions[i];
+            const bool isPrimary = (i == 0);
+            auto ob = std::make_unique<ECDI::Button>(opt.label);
+            ob->SetTextColor(isPrimary ? kBtnPrimaryInk : kDarkInk);
+            ob->SetFont(harness::SansFont(14.0f, isPrimary ? 600 : 400));
+            if (isPrimary) {
+                ob->SetStyle(ECDI::ButtonStyleOverride{
+                    .background = kBtnPrimary,
+                    .cornerRadius = 8.0f,
+                    .pressedBackground = kBtnPrimaryPressed,
+                    .hoverBackground = kBtnPrimaryHover,
+                    .textAlignment = ECDI::TextAlignment::Left});
+            } else {
+                ob->SetStyle(ECDI::ButtonStyleOverride{
+                    .background = kPanel2,
+                    .border = kLine,
+                    .borderWidth = 1.0f,
+                    .cornerRadius = 8.0f,
+                    .pressedBackground = kToolHeaderPressed,
+                    .hoverBackground = kToolHeaderHover,
+                    .textAlignment = ECDI::TextAlignment::Left});
+            }
+            if (entry.answered) {
+                ob->SetEnabled(false);
+                ob->SetVisible(false);
+            }
+            rec.clarifyOptionBtns.push_back(ob.get());
+            panel->AddChild(std::move(ob));
+
+            if (!opt.description.empty()) {
+                auto dl = std::make_unique<ECDI::Label>(opt.description);
+                dl->SetTextColor(kDarkMuted);
+                dl->SetFont(harness::SansFont(harness::kFontSmall));
+                dl->SetWordWrap(true);
+                if (entry.answered) dl->SetVisible(false);
+                rec.clarifyOptionDescs.push_back(dl.get());
+                panel->AddChild(std::move(dl));
+            } else {
+                rec.clarifyOptionDescs.push_back(nullptr);
+            }
+        }
+
+        if (entry.askAllowCustom) {
+            auto inp = std::make_unique<ECDI::TextBox>();
+            rec.clarifyInput = inp.get();
+            inp->SetSingleLine(true);
+            inp->SetTextColor(kDarkInk);
+            inp->SetFont(harness::SansFont(harness::kFontSmall));
+            inp->SetStyle(ECDI::TextBoxStyleOverride{
+                .background = kPanel2,
+                .border = kLine,
+                .cornerRadius = harness::kRadiusBtn,
+                .borderWidth = 1.0f,
+                .borderColor = kLine,
+                .verticalAlign = ECDI::VerticalAlignment::Center});
+            if (!entry.clarifyDraftText.empty()) inp->SetText(entry.clarifyDraftText);
+            if (entry.answered) {
+                inp->SetEnabled(false);
+                inp->SetVisible(false);
+            }
+            panel->AddChild(std::move(inp));
+
+            auto sub = std::make_unique<ECDI::Button>("提交意见");
+            rec.clarifySubmitBtn = sub.get();
+            sub->SetTextColor(kDarkInk);
+            sub->SetFont(harness::SansFont(14.0f));
+            sub->SetStyle(ECDI::ButtonStyleOverride{
+                .background = kPanel2,
+                .border = kLine,
+                .borderWidth = 1.0f,
+                .cornerRadius = 14.0f,
+                .hoverBackground = kToolHeaderHover});
+            if (entry.answered) {
+                sub->SetEnabled(false);
+                sub->SetVisible(false);
+            }
+            panel->AddChild(std::move(sub));
+        }
+
+        auto dis = std::make_unique<ECDI::Button>("继续修改");
+        rec.clarifyDismissBtn = dis.get();
+        dis->SetTextColor(kDarkMuted);
+        dis->SetFont(harness::SansFont(14.0f));
+        dis->SetStyle(ECDI::ButtonStyleOverride{
+            .background = kPanel2,
+            .border = kLine,
+            .borderWidth = 1.0f,
+            .cornerRadius = 14.0f,
+            .hoverBackground = kToolHeaderHover});
+        if (entry.answered) {
+            dis->SetEnabled(false);
+            dis->SetVisible(false);
+        }
+        panel->AddChild(std::move(dis));
+
+        auto concl = std::make_unique<ECDI::Label>();
+        rec.conclusion = concl.get();
+        concl->SetVisible(false);
+        concl->SetTextColor(kOkDark);
+        concl->SetFont(harness::SansFont(14.0f));
+        panel->AddChild(std::move(concl));
+        return panel;
+    }
+
+    if (entry.askKind == "clarify" && !entry.askOptions.empty()) {
+        rec.askClarify = true;
+        rec.askMultiSelect = entry.askMultiSelect;
+        rec.askAllowCustom = entry.askAllowCustom;
+        rec.expanded = true;
+
+        std::string hdrText = entry.askMultiSelect ? "需要澄清（多选）" : "需要澄清（单选）";
+        auto header = std::make_unique<ECDI::Button>(hdrText);
+        rec.headerBtn = header.get();
+        header->SetTextColor(entry.answered ? kDarkMuted : kAskQInk);
+        header->SetFont(harness::SansFont(harness::kFontSmall, 600));
+        header->SetStyle(ECDI::ButtonStyleOverride{
+            .background = ECDI::Color(0, 0, 0, 0),
+            .border = ECDI::Color(0, 0, 0, 0),
+            .borderWidth = 0.0f,
+            .cornerRadius = 0.0f,
+            .textAlignment = ECDI::TextAlignment::Left});
+        header->SetEnabled(false);
+        panel->AddChild(std::move(header));
+
+        auto qLbl = std::make_unique<ECDI::Label>(entry.text);
+        rec.label = qLbl.get();
+        qLbl->SetTextColor(entry.answered ? kDarkMuted : kDarkInk);
+        qLbl->SetFont(harness::SansFont(15.0f, 600));
+        qLbl->SetWordWrap(true);
+        panel->AddChild(std::move(qLbl));
+
+        for (size_t i = 0; i < entry.askOptions.size(); ++i) {
+            const AskOption& opt = entry.askOptions[i];
+            const bool isSel = entry.askMultiSelect &&
+                (std::find(entry.clarifyDraftSelected.begin(), entry.clarifyDraftSelected.end(), opt.key) !=
+                 entry.clarifyDraftSelected.end());
+            std::string btnText = entry.askMultiSelect
+                ? ((isSel ? std::string("\xE2\x97\x8F ") : std::string("\xE2\x97\x8B ")) + opt.label)
+                : (opt.key + ". " + opt.label);
+            auto ob = std::make_unique<ECDI::Button>(btnText);
+            ob->SetTextColor(kDarkInk);
+            ob->SetFont(harness::SansFont(14.0f));
+            ob->SetStyle(ECDI::ButtonStyleOverride{
+                .background = kPanel2,
+                .border = isSel ? kBtnPrimary : kLine,
+                .borderWidth = isSel ? 1.5f : 1.0f,
+                .cornerRadius = 8.0f,
+                .pressedBackground = kToolHeaderPressed,
+                .hoverBackground = kToolHeaderHover,
+                .textAlignment = ECDI::TextAlignment::Left});
+            if (entry.answered) {
+                ob->SetEnabled(false);
+                ob->SetVisible(false);
+            }
+            rec.clarifyOptionBtns.push_back(ob.get());
+            panel->AddChild(std::move(ob));
+
+            if (!opt.description.empty()) {
+                auto dl = std::make_unique<ECDI::Label>(opt.description);
+                dl->SetTextColor(kDarkMuted);
+                dl->SetFont(harness::SansFont(harness::kFontSmall));
+                dl->SetWordWrap(true);
+                if (entry.answered) dl->SetVisible(false);
+                rec.clarifyOptionDescs.push_back(dl.get());
+                panel->AddChild(std::move(dl));
+            } else {
+                rec.clarifyOptionDescs.push_back(nullptr);
+            }
+        }
+
+        if (entry.askAllowCustom) {
+            auto inp = std::make_unique<ECDI::TextBox>();
+            rec.clarifyInput = inp.get();
+            inp->SetSingleLine(true);
+            inp->SetTextColor(kDarkInk);
+            inp->SetFont(harness::SansFont(harness::kFontSmall));
+            inp->SetStyle(ECDI::TextBoxStyleOverride{
+                .background = kPanel2,
+                .border = kLine,
+                .cornerRadius = harness::kRadiusBtn,
+                .borderWidth = 1.0f,
+                .borderColor = kLine,
+                .verticalAlign = ECDI::VerticalAlignment::Center});
+            if (!entry.clarifyDraftText.empty()) inp->SetText(entry.clarifyDraftText);
+            if (entry.answered) {
+                inp->SetEnabled(false);
+                inp->SetVisible(false);
+            }
+            panel->AddChild(std::move(inp));
+        }
+
+        if (entry.askMultiSelect || entry.askAllowCustom) {
+            auto sub = std::make_unique<ECDI::Button>("提交");
+            rec.clarifySubmitBtn = sub.get();
+            sub->SetTextColor(kBtnPrimaryInk);
+            sub->SetFont(harness::SansFont(14.0f, 600));
+            sub->SetStyle(ECDI::ButtonStyleOverride{
+                .background = kBtnPrimary,
+                .cornerRadius = 14.0f,
+                .pressedBackground = kBtnPrimaryPressed,
+                .hoverBackground = kBtnPrimaryHover});
+            if (entry.answered) {
+                sub->SetEnabled(false);
+                sub->SetVisible(false);
+            }
+            panel->AddChild(std::move(sub));
+        }
+
+        auto dis = std::make_unique<ECDI::Button>("跳过");
+        rec.clarifyDismissBtn = dis.get();
+        dis->SetTextColor(kDarkMuted);
+        dis->SetFont(harness::SansFont(14.0f));
+        dis->SetStyle(ECDI::ButtonStyleOverride{
+            .background = kPanel2,
+            .border = kLine,
+            .borderWidth = 1.0f,
+            .cornerRadius = 14.0f,
+            .hoverBackground = kToolHeaderHover});
+        if (entry.answered) {
+            dis->SetEnabled(false);
+            dis->SetVisible(false);
+        }
+        panel->AddChild(std::move(dis));
+
+        auto concl = std::make_unique<ECDI::Label>();
+        rec.conclusion = concl.get();
+        concl->SetVisible(false);
+        concl->SetTextColor(kOkDark);
+        concl->SetFont(harness::SansFont(14.0f));
+        panel->AddChild(std::move(concl));
+        return panel;
+    }
 
     // 短问句 ⇒ **不建折叠体**：此时摘要即全文，建了就是把同一句话显示第二遍。
     //   ★ 判据是纯列宽估算（`AskNeedsFold`），**零测量**——权限门可能在流式路径上
@@ -1955,15 +2478,24 @@ void HarnessApp::CreateAskRow(const json::Value& msg) {
     entry.kind = TimelineEntry::Kind::Ask;
     entry.id = msg.GetString("id");
     entry.text = msg.GetString("question");
+    entry.askKind = msg.GetString("kind");
+    if (entry.askKind.empty()) entry.askKind = "permission";
+    if (entry.askKind == "clarify" || entry.askKind == "plan") {
+        entry.askOptions = ParseAskOptions(msg);
+        if (entry.askKind == "plan") {
+            entry.askPlan = msg.GetString("plan");
+        }
+        if (const json::Value* ms = msg.Find("multiSelect"); ms && ms->IsBool()) {
+            entry.askMultiSelect = ms->boolean;
+        }
+        entry.askAllowCustom = true;
+        if (const json::Value* ac = msg.Find("allowCustom"); ac && ac->IsBool()) {
+            entry.askAllowCustom = ac->boolean;
+        }
+    }
     // ★★ v5（2026-11-05）：结构化提案进模型（重建同构的前提，见 TimelineEntry 注释）。
     entry.askDetail = ParseAskDetail(msg);
-    // ★★ 2026-10-27：默认展开态**在这里**定（不放在 BuildAskRow 里推导）——
-    //   重建路径走 `BuildAskRow(entry, rec)` 时只认 `entry.expanded`，若两处各自
-    //   推一次"默认值"，模型与视图就会在建行那一瞬不一致：重建探针会读到
-    //   `expanded` 从 1 变 0（= 收起了），而屏幕上其实先展开后收起。
-    //   ★ 短问句 `AskNeedsFold == false` ⇒ 恒收起，且 BuildAskRow 干脆不建折叠体。
-    //   ★ v5：带 detail ⇒ 默认**展开**（审批时刻必须看得见 diff——PROTOCOL §7）。
-    entry.expanded = entry.askDetail.has || AskNeedsFold(entry.text);
+    entry.expanded = (entry.askKind == "clarify") || (entry.askKind == "plan") || entry.askDetail.has || AskNeedsFold(entry.text);
     m_sess->timeline.push_back(entry);
 
     RowRec rec;
@@ -1979,7 +2511,18 @@ void HarnessApp::CreateAskRow(const json::Value& msg) {
     if (stored.body && stored.headerBtn) BindCollapsible(rowIdx);
 
     if (!m_options.autoAnswer.empty()) {
-        MarkAnswered(stored, m_options.autoAnswer);   // 无人值守：立即回答（协议 §8.3）
+        if (stored.askClarify || stored.askPlanCard) {
+            std::string ch = stored.askPlanCard ? "revise" : "dismiss";
+            std::vector<std::string> chs;
+            if (!entry.askOptions.empty() && m_options.autoAnswer != "deny" &&
+                m_options.autoAnswer != "dismiss" && m_options.autoAnswer != "revise") {
+                ch = entry.askOptions[0].key;
+                chs.push_back(ch);
+            }
+            MarkClarifyAnswered(stored, ch, chs, "");
+        } else {
+            MarkAnswered(stored, m_options.autoAnswer);   // 无人值守：立即回答（协议 §8.3）
+        }
     } else if (m_options.timed) {
         m_sess->waitForAnswer = true;   // timed 回放停在 waiting，直到用户点选
     }
@@ -2137,7 +2680,44 @@ void HarnessApp::RefreshDockedAskBar() {
     {
         const TimelineEntry& e = *pending;
         const auto& d = e.askDetail;
-        if (d.has) {
+        if (e.askKind == "clarify") {
+            if (m_hud.dockedAskBadgeLbl) m_hud.dockedAskBadgeLbl->SetText("等待澄清");
+            if (m_hud.dockedAskLocate) m_hud.dockedAskLocate->SetText("去回答");
+            if (m_hud.dockedAskAllow) {
+                m_hud.dockedAskAllow->SetEnabled(false);
+                m_hud.dockedAskAllow->SetVisible(false);
+            }
+            if (m_hud.dockedAskDeny) {
+                m_hud.dockedAskDeny->SetEnabled(false);
+                m_hud.dockedAskDeny->SetVisible(false);
+            }
+            titleText = e.askMultiSelect ? "需要澄清（多选）" : "需要澄清（单选）";
+            summaryText = FirstLineTrimmed(e.text, 88);
+        } else if (e.askKind == "plan") {
+            if (m_hud.dockedAskBadgeLbl) m_hud.dockedAskBadgeLbl->SetText("等待方案确认");
+            if (m_hud.dockedAskLocate) m_hud.dockedAskLocate->SetText("看方案");
+            if (m_hud.dockedAskAllow) {
+                m_hud.dockedAskAllow->SetEnabled(false);
+                m_hud.dockedAskAllow->SetVisible(false);
+            }
+            if (m_hud.dockedAskDeny) {
+                m_hud.dockedAskDeny->SetEnabled(false);
+                m_hud.dockedAskDeny->SetVisible(false);
+            }
+            titleText = "待批准实施计划";
+            summaryText = FirstLineTrimmed(e.text, 88);
+        } else {
+            if (m_hud.dockedAskBadgeLbl) m_hud.dockedAskBadgeLbl->SetText("等待确认");
+            if (m_hud.dockedAskLocate) m_hud.dockedAskLocate->SetText("看详情");
+            if (m_hud.dockedAskAllow) {
+                m_hud.dockedAskAllow->SetEnabled(true);
+                m_hud.dockedAskAllow->SetVisible(true);
+            }
+            if (m_hud.dockedAskDeny) {
+                m_hud.dockedAskDeny->SetEnabled(true);
+                m_hud.dockedAskDeny->SetVisible(true);
+            }
+            if (d.has) {
             if (d.tool == "write_file" || d.tool == "edit_file") {
                 titleText = d.tool + (d.path.empty() ? "" : " · " + FirstLineTrimmed(d.path, 56));
                 int added = 0, removed = 0;
@@ -2171,6 +2751,9 @@ void HarnessApp::RefreshDockedAskBar() {
                 } else {
                     summaryText = FirstLineTrimmed(e.text);
                 }
+            } else if (d.tool == "web_fetch") {
+                titleText = "web_fetch";
+                summaryText = d.url.empty() ? FirstLineTrimmed(e.text) : FirstLineTrimmed(d.url, 88);
             } else {
                 titleText = d.tool;
                 summaryText = FirstLineTrimmed(e.text);
@@ -2178,6 +2761,7 @@ void HarnessApp::RefreshDockedAskBar() {
         } else {
             titleText = "工具权限";
             summaryText = FirstLineTrimmed(e.text);
+        }
         }
     }
     if (m_hud.dockedAskTitle && m_hud.dockedAskTitle->GetText() != titleText) {
@@ -2208,6 +2792,10 @@ void HarnessApp::RefreshDockedAskBar() {
 //   · 未答/重建未答：conclusion 隐藏、两钮可见可点（幂等）。
 void HarnessApp::ApplyAnsweredLook(RowRec& rec, const std::string& choice,
                                    const std::string& when) {
+    if ((rec.askClarify || rec.askPlanCard) && m_sess && rec.timelineIdx < m_sess->timeline.size()) {
+        ApplyClarifyAnsweredLook(rec, m_sess->timeline[rec.timelineIdx]);
+        return;
+    }
     if (rec.allowBtn) {
         rec.allowBtn->SetEnabled(false);   // 双保险：不可点（命中早退）且不可见
         rec.allowBtn->SetVisible(false);
@@ -2242,6 +2830,81 @@ void HarnessApp::ApplyAnsweredLook(RowRec& rec, const std::string& choice,
         rec.conclusion->SetTextColor(kDarkMuted);
         rec.conclusion->SetText("\xE2\x97\x8F \xE5\xB7\xB2\xE5\x9B\x9E\xE7\xAD\x94\xEF\xBC\x88\xE6\x9C\xAA\xE7\x9F\xA5\xE7\xBB\x93\xE8\xAE\xBA\xEF\xBC\x89" + whenSeg);
     }
+    rec.conclusion->SetVisible(true);
+    rec.layoutDirty = true;
+}
+
+void HarnessApp::MarkClarifyAnswered(RowRec& rec, const std::string& choice,
+                                     const std::vector<std::string>& choices,
+                                     const std::string& text) {
+    if (rec.answered || !m_sess) return;
+    rec.answered = true;
+    rec.answer = choice;
+    if (rec.timelineIdx < m_sess->timeline.size()) {
+        TimelineEntry& entry = m_sess->timeline[rec.timelineIdx];
+        entry.answered = true;
+        entry.answer = choice;
+        entry.answerChoices = choices;
+        entry.answerText = text;
+        entry.answerAt = NowHm();
+        entry.clarifyDraftSelected.clear();
+        entry.clarifyDraftText.clear();
+        ApplyClarifyAnsweredLook(rec, entry);
+    }
+    m_sess->waitForAnswer = false;
+    if (m_sess->writer && !rec.askId.empty()) {
+        m_sess->writer->Answer(rec.askId, choice, choices, text);
+    }
+    std::string asked = rec.label ? rec.label->GetText() : std::string();
+    if (rec.timelineIdx < m_sess->timeline.size()) {
+        asked = m_sess->timeline[rec.timelineIdx].text;
+    }
+    m_sess->askHist.emplace_back(choice, asked);
+    if (m_sess->askHist.size() > 16) m_sess->askHist.pop_front();
+    if (CanSaveUiState()) SaveUiState(*m_sess);
+    m_foldDirty = true;
+    m_hudDirty = true;
+    AddNoticeRow("[answer] " + choice, kDarkMuted);
+    RefreshDockedAskBar();
+    Relayout();
+    RequestRepaint();
+}
+
+void HarnessApp::ApplyClarifyAnsweredLook(RowRec& rec, const TimelineEntry& entry) {
+    for (ECDI::Button* ob : rec.clarifyOptionBtns) {
+        if (ob) { ob->SetEnabled(false); ob->SetVisible(false); }
+    }
+    for (ECDI::Label* dl : rec.clarifyOptionDescs) {
+        if (dl) dl->SetVisible(false);
+    }
+    if (rec.clarifyInput) {
+        rec.clarifyInput->SetEnabled(false);
+        rec.clarifyInput->SetVisible(false);
+    }
+    if (rec.clarifySubmitBtn) {
+        rec.clarifySubmitBtn->SetEnabled(false);
+        rec.clarifySubmitBtn->SetVisible(false);
+    }
+    if (rec.clarifyDismissBtn) {
+        rec.clarifyDismissBtn->SetEnabled(false);
+        rec.clarifyDismissBtn->SetVisible(false);
+    }
+    if (auto* p = dynamic_cast<ECDI::Panel*>(rec.panel); p && !m_options.probeContrast) {
+        p->SetStyle(ECDI::PanelStyleOverride{
+            .background = kContentBg, .cornerRadius = 0.0f,
+            .borderWidth = 0.0f, .borderColor = kContentBg});
+    }
+    if (rec.headerBtn) rec.headerBtn->SetTextColor(kDarkMuted);
+    if (rec.label) rec.label->SetTextColor(kDarkMuted);
+    if (rec.planBodyLabel) rec.planBodyLabel->SetTextColor(kDarkMuted);
+    if (!rec.conclusion) return;
+    rec.answer = entry.answer;
+    const std::string whenSeg = entry.answerAt.empty() ? std::string() : (" " + entry.answerAt);
+    const std::string sum = FormatClarifySummary(entry);
+    const bool dismissed = (entry.answer == "dismiss" || entry.answer == "cancel" ||
+                            entry.answer == "deny" || entry.answer == "revise");
+    rec.conclusion->SetTextColor(dismissed ? kDarkMuted : kOkDark);
+    rec.conclusion->SetText("\xE2\x97\x8F " + sum + whenSeg);
     rec.conclusion->SetVisible(true);
     rec.layoutDirty = true;
 }
@@ -2355,6 +3018,7 @@ void HarnessApp::RefreshEmptyGuide() {
         }
         return;
     }
+    const bool isLive = (m_sess->source && m_sess->source->IsLive());
     if (!m_hud.emptyGuide) {
         auto panel = std::make_unique<ECDI::Panel>();
         panel->SetStyle(ECDI::PanelStyleOverride{
@@ -2362,105 +3026,122 @@ void HarnessApp::RefreshEmptyGuide() {
             .cornerRadius = 0.0f,
             .borderWidth = 0.0f,
             .borderColor = kContentBg});
-        panel->SetLayout(std::make_unique<ECDI::VerticalLayout>(8, false, 18));
-        auto title = std::make_unique<ECDI::Label>("开始新对话");
-        title->SetTextColor(kDarkInk);
-        title->SetFont(harness::SansFont(harness::kFontTitle));
-        title->SetSize(460, 22);
+
+        // 0: Brand emblem
+        auto logo = std::make_unique<uikit::IconBadge>(
+            uikit::Icon::Brand, 44, kAccentSoft, kAccentBorder,
+            kDarkAccent, 12.0f, 1.45f);
+        panel->AddChild(std::move(logo));
+
+        // 1: Headline
+        auto title = uikit::Centered(
+            isLive ? "今天想一起构建什么？" : "开始使用 harness",
+            460, 28, kDarkInk, 20.0f);
         panel->AddChild(std::move(title));
-        auto mkBtn = [](const std::string& label) {
-            auto b = std::make_unique<ECDI::Button>(label);
-            b->SetTextColor(kDarkInk);
+
+        // 2: Subtitle
+        auto sub = uikit::Centered(
+            isLive ? "输入问题或指令，或从下面的建议开始"
+                   : "还没有连接任何提供商——先在设置里配好 BaseURL 和 API Key",
+            460, 20, kDarkMuted, harness::kFontSmall);
+        panel->AddChild(std::move(sub));
+
+        if (isLive) {
+            struct SuggestSpec {
+                uikit::Icon icon;
+                const char* prompt;
+            };
+            static constexpr SuggestSpec kSuggests[] = {
+                {uikit::Icon::Search, "介绍这个工作区里有什么"},
+                {uikit::Icon::Edit, "帮我梳理最近的改动"},
+                {uikit::Icon::Terminal, "运行检查并排查报错"},
+                {uikit::Icon::File, "审查核心模块与协议"},
+            };
+            for (const auto& sp : kSuggests) {
+                auto b = std::make_unique<uikit::IconTextButton>(
+                    sp.icon, sp.prompt, "", nullptr, nullptr, 0.90f, 8.0f, 12.0f);
+                b->SetTextColor(kDarkInk);
+                b->SetFont(harness::SansFont(harness::kFontSmall));
+                b->SetStyle(ECDI::ButtonStyleOverride{
+                    .background = kSidebarBg,
+                    .border = kLine,
+                    .borderWidth = 1.0f,
+                    .cornerRadius = 10.0f,
+                    .pressedBackground = kAccentBorder,
+                    .hoverBackground = kAccentSoft,
+                    .textAlignment = ECDI::TextAlignment::Left});
+                std::string text = sp.prompt;
+                b->SetOnClick([this, text] { SendPrompt(text); });
+                panel->AddChild(std::move(b));
+            }
+        } else {
+            // ★ 必须保持为 emptyGuide 的直接子控件（ProbeChrome.cpp:1042-1058 按此查找并合成点击）。
+            auto b = std::make_unique<uikit::IconTextButton>(
+                uikit::Icon::Settings, "打开设置", "", nullptr, nullptr, 0.88f, 6.0f, 12.0f);
+            b->SetTextColor(kBtnPrimaryInk);
             b->SetFont(harness::SansFont(harness::kFontSmall));
             b->SetStyle(ECDI::ButtonStyleOverride{
-                .background = kPanel2,
-                .border = kLine,
-                .borderWidth = 1.0f,
-                .cornerRadius = harness::kRadiusBtn,
-                .pressedBackground = kToolHeaderPressed,
-                .hoverBackground = kToolHeaderHover});
-            return b;
-        };
-        // 出口分两形态：live 会话给建议指令（点击 = SendPrompt，pending 气泡
-        // 一出现本卡即拆）；无 core（firstRun 空壳 / 回放空会话）给「打开设置」。
-        if (m_sess->source && m_sess->source->IsLive()) {
-            auto sub = std::make_unique<ECDI::Label>("输入消息，或从下面的建议开始：");
-            sub->SetTextColor(kDarkMuted);
-            sub->SetFont(harness::SansFont(harness::kFontSmall));
-            sub->SetSize(460, 18);
-            panel->AddChild(std::move(sub));
-            auto row = std::make_unique<ECDI::Panel>();
-            row->SetLayout(std::make_unique<ECDI::HorizontalLayout>(8, false, 0));
-            const char* prompts[] = {"介绍这个工作区里有什么", "帮我梳理最近的改动"};
-            for (const char* p : prompts) {
-                auto b = mkBtn(p);
-                b->SetSize(170, 30);
-                std::string text = p;
-                b->SetOnClick([this, text] { SendPrompt(text); });
-                row->AddChild(std::move(b));
-            }
-            row->SetSize(356, 30);
-            panel->AddChild(std::move(row));
-        } else {
-            auto sub = std::make_unique<ECDI::Label>(
-                "还没有连接任何提供商——先在设置里配好 BaseURL 和 API Key。");
-            sub->SetTextColor(kDarkMuted);
-            sub->SetFont(harness::SansFont(harness::kFontSmall));
-            sub->SetSize(460, 18);
-            panel->AddChild(std::move(sub));
-            auto b = mkBtn("打开设置");
-            b->SetSize(110, 30);
-            // ★ 2026-10-27（v4 第三步）：走统一入口——这里原来只 `SetSettingsVisible(true)`，
-            //   于是从引导卡进面板时字段全空、模型子列表也是空的（两个入口行为不一致）。
+                .background = kBtnPrimary,
+                .border = kBtnPrimary,
+                .borderWidth = 0.0f,
+                .cornerRadius = 8.0f,
+                .pressedBackground = kBtnPrimaryPressed,
+                .hoverBackground = kBtnPrimaryHover,
+                .textAlignment = ECDI::TextAlignment::Center});
+            b->SetSize(132, 34);
             b->SetOnClick([this] { OpenSettingsPanel(); });
             panel->AddChild(std::move(b));
         }
         panel->SetPosition(kCanvasPadX, 0);
         m_hud.emptyGuide = panel.get();
         m_content->AddChild(std::move(panel));
-        // ★ 不 RequestRepaint：建卡的路径（首帧 BuildUi / 关设置的
-        //   ApplySettingsVisibility→SetVisible 内建 Invalidate / tick 重排链）
-        //   都自带整窗重绘——额外请求会污染 invalidations（demo 实测 +1）。
     }
-    // 宽度跟随（resize/侧栏切换/设置开合）：空转录时 Relayout 的行循环零迭代，
-    // extent 收敛到 0——本卡不进 extent，由这里自己摆。
-    // ★★ 2026-10-27：宽走 `TranscriptLayoutWidth()`（版心）而不是 `ContentWidth`
-    //   （视口）——检视栏收起时视口宽出 230px，若让这张卡跟着变宽，它就会与正文
-    //   列宽不一致、并压到右侧留白区里（切换检视栏时肉眼可见的宽度跳变）。
+
     const int w = std::max(200, TranscriptLayoutWidth() - 2 * kCanvasPadX);
-    // ★★ 2026-11-01（收口「太空」）：垂直居中。此前恒 y=0 ⇒ 卡片贴在中栏顶部，
-    //   下面一屏（实测 395px）全是纯背景，读起来像"内容没画完"而不是"空状态"。
-    //   ★ 居中位是**相对视口**算的，不是相对内容：空态下内容就是这张卡，
-    //     extent 也跟着卡片底边走（见下），所以两者不会打架（不会因此冒竖条）。
-    //   ★ 视口高度取 `m_scroll->GetHeight()`：它由中栏那条 VerticalLayout 的
-    //     stretch 分配，是本函数此刻唯一可信的"能看见多高"。
-    constexpr int kGuideH = 140;
+    const int guideH = isLive ? 248 : 176;
     const int viewH = m_scroll ? m_scroll->GetHeight() : 0;
-    const int guideY = std::max(0, (viewH - kGuideH) / 2);
-    m_hud.emptyGuide->SetSize(w, kGuideH);
-    // 横向与正文列同一左偏移（按行宽居中，两侧留白恒等）
+    const int guideY = std::max(0, (viewH - guideH) / 2);
+    m_hud.emptyGuide->SetSize(w, guideH);
     m_hud.emptyGuide->SetPosition(TranscriptCanvasX(), guideY);
-    // ★ 必须显式 Arrange：本卡是浮在 content 里的独立块（不进内容流），
-    //   没有父布局会替它摆位——`SetSize` 只改自身矩形，子控件仍停在上一轮的
-    //   坐标上（首帧即 (0,0) 全叠在一起）。此前卡片被 extent=0 裁掉、从没真正
-    //   上过屏，所以这条一直没暴露。
-    m_hud.emptyGuide->Arrange();
-    // ★★ 2026-10-25 修复（实测反馈「没有数据的时候上面空一大片」）：
-    //   上面那句只摆了卡，但**没给内容节点留高度**——空转录时 `Relayout` 末尾
-    //   `SetContentExtent(contentW, max(0, y - kRowGap))` 算出的是 0，内容节点
-    //   高 0 ⇒ 卡片虽在树里、`IsVisible()` 也是 true，却被 ScrollView 的视口
-    //   整块裁掉，屏幕上什么都看不到（`--empty-probe` 只查可见位，所以一直绿）。
-    //   ⇒ 空态下把 extent 抬到卡片底边：这张卡就是此刻唯一的"内容"。
+
+    if (m_hud.emptyGuide->GetChildCount() >= 3) {
+        if (ECDI::Widget* logo = m_hud.emptyGuide->GetChildAt(0)) {
+            logo->SetPosition(std::max(0, (w - 44) / 2), 0);
+        }
+        if (ECDI::Widget* title = m_hud.emptyGuide->GetChildAt(1)) {
+            title->SetSize(w, 28);
+            title->SetPosition(0, 56);
+        }
+        if (ECDI::Widget* sub = m_hud.emptyGuide->GetChildAt(2)) {
+            sub->SetSize(w, 20);
+            sub->SetPosition(0, 90);
+        }
+        if (isLive && m_hud.emptyGuide->GetChildCount() >= 7) {
+            const int gridW = std::min(w, 540);
+            const int gridX = std::max(0, (w - gridW) / 2);
+            const int gap = 10;
+            const int colW = std::max(100, (gridW - gap) / 2);
+            const int rowH = 44;
+            for (int idx = 0; idx < 4; ++idx) {
+                if (ECDI::Widget* card = m_hud.emptyGuide->GetChildAt(3 + idx)) {
+                    const int col = idx % 2;
+                    const int row = idx / 2;
+                    card->SetSize(colW, rowH);
+                    card->SetPosition(gridX + col * (colW + gap), 128 + row * (rowH + gap));
+                }
+            }
+        } else if (!isLive && m_hud.emptyGuide->GetChildCount() >= 4) {
+            if (ECDI::Widget* btn = m_hud.emptyGuide->GetChildAt(3)) {
+                btn->SetSize(132, 34);
+                btn->SetPosition(std::max(0, (w - 132) / 2), 128);
+            }
+        }
+    }
+
     if (m_scroll) {
         const ECDI::Size ext = m_scroll->GetContentExtent();
-        // ★ 2026-11-01：卡片不再贴顶 ⇒ 内容高度必须抬到**卡片底边**（y + h），
-        //   否则居中下来的卡片会被视口从底部裁掉一半（此前恒等于卡片高是
-        //   因为 y 恒 0，两个量恰好相等，改成居中后就不再相等了）。
-        const int needH = guideY + kGuideH;
+        const int needH = guideY + guideH;
         if (static_cast<int>(ext.height) < needH) {
-            // ★★ 2026-10-27：宽用 `canvasX + w`（内容列右边界），不是 `w + 2×pad`。
-            //   后者比真实右边界多出 2×pad − canvasX ⇒ 占满档会超出视口 ⇒ 恒出一条
-            //   横向滚动条（空态下最刺眼：整屏没内容却有横条）。
             m_scroll->SetContentExtent(
                 std::max(ContentWidth(m_scroll), TranscriptCanvasX() + w), needH);
         }
@@ -2687,7 +3368,8 @@ void HarnessApp::BuildAssistantMarkdownWidgets(ECDI::Panel& panel, RowRec& rec,
         }
     }
 
-    auto copy = std::make_unique<ECDI::Button>("复制");
+    auto copy = std::make_unique<uikit::IconTextButton>(
+        uikit::Icon::Copy, "复制", "", nullptr, nullptr, 0.78f, 4.0f, 6.0f);
     rec.copyBtn = copy.get();
     copy->SetVisible(false);   // 由 SyncTurnCopyButtons 统一控制仅在每轮回答末尾显示
     copy->SetTextColor(Pick(m_options.probeContrast, kDarkMuted, kProbeInk));
@@ -2698,7 +3380,8 @@ void HarnessApp::BuildAssistantMarkdownWidgets(ECDI::Panel& panel, RowRec& rec,
         .borderWidth = 0.0f,
         .cornerRadius = kRadiusBtn,
         .pressedBackground = kToolHeaderPressed,
-        .hoverBackground = kToolHeaderHover});
+        .hoverBackground = kToolHeaderHover,
+        .textAlignment = ECDI::TextAlignment::Center});
     const std::string bid = rec.blockId;
     auto* copyRaw = copy.get();
     copy->SetOnClick([this, bid, copyRaw] { CopyTurnTextByBlockId(bid, copyRaw); });
@@ -2779,7 +3462,8 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildCodeBlockWidget(const MarkdownSeg
     langLabel->SetTextColor(Pick(m_options.probeContrast, kDarkMuted, kProbeInk));
 
     // 复制钮：★ 复制的是**代码正文**（不含围栏与语言标），否则贴到别处不能直接跑。
-    auto copyBtn = std::make_unique<ECDI::Button>("复制");
+    auto copyBtn = std::make_unique<uikit::IconTextButton>(
+        uikit::Icon::Copy, "复制", "", nullptr, nullptr, 0.78f, 4.0f, 6.0f);
     copyBtn->SetFont(harness::SansFont(12.0f, 400));
     copyBtn->SetTextColor(Pick(m_options.probeContrast, kDarkMuted, kProbeInk));
     copyBtn->SetStyle(ECDI::ButtonStyleOverride{
@@ -2788,7 +3472,8 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildCodeBlockWidget(const MarkdownSeg
         .borderWidth = 0.0f,
         .cornerRadius = kRadiusBtn,
         .pressedBackground = kToolHeaderPressed,
-        .hoverBackground = kToolHeaderHover});
+        .hoverBackground = kToolHeaderHover,
+        .textAlignment = ECDI::TextAlignment::Center});
     const std::string code = seg.text;
     copyBtn->SetOnClick([this, code, copyBtnRaw = copyBtn.get()] {
         if (m_window) {
@@ -2826,6 +3511,11 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildCodeBlockWidget(const MarkdownSeg
     if (auto* vb = scroll->GetVerticalScrollBar()) {
         vb->SetStyle(ECDI::ScrollBarStyleOverride{.thickness = kCodeBarThickness});
     }
+    std::vector<ECDI::TextSpan> synSpans;
+    if (!m_options.probeContrast) {
+        synSpans = ParseCodeSyntaxSpans(
+            code, seg.lang, CodeSyntaxPalette{kSynKw, kSynType, kSynStr, kSynNum, kSynCmt});
+    }
     if (SelectableRowsEnabled()) {
         auto codeBox = std::make_unique<ECDI::TextBox>();
         codeBox->SetReadOnly(true);
@@ -2839,12 +3529,21 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildCodeBlockWidget(const MarkdownSeg
             .padding = 0.0f,
             .cornerRadius = 0.0f,
             .borderWidth = 0.0f});
-        codeBox->SetText(code);
+        if (!synSpans.empty()) {
+            codeBox->SetStyledText(code, synSpans);
+        } else {
+            codeBox->SetText(code);
+        }
         scroll->GetContentView().AddChild(std::move(codeBox));
     } else {
-        auto codeLabel = std::make_unique<ECDI::Label>(code);
+        auto codeLabel = std::make_unique<ECDI::Label>();
         codeLabel->SetFont(harness::MonoFont(harness::kFontMicro));
         codeLabel->SetTextColor(Pick(m_options.probeContrast, kDarkInk, kProbeInk));
+        if (!synSpans.empty()) {
+            codeLabel->SetStyledText(code, synSpans);
+        } else {
+            codeLabel->SetText(code);
+        }
         scroll->GetContentView().AddChild(std::move(codeLabel));
     }
     // ★ extent 先按「内容自然尺寸」占位，真正的宽由 Relayout 期实测后重下（见下）。
@@ -2974,7 +3673,8 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildMathBlockWidget(const MarkdownSeg
     scroll->GetContentView().AddChild(std::move(formula));
     scroll->SetContentExtent(1, 1);
 
-    auto copyBtn = std::make_unique<ECDI::Button>("复制");
+    auto copyBtn = std::make_unique<uikit::IconTextButton>(
+        uikit::Icon::Copy, "复制", "", nullptr, nullptr, 0.78f, 4.0f, 6.0f);
     copyBtn->SetFont(harness::SansFont(12.0f, 400));
     copyBtn->SetTextColor(Pick(m_options.probeContrast, kDarkMuted, kProbeInk));
     copyBtn->SetStyle(ECDI::ButtonStyleOverride{
@@ -2983,7 +3683,8 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildMathBlockWidget(const MarkdownSeg
         .borderWidth = 0.0f,
         .cornerRadius = kRadiusBtn,
         .pressedBackground = kToolHeaderPressed,
-        .hoverBackground = kToolHeaderHover});
+        .hoverBackground = kToolHeaderHover,
+        .textAlignment = ECDI::TextAlignment::Center});
     const std::string rawLatex = seg.text;
     copyBtn->SetOnClick([this, rawLatex, copyBtnRaw = copyBtn.get()] {
         if (m_window) {

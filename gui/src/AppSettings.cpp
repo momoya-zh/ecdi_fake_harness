@@ -372,6 +372,7 @@ bool HarnessApp::TryAutoConnectFromConfig() {
     m_coreApiKey = keyIt->second;
     m_options.corePath = coreExe;
     m_options.coreArgs = "--base-url=" + def->baseUrl +
+                         " --api-format=" + (IsValidApiFormat(def->apiFormat) ? def->apiFormat : std::string("openai-chat")) +
                          " --model=" + def->ActiveModelName() +
                          " --provider-id=" + def->id;
     if (def->ActiveContext() > 0) {
@@ -419,6 +420,10 @@ void HarnessApp::OpenSettingsPanel() {
                 m_hud.settingsProviderName->SetText(ProviderDisplayName(*edit));
             }
             m_hud.settingsBase->SetText(edit->baseUrl);
+            if (m_hud.settingsApiFormat) {
+                m_hud.settingsApiFormat->SetText(
+                    IsValidApiFormat(edit->apiFormat) ? edit->apiFormat : std::string("openai-chat"));
+            }
             m_hud.settingsModel->SetText(edit->ActiveModelName());
             // ★ v4 第三步：编辑目标是这家的**激活模型**（字段区预填的就是它）。
             m_editingModelName = edit->ActiveModelName();
@@ -472,6 +477,13 @@ void HarnessApp::OnSettingsSave() {
         RequestRepaint();
     };
     const std::string baseUrl = m_hud.settingsBase->GetText();
+    std::string apiFormat = TrimCopy(
+        m_hud.settingsApiFormat ? m_hud.settingsApiFormat->GetText() : std::string());
+    if (apiFormat.empty()) apiFormat = "openai-chat";
+    if (!IsValidApiFormat(apiFormat)) {
+        setHint("协议格式只认 openai-chat / openai-responses / anthropic", kErrorDark);
+        return;
+    }
     const std::string key = m_hud.settingsKey->GetText();
     const std::string model = m_hud.settingsModel->GetText();
     const std::string contextText = m_hud.settingsContext ? m_hud.settingsContext->GetText() : "";
@@ -632,10 +644,20 @@ void HarnessApp::OnSettingsSave() {
     }
 
     // ④ 写配置（v4 多提供商 + provider 1—N 模型；结构上无密钥字段）。
+    bool providerTransportChanged = false;
+    {
+        const std::string prevId = !oldId.empty() ? oldId : m_editingProviderId;
+        const ProviderConfig* prev = !prevId.empty() ? m_appConfig.Find(prevId) : m_appConfig.Find(providerId);
+        if (prev) {
+            const std::string prevFmt = IsValidApiFormat(prev->apiFormat) ? prev->apiFormat : std::string("openai-chat");
+            providerTransportChanged = (prevFmt != apiFormat || prev->baseUrl != baseUrl);
+        }
+    }
     ProviderConfig pc;
     pc.id = providerId;
     pc.name = providerName;
     pc.baseUrl = baseUrl;
+    pc.apiFormat = apiFormat;
     // ★★ v4（2026-10-27）第三步：合并来源是**正在编辑的那一条**，不是 `oldId`。
     //   `oldId` 只在改名时非空 ⇒ 拿它当合并源的话，普通保存（改个容量、加个模型）
     //   根本不进这段，`pc.models` 就只剩表单这一个，而 Save 走 `Upsert` 整条替换
@@ -763,8 +785,8 @@ void HarnessApp::OnSettingsSave() {
     //   带来源的三条实测 239 / 490 / 453px —— 已到预算边缘，所以 env 分支连
     //   「/ 模型名」「当前…会话」都省掉；再加修饰词就会被裁。
     auto rebuildCoreArgs = [&]() {
-        m_options.coreArgs = "--base-url=" + baseUrl + " --model=" + model +
-                             " --provider-id=" + providerId;
+        m_options.coreArgs = "--base-url=" + baseUrl + " --api-format=" + apiFormat +
+                             " --model=" + model + " --provider-id=" + providerId;
         if (context > 0) m_options.coreArgs += " --context=" + std::to_string(context);
         if (maxOutput > 0) m_options.coreArgs += " --max-output=" + std::to_string(maxOutput);
         if (!thinkingStyle.empty()) m_options.coreArgs += " --thinking-style=" + thinkingStyle;
@@ -781,7 +803,7 @@ void HarnessApp::OnSettingsSave() {
     //   （新 core 用新 id 起）——规格 9.5.3 第 5 步的「按 cap 决定」在这里
     //   由"改名"直接决定，不看 cap。
     const bool liveOnRenamed = !oldId.empty() && m_sess && m_sess->providerId == oldId;
-    if (hasLive && m_sess->hasModelCap && !liveOnRenamed && !keyChanged) {
+    if (hasLive && m_sess->hasModelCap && !liveOnRenamed && !keyChanged && !providerTransportChanged) {
         rebuildCoreArgs();
         auto keyIt = m_providerKeys.find(providerId);
         if (keyIt != m_providerKeys.end()) {
@@ -796,7 +818,7 @@ void HarnessApp::OnSettingsSave() {
         RequestModelSwitch(providerId, model);
         return;
     }
-    if (hasLive && !m_sess->hasModelCap && !liveOnRenamed && !keyChanged) {
+    if (hasLive && !m_sess->hasModelCap && !liveOnRenamed && !keyChanged && !providerTransportChanged) {
         rebuildCoreArgs();
         setHint(keyFromEnv
                     ? "已保存；core 不支持热切换，重启后生效（key 来自环境变量）"
@@ -1333,6 +1355,10 @@ void HarnessApp::RebuildSettingsProviderList() {
                 }
                 if (m_hud.settingsBase) {
                     m_hud.settingsBase->SetText(sel->baseUrl);
+                    if (m_hud.settingsApiFormat) {
+                        m_hud.settingsApiFormat->SetText(
+                            IsValidApiFormat(sel->apiFormat) ? sel->apiFormat : std::string("openai-chat"));
+                    }
                     m_hud.settingsModel->SetText(sel->ActiveModelName());
                     if (m_hud.settingsContext) {
                         m_hud.settingsContext->SetText(

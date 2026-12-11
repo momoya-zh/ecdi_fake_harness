@@ -506,7 +506,7 @@ func TestAgent_DepthLimit(t *testing.T) {
 	//   write_file / edit_file / run_command ⇒ 模型按自己的 schema 动手、白烧
 	//   一轮预算。这条断言盯的是「授权给的 = 模型看见的」。
 	subDefs := toolDefsFor(true, 1)
-	want := []string{"read_file", "list_dir", "find_files", "grep"}
+	want := []string{"read_file", "read_image", "list_dir", "find_files", "grep"}
 	if len(subDefs) != len(want) {
 		t.Fatalf("子代理应看到 %d 件只读工具（无 task / 无写执行），got %d", len(want), len(subDefs))
 	}

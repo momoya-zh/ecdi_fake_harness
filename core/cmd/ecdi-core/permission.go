@@ -8,7 +8,7 @@
 //   edit = **只**放行 write_file / edit_file（工作区内、且不在任何 `.git/` 段下）；
 //          run_command、MCP、其它工具仍逐次过门；
 //   auto = 写工具同 edit（.git/ 除外）+ 常规 run_command（要求 L1 沙盒就绪 +
-//          工作区 cwd + 非删除/破坏性/越界命令）；MCP 与破坏性命令仍逐次过门。
+//          工作区 cwd + 非删除/破坏性/越界命令）；MCP、web_fetch 与破坏性命令仍逐次过门。
 //
 // ★ 为什么 `.git/` 单独排除：它可被写成可执行代码（hooks / config），
 //   不属于「改源码」这次授权覆盖的范围；宁可多问一次。

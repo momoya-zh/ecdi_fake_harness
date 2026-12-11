@@ -213,6 +213,8 @@ bool HarnessApp::LoadUiState(Session& s) {
         // ★★ P4 D：answerTimes（id → "HH:MM"）是可选键——旧 sidecar 没有 ⇒
         //   answerAt 留空，重建的结论行如实不带时刻段。
         const json::Value* times = root.Find("answerTimes");
+        const json::Value* texts = root.Find("answerTexts");
+        const json::Value* choicesMap = root.Find("answerChoices");
         for (const auto& kv : answers->object) {
             if (!kv.second.IsString()) continue;
             for (TimelineEntry& entry : s.timeline) {
@@ -224,6 +226,21 @@ bool HarnessApp::LoadUiState(Session& s) {
                     const auto it = times->object.find(kv.first);
                     if (it != times->object.end() && it->second.IsString()) {
                         entry.answerAt = it->second.text;
+                    }
+                }
+                if (texts && texts->IsObject()) {
+                    const auto it = texts->object.find(kv.first);
+                    if (it != texts->object.end() && it->second.IsString()) {
+                        entry.answerText = it->second.text;
+                    }
+                }
+                if (choicesMap && choicesMap->IsObject()) {
+                    const auto it = choicesMap->object.find(kv.first);
+                    if (it != choicesMap->object.end() && it->second.IsArray()) {
+                        entry.answerChoices.clear();
+                        for (const auto& item : it->second.array) {
+                            if (item.IsString()) entry.answerChoices.push_back(item.text);
+                        }
                     }
                 }
             }
@@ -261,8 +278,12 @@ void HarnessApp::SaveUiState(const Session& s) {
     root.object["version"].number = 1.0;
     root.object["answers"].type = json::Value::Type::Object;
     root.object["answerTimes"].type = json::Value::Type::Object;
+    root.object["answerTexts"].type = json::Value::Type::Object;
+    root.object["answerChoices"].type = json::Value::Type::Object;
     root.object["expanded"].type = json::Value::Type::Array;
     bool anyAnswerTime = false;
+    bool anyAnswerText = false;
+    bool anyAnswerChoices = false;
     for (const TimelineEntry& entry : s.timeline) {
         if (entry.kind == TimelineEntry::Kind::Ask && !entry.answer.empty()) {
             json::Value v;
@@ -276,6 +297,25 @@ void HarnessApp::SaveUiState(const Session& s) {
                 root.object["answerTimes"].object[entry.id] = t;
                 anyAnswerTime = true;
             }
+            if (!entry.answerText.empty()) {
+                json::Value tx;
+                tx.type = json::Value::Type::String;
+                tx.text = entry.answerText;
+                root.object["answerTexts"].object[entry.id] = tx;
+                anyAnswerText = true;
+            }
+            if (!entry.answerChoices.empty()) {
+                json::Value ca;
+                ca.type = json::Value::Type::Array;
+                for (const std::string& ch : entry.answerChoices) {
+                    json::Value ci;
+                    ci.type = json::Value::Type::String;
+                    ci.text = ch;
+                    ca.array.push_back(std::move(ci));
+                }
+                root.object["answerChoices"].object[entry.id] = std::move(ca);
+                anyAnswerChoices = true;
+            }
         } else if (entry.kind == TimelineEntry::Kind::Block && entry.expanded) {
             json::Value v;
             v.type = json::Value::Type::String;
@@ -285,6 +325,8 @@ void HarnessApp::SaveUiState(const Session& s) {
     }
     // ★ 无任何时刻记录（旧状态文件升级后首写）就不落空键——读侧按缺键处理。
     if (!anyAnswerTime) root.object.erase("answerTimes");
+    if (!anyAnswerText) root.object.erase("answerTexts");
+    if (!anyAnswerChoices) root.object.erase("answerChoices");
     std::error_code ec;
     if (!path.parent_path().empty()) {
         std::filesystem::create_directories(path.parent_path(), ec);

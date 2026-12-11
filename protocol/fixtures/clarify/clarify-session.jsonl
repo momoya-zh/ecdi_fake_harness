@@ -1,0 +1,25 @@
+{"t":"hello","seq":0,"ts":"2026-12-08T10:00:00.000Z","protocol":7,"core":"0.7.0","session":"s-clarify-1","caps":["tools","ask","workspace","permission"]}
+{"t":"state","seq":1,"ts":"2026-12-08T10:00:00.010Z","value":"running"}
+{"t":"block_start","seq":2,"ts":"2026-12-08T10:00:00.020Z","id":"b1","kind":"user","text":"帮我设计存储方案","client_id":"p1"}
+{"t":"block_end","seq":3,"ts":"2026-12-08T10:00:00.030Z","id":"b1","ok":true}
+{"t":"block_start","seq":4,"ts":"2026-12-08T10:00:00.040Z","id":"b2","kind":"tool_call","name":"ask_user","args":{"question":"希望采用哪种存储方案？","options":[{"label":"SQLite","description":"本地单文件，支持 SQL 查询"},{"label":"JSONL","description":"纯文本追加，零依赖"}],"multi_select":false,"allow_custom":true}}
+{"t":"ask","seq":5,"ts":"2026-12-08T10:00:00.050Z","id":"q1","kind":"clarify","question":"希望采用哪种存储方案？","options":[{"key":"1","label":"SQLite","description":"本地单文件，支持 SQL 查询"},{"key":"2","label":"JSONL","description":"纯文本追加，零依赖"}],"multiSelect":false,"allowCustom":true,"default":"dismiss"}
+{"t":"state","seq":6,"ts":"2026-12-08T10:00:00.060Z","value":"waiting"}
+{"t":"state","seq":7,"ts":"2026-12-08T10:00:00.200Z","value":"running"}
+{"t":"block_start","seq":8,"ts":"2026-12-08T10:00:00.210Z","id":"b3","kind":"tool_result","for":"b2"}
+{"t":"delta","seq":9,"ts":"2026-12-08T10:00:00.220Z","id":"b3","text":"用户选择了：[1] SQLite"}
+{"t":"block_end","seq":10,"ts":"2026-12-08T10:00:00.230Z","id":"b3","ok":true}
+{"t":"block_end","seq":11,"ts":"2026-12-08T10:00:00.240Z","id":"b2","ok":true,"summary":"已回答"}
+{"t":"block_start","seq":12,"ts":"2026-12-08T10:00:00.250Z","id":"b4","kind":"tool_call","name":"ask_user","args":{"question":"还需要附带哪些配套？","options":[{"label":"单元测试","description":"覆盖读写与迁移"},{"label":"迁移脚本"},{"label":"性能基准"}],"multi_select":true,"allow_custom":true}}
+{"t":"ask","seq":13,"ts":"2026-12-08T10:00:00.260Z","id":"q2","kind":"clarify","question":"还需要附带哪些配套？","options":[{"key":"1","label":"单元测试","description":"覆盖读写与迁移"},{"key":"2","label":"迁移脚本"},{"key":"3","label":"性能基准"}],"multiSelect":true,"allowCustom":true,"default":"dismiss"}
+{"t":"state","seq":14,"ts":"2026-12-08T10:00:00.270Z","value":"waiting"}
+{"t":"state","seq":15,"ts":"2026-12-08T10:00:00.400Z","value":"running"}
+{"t":"block_start","seq":16,"ts":"2026-12-08T10:00:00.410Z","id":"b5","kind":"tool_result","for":"b4"}
+{"t":"delta","seq":17,"ts":"2026-12-08T10:00:00.420Z","id":"b5","text":"用户选择了：\n- [1] 单元测试\n- [3] 性能基准"}
+{"t":"block_end","seq":18,"ts":"2026-12-08T10:00:00.430Z","id":"b5","ok":true}
+{"t":"block_end","seq":19,"ts":"2026-12-08T10:00:00.440Z","id":"b4","ok":true,"summary":"已回答"}
+{"t":"block_start","seq":20,"ts":"2026-12-08T10:00:00.450Z","id":"b6","kind":"assistant"}
+{"t":"delta","seq":21,"ts":"2026-12-08T10:00:00.460Z","id":"b6","text":"好的，将采用 SQLite 方案，并附带单元测试与性能基准。"}
+{"t":"block_end","seq":22,"ts":"2026-12-08T10:00:00.470Z","id":"b6","ok":true}
+{"t":"state","seq":23,"ts":"2026-12-08T10:00:00.480Z","value":"idle"}
+{"t":"bye","seq":24,"ts":"2026-12-08T10:00:00.490Z","reason":"eof","code":0}

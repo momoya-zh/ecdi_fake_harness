@@ -244,9 +244,12 @@ GUI 认识某个名字，任何「界面必须按 X 显示」的语义都不能�
 
 ```json
 {"t":"ask","seq":29,"ts":"...","id":"q1","kind":"permission","question":"允许修改 docs/README.md 吗？","options":[{"key":"allow","label":"允许"},{"key":"deny","label":"拒绝"}],"default":"deny"}
+{"t":"ask","seq":30,"ts":"...","id":"q2","kind":"clarify","question":"希望采用哪种存储方案？","options":[{"key":"1","label":"SQLite","description":"本地单文件，支持 SQL 查询"},{"key":"2","label":"JSONL","description":"纯文本追加，零依赖"}],"multiSelect":false,"allowCustom":true,"default":"dismiss"}
 ```
 
 > `default` 只在 GUI 侧超时/关闭时使用；正常路径必须显式回答。
+> `kind:"clarify"`（v7 增补，不升主版本）：用于 `ask_user` 结构化澄清卡（2–6 个选项，支持 `options[].description`、`multiSelect` 多选与 `allowCustom` 自定义输入），仍严格受 **I3** 约束；旧 GUI 若不识别 `clarify` 扩展字段，可回落问句文本。
+> `kind:"plan"`（v7 增补，不升主版本）：用于 `propose_plan` 方案确认卡（携带 `plan` 方案正文、`options` 批准模式选项如 `approve_edit`/`approve_ask`/`approve_auto`、`allowCustom:true` 修改意见输入、`default:"revise"`），仍严格受 **I3** 约束；用户批准后 core 在 `running` 态紧随推送一条带 `askId` 的 `t:"mode"` 消息同步切换权限模式。
 
 ★ **v5 可选 `detail` 字段**（2026-11-05 增；可缺；缺省 = GUI 只显示 `question` 问句文本，
 与 v4 行为逐位一致）。`question` 是一行摘要，审阅用的结构化数据放这里——
@@ -254,7 +257,7 @@ GUI 认识某个名字，任何「界面必须按 X 显示」的语义都不能�
 
 | 字段 | 约束 |
 |---|---|
-| `detail.tool` | **必带且非空**：`write_file` / `edit_file` / `run_command` / `task` / `mcp` 之一（未来可增） |
+| `detail.tool` | **必带且非空**：`write_file` / `edit_file` / `run_command` / `task` / `mcp` / `web_fetch` 之一（未来可增） |
 | `detail.path` | write_file / edit_file：目标文件（工作区相对） |
 | `detail.diff` | write_file / edit_file：**unified diff 文本**（core 以当前磁盘内容算，context 3 行；超长截断并标注）。新文件 = 全 `+` 行；内容无变化 = 空串。edit_file 的 diff 是**替换片段**的 diff（`old_string`→`new_string`），整文件上下文在 `tool_call` 块的 `args` 里 |
 | `detail.replaceAll` | edit_file：布尔，缺省 false |
@@ -262,6 +265,7 @@ GUI 认识某个名字，任何「界面必须按 X 显示」的语义都不能�
 | `detail.background` | run_command：布尔，缺省 false；true = 后台作业（v6），提案卡标注「后台」 |
 | `detail.task` / `detail.tools` / `detail.maxTurns` / `detail.timeoutSeconds` | task 委派：任务全文 / 授权只读工具集 / 轮数与墙钟预算 |
 | `detail.server` / `detail.toolName` / `detail.argsKv` | mcp（**2026-11-06 增补，与 GUI 渲染分支同批**）：配置里的服务名 / **真实工具名** / 参数键值行 `[{k, v}]`。`toolName` 必须是经 hub 查回的真名——压缩名 `mcp__<srv>__<t>` 是给模型的，给人看的是 `git.status` 不是 `git_status`。`argsKv` 的键字典序排序（wire 上 JSON 对象无序）、值已 JSON 文本化（core 备好行，GUI 不猜对象语义）；单值超 2048 码点截断（尾 `…`），原始参数全文仍在 `tool_call` 块的 `args` 里；空参数 = 空数组 |
+| `detail.url` / `detail.timeoutSeconds` / `detail.note` | web_fetch（**2026-12-09 增补**）：完整请求 URL（不截断） / 生效超时秒 / 安全与截断说明（公网 HTTP/HTTPS SSRF 防护、2MB 与字符上限） |
 
 - **`detail` 是渲染数据，不是不变量对象**：`validate.py` **不**校验它的内部结构（与 `block_start.args` 同一地位——最坏后果是 GUI 回落问句文本，不存在序完整性风险，故不造机器检查）。
 - **`detail.tool` 是判别式，不是描述字段**：它决定 GUI 走哪一支渲染，所以 core **不得**在这里放复合名。★ 已知案例（2026-11-05）：MCP 工具（`mcp__<srv>__<tool>`）曾被塞进 `detail.tool`——判别值不是枚举里的一支，卡片建出来、默认展开、里面一行垃圾；当日撤销，MCP 改为**不带** `detail`（问句回落）。★ 2026-11-06 与 GUI 渲染分支同批放开：判别值固定 `"mcp"`，服务名与真实工具名拆进 `server` / `toolName`（见上表）——教训保留：**给判别式喂它不认识的值，等于假装有提案**。
@@ -543,6 +547,7 @@ GUI 收到时可能处于任何 core 状态，处理它**不得**触碰转录块
 | 字段 | 必填 | 说明 |
 |---|---|---|
 | `id` | ✅ | 对应请求的 `id`，一份流内互不相同（**I15**） |
+| `askId` | 可选 | 仅当由 `kind:"plan"` 的 `ask` 一键批准触发的轮内权限模式推送时携带，指向该 `ask` 的 `id`（此时 `mode` 可在 `running` 态发出） |
 | `ok` | ✅ | 布尔 |
 | `mode` | ✅ | 成功 = **已采用**的档；失败 = **当前仍在生效**的档（GUI 必须用它把本地状态对齐，不得猜测或沿用请求值） |
 | `message` | `ok:false` 时必填 | 可直接显示的原因 |
@@ -574,7 +579,7 @@ GUI 收到时可能处于任何 core 状态，处理它**不得**触碰转录块
 | `hello` | `protocol`、`gui` | 收到 core 的 `hello` 之后，`seq` 0 |
 | `prompt` | `client_id`、`text` | 用户提交输入（仅 `idle` 时合法）；GUI 立即显示临时气泡，core 接受后用同 id 回显 |
 | `cancel` | — | 用户点停止（`running` 时合法；`waiting` 时应改发 `answer`） |
-| `answer` | `id`、`choice` | 回答一个未决 `ask` |
+| `answer` | `id`、`choice`、`choices?`、`text?` | 回答一个未决 `ask`（`clarify` 多选/自定义时可附 `choices` 字符串数组与 `text` 补充文本） |
 | `workspace` | `request_id`、`path` | 请求切换工作区（仅 `idle` 时合法） |
 | `model` | `id`、`provider`、`model?`、`context?`、`maxOutput?`、`thinkingStyle?`、`thinkingEffort?` | ★ **v4**：请求切换提供商/模型（仅 `idle` 时合法；GUI 在 running/waiting 时**排队**，`idle` 后才发——「等上一个完整输出完」在 GUI 侧兑现）。`provider` = 提供商 id；`model`/`context`/`maxOutput` 可选。★ 2026-11-21：`thinkingStyle`/`thinkingEffort` 可选，**空串 = 清零**（见 §3.11「三态」）。**cap：core 必须声明 `"model"`**，未声明的 core 收到此消息按 I5 忽略并记录 |
 | `mode` | `id`、`mode` | ★ **v7**：请求切换权限模式（仅 `idle` 时合法；GUI 排队，规则同 `model`）。`mode` ∈ `plan` / `ask` / `edit` / `auto`；未知值或前置条件不满足（如 `auto` 缺 L1 沙盒）由 core 回 `ok:false`（§3.15），**不是**拒连。**cap：core 必须声明 `"permission"`**，未声明的 core 收到此消息按 I5 忽略并记录 |
@@ -623,7 +628,7 @@ GUI 收到时可能处于任何 core 状态，处理它**不得**触碰转录块
 | **I12** | ★ **v5**：`agent` 的 `id` 一份流内**唯一**；`phase` ∈ {`start`,`end`}，两者各**恰好一次**；`phase=start` 必须**先于**任何携带该 `agent` 的 `block_start` / `ask`；`phase=end` **之后**不得再出现该 `agent` 的任何块或 `ask` | 子代理的行挂在一个不存在的代理上 / 代理结束后还在吐内容（界面上是幽灵缩进行，谁也说不清它属于谁） |
 | **I13** | ★ **v5**：带 `parent` 的块**必须同时带 `agent`**，且 `parent` 必须指向一个**已存在的 `tool_call` 块**、且该块**属于父代理**（深度固定 1 ⇒ 子代理的父一定是根代理 ⇒ 那个 `tool_call` 不得带 `agent`） | 子代理的行挂到错误的委派下面 / 归属竖线画到别人的调用上 |
 | **I14** | ★ **v6**：`job` 的 `id` 一份流内**唯一**；首条必须是 `phase:"start"`；`output`/`end` 只能在 start 之后；`end` **恰好一次**，之后不得再有该 id 的任何消息；`phase` ∈ {`start`,`output`,`end`}；`start` 必须带 `command`/`cwd`，且 `call` 指向一个**已 `block_start` 的 `tool_call`** | 作业输出挂到不存在的作业上 / 作业结束后还在吐内容（界面上是永不结束的后台卡） |
-| **I15** | ★ **v7**：`mode` 请求（gui→core）与确认（core→gui）的 `id` 一份流内**互不相同**；请求**仅 `idle` 合法**（GUI 排队兑现「等上一个完整输出完」）；`mode` ∈ {`plan`,`ask`,`edit`,`auto`}，未知值 ⇒ 确认 `ok:false`（不得断流、不得拒连）；确认 `ok` 必须是布尔，`ok:false` 必带非空 `message`；成功确认的 `mode` 是 core **实际采用**的档 | 档位错位（界面显示 edit/auto、实际仍是 ask）或反之——后者意味着**未确认就自动写盘或执行**，是本协议里唯一会让「一次点击」改写文件而不留问句的路径 |
+| **I15** | ★ **v7**：`mode` 请求（gui→core）与确认（core→gui）的 `id` 一份流内**互不相同**；常规请求**仅 `idle` 合法**（GUI 排队兑现「等上一个完整输出完」）；若带 `askId`（方案一键批准推送），仅可在 `running` 态紧随对应 `kind:"plan"` 的 `ask` 之后发出且每个 `askId` 至多一次；`mode` ∈ {`plan`,`ask`,`edit`,`auto`}，未知值 ⇒ 确认 `ok:false`（不得断流、不得拒连）；确认 `ok` 必须是布尔，`ok:false` 必带非空 `message`；成功确认的 `mode` 是 core **实际采用**的档 | 档位错位（界面显示 edit/auto、实际仍是 ask）或反之——后者意味着**未确认就自动写盘或执行**，是本协议里唯一会让「一次点击」改写文件而不留问句的路径 |
 
 > ★ **I9 / I10 / I12 / I13 / I14 / I15 的适用范围**：按 `hello.protocol` 分流——I9/I10 只约束 `>= 3`，I12/I13 只约束 `>= 5`，I14 只约束 `>= 6`，I15 只约束 `>= 7`。v1/v2/v3/v4 夹具**早于**
 > `client_id` / `workspace` / `agent` / `job` / `mode` 存在，对它们施加这些义务就是把历史记录判成违规。`validate.py` 按 `hello.protocol` 分流，不是按文件名或目录名。
@@ -888,6 +893,7 @@ face ⇒ 字重与基线与旁边文字对不上，**比原样更难看**。⇒ 
 | `fixtures/hostile/job-output-before-start.jsonl` | ★ **v6 / I14 负向**：`phase=output` 出现在任何 `start` 之前——GUI 会给一个不存在的作业建卡，模型侧也无从对账 |
 | `fixtures/proposal/write-edit-run-asks.jsonl` | ★ **v5/v6 提案卡正向基线**（`protocol:6`）：四个 `ask` 各带 `detail`——`write_file`（新文件 = 全 `+` 行 diff）/ `edit_file`（替换片段 diff）/ `run_command`（完整命令 + cwd + 超时）/ **`mcp`**（服务 + 真实工具名 + argsKv，2026-11-06 增补）。每个 `ask` 严格配对 `state=waiting → state=running`。用途：提案卡展开体与 `--proposal-probe` 的读数基线；同批负对照 = 既有 demo 夹具（无 `detail` ⇒ 零 diff 行） |
 | `fixtures/todo/todo-session.jsonl` | ★ **v7 待办清单正向基线**（`protocol:7`，**协议零改动**）：`todo_write` 三次整表覆盖——前两次合法（三项态各一次）、第三次 `status:"yolo"` 非法且其 `block_end ok:false`。用途：`--todo-probe` 的读数基线（合并只留最后一条 / 标题进度 / 非法不顶掉有效清单 / 重建稳定）；★ 它同时是「工具名不是协议面」的实证：GUI 按 `name` 自主解读，协议未增一字 |
+| `fixtures/clarify/clarify-session.jsonl` | ★ **v7 结构化澄清卡正向基线**（`protocol:7`）：`ask_user` 两次调用（单选 + 多选，均带 `kind:"clarify"`、`options[].description`、`allowCustom:true`），各自配对 `state=waiting → state=running`（I3）与 `tool_result`。用途：`--clarify-probe` 的读数基线 |
 | `fixtures/permission/mode-switch.jsonl` | ★ **v7 权限模式正向基线**（`protocol:7`）：`hello.caps` 含 `"permission"`、`hello.permission:"ask"`；一次写工具调用（无 `ask`，示意 edit 档）+ 一条 `mode ok:true mode:"edit"` 确认 + 一条 `mode ok:false`（未知值，带 message）。用途：`--perm-probe` 的读数基线（cap 门控 / 确认→文案 / 失败不改档）；负对照 = demo 夹具（无 cap ⇒ 控件必须不出现） |
 | `fixtures/hostile/mode-bad-ack.jsonl` | ★ **v7 / I15 负向**：`mode` 确认 `ok:true` 但 `mode:"yolo"` + `ok` 为字符串 `"yes"` + `ok:false` 缺 `message` + id 重复 + `ok:true` 出现在 `running` —— 合起来覆盖 I15 的五条义务 |
 | `fixtures/mcp/status.jsonl` | ★ **2026-11-06 MCP 状态可见性正向基线**（`protocol:6`）：`hello.mcp` 带 3 个正常服务（fs 3 工具 / remote 4 工具（`transport:"http"`）/ smoke 2 工具）、1 个失败服务 `broken`、1 个禁用；`hello` 之后跟一条 `[MCP] 服务 broken 启动失败` 的 `system` 块。用途：会话头副标、检视栏 MCP 卡、远程传输标识、失败行与 `--mcp-probe` 的读数基线；负对照 = demo 夹具（无 `mcp` 字段 ⇒ 整段缺席） |

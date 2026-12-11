@@ -291,6 +291,15 @@ struct ProbeState {
     bool todoProbeDone = false;
     int todoProbeStep = 0;
     std::chrono::steady_clock::time_point todoProbeNextAt{};
+
+    // ★ 结构化澄清卡探针（--clarify-probe）
+    std::vector<ClarifyProbeRec> clarifyProbeLog;
+    bool clarifyProbeDone = false;
+    int clarifyProbeStep = 0;
+    // ★ 方案确认卡探针（--plan-probe）
+    std::vector<PlanProbeRec> planProbeLog;
+    bool planProbeDone = false;
+    int planProbeStep = 0;
     // ★ v7：权限模式探针（--perm-probe）
     std::vector<PermissionProbeRec> permProbeLog;
     bool permProbeDone = false;

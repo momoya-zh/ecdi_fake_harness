@@ -212,6 +212,7 @@ private:
         ECDI::Panel* backendChipPill = nullptr;  // 顶栏后端药丸壳
         ECDI::Panel* statusBar = nullptr;        // 底栏（26px 评估状态栏）
         ECDI::Panel* sessProgressRow = nullptr;  // 左栏：回放进度计数行容器
+        ECDI::Panel* workspaceCard = nullptr;    // 左栏：工作区卡片容器
         ECDI::Label* historyHeader = nullptr;    // 左栏：「历史」分区标题
         ECDI::Panel* inspProbeCard = nullptr;    // 右栏：「渲染探针」卡片
         ECDI::Panel* inspHealthCard = nullptr;   // 右栏：「协议健康」卡片
@@ -244,6 +245,7 @@ private:
         ECDI::TextBox* settingsProviderId = nullptr;    // 识别名（机器键，唯一）
         ECDI::TextBox* settingsProviderName = nullptr;  // 显示名（可重复，空 ⇒ 回落 id）
         ECDI::TextBox* settingsBase = nullptr;   // BaseURL（单行）
+        ECDI::TextBox* settingsApiFormat = nullptr; // 协议格式（openai-chat / openai-responses / anthropic）
         ECDI::TextBox* settingsKey = nullptr;    // API Key（单行 + Password 掩码）
         ECDI::TextBox* settingsModel = nullptr;  // 模型名（单行）
         // ★ P3.6：容量挡位（上下文 200K/500K/1M；输出 4K/8K/16K/32K/64K）+ 提供商列表。
@@ -277,6 +279,9 @@ private:
         //   显形；行内容由 RebuildMcpCard 从 core 快照重建。
         ECDI::Panel* inspMcpCard = nullptr;
         ECDI::Panel* mcpList = nullptr;
+        ECDI::Panel* inspChangesCard = nullptr;
+        ECDI::Panel* changesList = nullptr;
+        ECDI::Button* convDiffChip = nullptr;
         // ★★ P4 Phase H（2026-10-25）：顶栏模型 chip + 下拉浮窗。
         ECDI::Button* modelChip = nullptr;       // 顶栏：`提供商 › 模型 · N% ▾`
         ECDI::Button* thinkingChip = nullptr;    // 输入卡片左下角：思考开关/强度 chip
@@ -371,6 +376,7 @@ private:
         ECDI::Panel* dockedAskBar = nullptr;
         ECDI::Panel* dockedAskCard = nullptr;
         ECDI::Panel* dockedAskBadge = nullptr;
+        ECDI::Label* dockedAskBadgeLbl = nullptr;
         ECDI::Label* dockedAskTitle = nullptr;
         ECDI::Label* dockedAskSummary = nullptr;
         ECDI::Button* dockedAskLocate = nullptr;
@@ -473,9 +479,16 @@ private:
     //   问句是一行摘要，审批要看的结构化数据在这里：write/edit 的 unified diff、
     //   run/task 的作用域字段。**渲染数据，不是不变量对象**——字段缺失/`tool`
     //   未知时 `has=false`，整行走 v4 的问句路径（GUI 兼容义务，PROTOCOL §3.6）。
+    struct AskOption {
+        std::string key;
+        std::string label;
+        std::string description;
+    };
+
     struct AskDetail {
         bool has = false;
-        std::string tool;                    // write_file / edit_file / run_command / task / mcp
+        std::string tool;                    // write_file / edit_file / run_command / task / mcp / web_fetch
+        std::string url;                     // web_fetch：请求 URL
         std::string path;                    // write/edit：目标文件
         std::string diff;                    // write/edit：unified diff 文本（\n 分行）
         bool replaceAll = false;             // edit（core 只在 true 时发）
@@ -548,6 +561,15 @@ private:
         //   sidecar 经 answerTimes 键往返；旧 sidecar 无此键 ⇒ 空 ⇒ 重建不显
         //   时刻（如实呈现「来自旧状态文件」，不编造）。
         std::string answerAt;
+        std::string askKind = "permission";
+        std::string askPlan;
+        std::vector<AskOption> askOptions;
+        bool askMultiSelect = false;
+        bool askAllowCustom = true;
+        std::vector<std::string> answerChoices;
+        std::string answerText;
+        std::vector<std::string> clarifyDraftSelected;
+        std::string clarifyDraftText;
         // ★★ 协议 v5（2026-11-05）：ask 的结构化提案。进模型（timeline）是
         //   重建同构的**前提**：MaterializeOne 用同一份 BuildAskRow(entry, rec)
         //   重画——detail 若只活在控件里，换主题/切会话一次提案卡就退化成裸问句。
@@ -617,8 +639,20 @@ private:
         //     本字段只给 tick 推进相位用——不去 dynamic_cast，也不让既有代码改类型。
         uikit::SpinnerButton* spinner = nullptr;
         ECDI::CollapsiblePanel* body = nullptr;   // tool 卡片展开体，非拥有
+        ECDI::Panel* accentRail = nullptr;        // 思维链/工具行左侧 2px 语义竖轨，非拥有
         ECDI::Button* allowBtn = nullptr;         // ask 行按钮，非拥有
         ECDI::Button* denyBtn = nullptr;
+        bool askClarify = false;
+        bool askPlanCard = false;
+        bool askMultiSelect = false;
+        bool askAllowCustom = true;
+        std::vector<ECDI::Button*> clarifyOptionBtns;
+        std::vector<ECDI::Label*> clarifyOptionDescs;
+        ECDI::TextBox* clarifyInput = nullptr;
+        ECDI::Button* clarifySubmitBtn = nullptr;
+        ECDI::Button* clarifyDismissBtn = nullptr;
+        ECDI::ScrollView* planBodySv = nullptr;
+        ECDI::Label* planBodyLabel = nullptr;
         ECDI::Button* copyBtn = nullptr;          // 智能体回答末尾的轮次复制按钮，非拥有
         // ★★ P4 Phase D：已答结论行（● 已允许/已拒绝 · 时刻）。BuildAskRow 预建
         //   （隐藏），ApplyAnsweredLook 填文本/色并显示——首答与重建同一函数 ⇒ 同形。
@@ -2281,6 +2315,16 @@ private:
     void BuildMcpCard(ECDI::Widget& insp, int rowH);
     void RebuildMcpCard();
     std::string McpStatusText() const;
+
+    struct FileChangeSummary {
+        std::string path;
+        int added = 0;
+        int removed = 0;
+        int edits = 0;
+    };
+    std::vector<FileChangeSummary> CollectSessionFileChanges() const;
+    void BuildChangesCard(ECDI::Widget& insp, int rowH);
+    void RebuildChangesCard();
     // ★ 2026-11-07（§3.14）：把承载 MCP 状态字段的对象（hello 的 `mcp` 子对象，
     //   或 t:"mcp" 消息本体）解析进 `m_sess->mcp`（has=true）。字段集与 §3.1 一致。
     void ApplyMcpStatusObject(const json::Value& m);
@@ -2290,6 +2334,16 @@ private:
     // ★ 2026-12-05：待办清单探针（可见行数 / 标题 / 合并语义 / 重建稳定性）
     void RunTodoProbe();
     void AppendTodoProbeSummary(std::string& json);
+    void MarkClarifyAnswered(RowRec& rec, const std::string& choice,
+                             const std::vector<std::string>& choices,
+                             const std::string& text);
+    void ApplyClarifyAnsweredLook(RowRec& rec, const TimelineEntry& entry);
+    void RunClarifyProbe();
+    void AppendClarifyProbeSummary(std::string& json);
+    void RunPlanProbe();
+    void AppendPlanProbeSummary(std::string& json);
+    static std::vector<AskOption> ParseAskOptions(const json::Value& msg);
+    static std::string FormatClarifySummary(const TimelineEntry& entry);
     // ★ v7：权限模式探针（cap 门控 + 确认 → 控件文案）
     void RunPermissionProbe();
     void AppendPermissionProbeSummary(std::string& json);

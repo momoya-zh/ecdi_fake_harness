@@ -111,6 +111,21 @@ struct Theme {
     ECDI::Color captionCloseHover;
     ECDI::Color captionClosePressed;
 
+    // 风格 1（Slate + Indigo）语义浅底与描边令牌
+    ECDI::Color accentSoft;
+    ECDI::Color accentBorder;
+    ECDI::Color okSoft;
+    ECDI::Color okBorder;
+    ECDI::Color errSoft;
+    ECDI::Color errBorder;
+
+    // 代码语法高亮令牌
+    ECDI::Color synKw;
+    ECDI::Color synType;
+    ECDI::Color synStr;
+    ECDI::Color synNum;
+    ECDI::Color synCmt;
+
     // ★ 中文正文族名。空串 = ECDI 默认 face（实测两链都是 SimSun）。
     //   见 `docs/variant-c-ecdi-mapping.md` §3.1：浅色下换成雅黑观感更接近原型，
     //   但行高会 +17~21%，由 `LineHeight()` 动态算高度的调用点吸收。
@@ -121,90 +136,85 @@ struct Theme {
 // 这是**既有交付外观**，一个字节都不改——浅色是新增的，深色是回归基线。
 inline Theme MakeDark() {
     Theme t{};
-    // 框架面
-    t.darkTopBg  = ECDI::Color::FromRGBA8(21, 21, 23, 255);
-    t.sidebarBg  = ECDI::Color::FromRGBA8(21, 21, 23, 255);
-    t.inspBg     = ECDI::Color::FromRGBA8(27, 27, 29, 255);
-    t.contentBg  = ECDI::Color::FromRGBA8(24, 24, 26, 255);
-    t.panel2     = ECDI::Color::FromRGBA8(37, 37, 40, 255);
-    t.line       = ECDI::Color::FromRGBA8(46, 46, 50, 255);
+    // 框架面（Style 1 Slate + Indigo）
+    t.darkTopBg  = ECDI::Color::FromRGBA8(22, 25, 34, 255);
+    t.sidebarBg  = ECDI::Color::FromRGBA8(22, 25, 34, 255);
+    t.inspBg     = ECDI::Color::FromRGBA8(22, 25, 34, 255);
+    t.contentBg  = ECDI::Color::FromRGBA8(17, 19, 24, 255);
+    t.panel2     = ECDI::Color::FromRGBA8(30, 34, 46, 255);
+    t.line       = ECDI::Color::FromRGBA8(41, 47, 63, 255);
     // 文字
-    t.darkInk    = ECDI::Color::FromRGBA8(236, 236, 238, 255);
-    t.darkMuted  = ECDI::Color::FromRGBA8(150, 150, 158, 255);
-    t.darkAccent = ECDI::Color::FromRGBA8(110, 160, 255, 255);
-    t.accentInk  = ECDI::Color::FromRGBA8(205, 222, 255, 255);
+    t.darkInk    = ECDI::Color::FromRGBA8(232, 236, 244, 255);
+    t.darkMuted  = ECDI::Color::FromRGBA8(139, 147, 167, 255);
+    t.darkAccent = ECDI::Color::FromRGBA8(109, 132, 255, 255);
+    t.accentInk  = ECDI::Color::FromRGBA8(183, 197, 255, 255);
     // 状态
-    t.okDark     = ECDI::Color::FromRGBA8(63, 191, 127, 255);
-    t.runDark    = ECDI::Color::FromRGBA8(91, 157, 255, 255);
-    t.errorDark  = ECDI::Color::FromRGBA8(224, 86, 74, 255);
-    t.warn       = ECDI::Color::FromRGBA8(224, 163, 60, 255);
+    t.okDark     = ECDI::Color::FromRGBA8(62, 201, 135, 255);
+    t.runDark    = ECDI::Color::FromRGBA8(109, 132, 255, 255);
+    t.errorDark  = ECDI::Color::FromRGBA8(238, 107, 107, 255);
+    t.warn       = ECDI::Color::FromRGBA8(229, 169, 59, 255);
     t.warnInk    = ECDI::Color::FromRGBA8(34, 26, 12, 255);
     // 卡片
-    t.cardBg       = ECDI::Color::FromRGBA8(29, 29, 31, 255);
-    t.cardBorder   = ECDI::Color::FromRGBA8(46, 46, 50, 255);
-    t.userBg       = ECDI::Color::FromRGBA8(42, 42, 46, 255);
-    t.userBorder   = ECDI::Color::FromRGBA8(54, 54, 59, 255);
-    t.userInk      = ECDI::Color::FromRGBA8(240, 240, 242, 255);
-    t.toolBg       = ECDI::Color::FromRGBA8(30, 30, 33, 255);
-    t.toolBorder   = ECDI::Color::FromRGBA8(46, 46, 50, 255);
-    t.toolHeaderBg      = ECDI::Color::FromRGBA8(36, 36, 39, 255);
-    t.toolHeaderHover   = ECDI::Color::FromRGBA8(41, 41, 45, 255);
-    t.toolHeaderPressed = ECDI::Color::FromRGBA8(46, 46, 51, 255);
-    t.toolHeaderBorder  = ECDI::Color::FromRGBA8(46, 46, 50, 255);
+    t.cardBg       = ECDI::Color::FromRGBA8(21, 24, 33, 255);
+    t.cardBorder   = ECDI::Color::FromRGBA8(41, 47, 63, 255);
+    t.userBg       = ECDI::Color::FromRGBA8(27, 34, 56, 255);
+    t.userBorder   = ECDI::Color::FromRGBA8(45, 57, 97, 255);
+    t.userInk      = ECDI::Color::FromRGBA8(232, 236, 244, 255);
+    t.toolBg       = ECDI::Color::FromRGBA8(22, 25, 34, 255);
+    t.toolBorder   = ECDI::Color::FromRGBA8(41, 47, 63, 255);
+    t.toolHeaderBg      = ECDI::Color::FromRGBA8(28, 32, 43, 255);
+    t.toolHeaderHover   = ECDI::Color::FromRGBA8(36, 42, 56, 255);
+    t.toolHeaderPressed = ECDI::Color::FromRGBA8(45, 52, 70, 255);
+    t.toolHeaderBorder  = ECDI::Color::FromRGBA8(41, 47, 63, 255);
     // 思维链
-    t.reasoningBg       = ECDI::Color::FromRGBA8(27, 27, 29, 255);
-    t.reasoningBorder   = ECDI::Color::FromRGBA8(40, 40, 44, 255);
-    t.reasoningHeaderBg = ECDI::Color::FromRGBA8(32, 32, 35, 255);
-    t.reasoningHover    = ECDI::Color::FromRGBA8(37, 37, 41, 255);
-    t.reasoningPressed  = ECDI::Color::FromRGBA8(42, 42, 46, 255);   // hover +4/+5/+6，同 tool 梯级
-    t.reasoningInk      = ECDI::Color::FromRGBA8(150, 150, 158, 255);
+    t.reasoningBg       = ECDI::Color::FromRGBA8(34, 28, 54, 255);
+    t.reasoningBorder   = ECDI::Color::FromRGBA8(62, 49, 104, 255);
+    t.reasoningHeaderBg = ECDI::Color::FromRGBA8(34, 28, 54, 255);
+    t.reasoningHover    = ECDI::Color::FromRGBA8(42, 35, 68, 255);
+    t.reasoningPressed  = ECDI::Color::FromRGBA8(52, 43, 84, 255);
+    t.reasoningInk      = ECDI::Color::FromRGBA8(166, 139, 255, 255);
     // ask
-    t.askBg     = ECDI::Color::FromRGBA8(58, 47, 29, 255);
-    t.askBorder = ECDI::Color::FromRGBA8(138, 109, 59, 255);
-    t.askQInk   = ECDI::Color::FromRGBA8(245, 232, 208, 255);
-    t.denyInk   = ECDI::Color::FromRGBA8(232, 213, 181, 255);
-    t.denyHover = ECDI::Color::FromRGBA8(83, 64, 57, 255);
-    t.allowHover = ECDI::Color::FromRGBA8(240, 183, 92, 255);   // 既有值，原样保留
+    t.askBg     = ECDI::Color::FromRGBA8(40, 32, 18, 255);
+    t.askBorder = ECDI::Color::FromRGBA8(110, 84, 35, 255);
+    t.askQInk   = ECDI::Color::FromRGBA8(245, 213, 148, 255);
+    t.denyInk   = ECDI::Color::FromRGBA8(245, 213, 148, 255);
+    t.denyHover = ECDI::Color::FromRGBA8(62, 49, 28, 255);
+    t.allowHover = ECDI::Color::FromRGBA8(130, 150, 255, 255);
     // 按钮
-    t.btnPrimary        = ECDI::Color::FromRGBA8(236, 236, 238, 255);
-    t.btnPrimaryHover   = ECDI::Color::FromRGBA8(255, 255, 255, 255);
-    t.btnPrimaryPressed = ECDI::Color::FromRGBA8(200, 200, 205, 255);
-    t.btnPrimaryInk     = ECDI::Color::FromRGBA8(20, 20, 22, 255);
-    t.btnNeutralBg      = ECDI::Color::FromRGBA8(37, 37, 40, 255);
-    t.btnNeutralBorder  = ECDI::Color::FromRGBA8(46, 46, 50, 255);
-    t.btnDenyBg         = ECDI::Color::FromRGBA8(58, 47, 29, 255);
-    t.btnDisabledBg     = ECDI::Color::FromRGBA8(40, 40, 43, 255);
-    t.btnDisabledInk    = ECDI::Color::FromRGBA8(100, 100, 108, 255);
-    t.btnDisabledLine   = ECDI::Color::FromRGBA8(52, 52, 57, 255);
+    t.btnPrimary        = ECDI::Color::FromRGBA8(109, 132, 255, 255);
+    t.btnPrimaryHover   = ECDI::Color::FromRGBA8(130, 150, 255, 255);
+    t.btnPrimaryPressed = ECDI::Color::FromRGBA8(88, 110, 232, 255);
+    t.btnPrimaryInk     = ECDI::Color::FromRGBA8(255, 255, 255, 255);
+    t.btnNeutralBg      = ECDI::Color::FromRGBA8(30, 34, 46, 255);
+    t.btnNeutralBorder  = ECDI::Color::FromRGBA8(41, 47, 63, 255);
+    t.btnDenyBg         = ECDI::Color::FromRGBA8(40, 32, 18, 255);
+    t.btnDisabledBg     = ECDI::Color::FromRGBA8(30, 34, 46, 255);
+    t.btnDisabledInk    = ECDI::Color::FromRGBA8(94, 102, 122, 255);
+    t.btnDisabledLine   = ECDI::Color::FromRGBA8(41, 47, 63, 255);
     // 进度条 / 输入框
-    t.trackBg     = ECDI::Color::FromRGBA8(37, 37, 40, 255);
-    t.ringTrack   = ECDI::Color::FromRGBA8(46, 46, 50, 255);   // = line，既有值原样保留
-    t.darkPillBg  = ECDI::Color::FromRGBA8(37, 37, 40, 255);
-    t.inputBorder = ECDI::Color::FromRGBA8(52, 52, 57, 255);
-    t.inputCaret  = ECDI::Color::FromRGBA8(236, 236, 238, 255);
-    // ★★ 2026-10-21（用户裁决）：深色也换成雅黑，与浅色**同族**。
-    //   改前是 `""` = ECDI 默认 face（SimSun），原注释写的是「深色是回归基线，
-    //   不动字形」。这条基线被用户报告打破了：中栏头那三个 `·`(U+00B7) 在
-    //   两种 face 里根本不是同一个字形——SimSun 画成三个 2px 小点（中心距 12px），
-    //   雅黑画成一条居中的 9px 实心横杠，于是"同一排三个钮"在深浅两主题下
-    //   看起来是两套东西。同一根因还让浅色的 `↗`/`≡` 带上 ClearType 彩边。
-    //   ⇒ 逐字节基线让位于"同一份 UI 在两种主题下是同一套字形"。
-    //   ★ 代价（实测记录，不隐藏）：深色正文行高按雅黑重算，`paints`/`frames`
-    //     与回改之前**不再逐字节相等**；这是本仓第一次有意改变深色的字形基线。
-    // ★ 2026-11-03：雅黑 → Noto Sans SC（= 思源黑体同设计，同 Noto Sans CJK）。
-    //   动因：雅黑收笔锐利、不适合 agent 长文阅读（用户观感），思源血统更圆润开放。
-    //   实探（GDI ctypes 直调）：族名直中；weight 400/700 各取到**真字面**
-    //   （VF 命名实例，量宽 270→284 非合成加粗）；`﹀`U+FE40 / `︿`U+FE3F 等
-    //   UI 符号全覆盖（缺的 ✕/✓/⌄ 本来就被代码回避）；行高 29 vs 雅黑 27
-    //   @20px em ⇒ 换行全局重排。族名陷阱（实测）：`"Source Han Sans CN"`
-    //   会回落宋体（该 OTF 族名带样式后缀），Noto 无此问题。
+    t.trackBg     = ECDI::Color::FromRGBA8(30, 34, 46, 255);
+    t.ringTrack   = ECDI::Color::FromRGBA8(46, 53, 72, 255);
+    t.darkPillBg  = ECDI::Color::FromRGBA8(30, 34, 46, 255);
+    t.inputBorder = ECDI::Color::FromRGBA8(55, 64, 86, 255);
+    t.inputCaret  = ECDI::Color::FromRGBA8(109, 132, 255, 255);
+    // 语义浅底与描边
+    t.accentSoft   = ECDI::Color::FromRGBA8(29, 37, 66, 255);
+    t.accentBorder = ECDI::Color::FromRGBA8(50, 65, 120, 255);
+    t.okSoft       = ECDI::Color::FromRGBA8(20, 43, 34, 255);
+    t.okBorder     = ECDI::Color::FromRGBA8(36, 87, 65, 255);
+    t.errSoft      = ECDI::Color::FromRGBA8(45, 24, 26, 255);
+    t.errBorder    = ECDI::Color::FromRGBA8(99, 45, 50, 255);
+    t.synKw        = ECDI::Color::FromRGBA8(130, 150, 255, 255);
+    t.synType      = ECDI::Color::FromRGBA8(182, 158, 255, 255);
+    t.synStr       = ECDI::Color::FromRGBA8(90, 212, 155, 255);
+    t.synNum       = ECDI::Color::FromRGBA8(229, 169, 59, 255);
+    t.synCmt       = ECDI::Color::FromRGBA8(102, 111, 133, 255);
     t.sansFamily  = "Noto Sans SC";
-    // 自绘标题栏 —— 与 ECDI 原生 caption 同值（CaptionBar.cpp:31/37 · CaptionButton.cpp:14-27），
-    // 保证深色主题下外观与接入本仓之前逐字节一致。
-    t.captionBg            = ECDI::Color::FromRGBA8(21, 21, 23, 255);
-    t.captionInk           = ECDI::Color::FromRGBA8(236, 236, 238, 255);
-    t.captionGlyph         = ECDI::Color::FromRGBA8(200, 200, 206, 255);
-    t.captionGlyphHot      = ECDI::Color::FromRGBA8(236, 236, 238, 255);
+    // 自绘标题栏
+    t.captionBg            = ECDI::Color::FromRGBA8(22, 25, 34, 255);
+    t.captionInk           = ECDI::Color::FromRGBA8(232, 236, 244, 255);
+    t.captionGlyph         = ECDI::Color::FromRGBA8(155, 163, 182, 255);
+    t.captionGlyphHot      = ECDI::Color::FromRGBA8(232, 236, 244, 255);
     t.captionHover         = ECDI::Color::FromRGBA8(255, 255, 255, 26);
     t.captionPressed       = ECDI::Color::FromRGBA8(255, 255, 255, 45);
     t.captionCloseHover    = ECDI::Color::FromRGBA8(196, 43, 28, 255);
@@ -219,96 +229,85 @@ inline Theme MakeDark() {
 //   比原型的 8.20 / 2.68 高一档，不牺牲柔和观感。
 inline Theme MakeLight() {
     Theme t{};
-    // 框架面（--panel #f8f9fb / --surface #fff / --line #e7e9ee）
-    t.darkTopBg  = ECDI::Color::FromRGBA8(247, 247, 248, 255);
-    t.sidebarBg  = ECDI::Color::FromRGBA8(247, 247, 248, 255);
-    t.inspBg     = ECDI::Color::FromRGBA8(250, 250, 251, 255);
+    // 框架面（Style 1 Slate + Indigo）
+    t.darkTopBg  = ECDI::Color::FromRGBA8(246, 247, 250, 255);
+    t.sidebarBg  = ECDI::Color::FromRGBA8(246, 247, 250, 255);
+    t.inspBg     = ECDI::Color::FromRGBA8(246, 247, 250, 255);
     t.contentBg  = ECDI::Color::FromRGBA8(255, 255, 255, 255);
-    t.panel2     = ECDI::Color::FromRGBA8(243, 243, 245, 255);
-    t.line       = ECDI::Color::FromRGBA8(232, 232, 236, 255);
-    // 文字与强调色（浅色统一为极简炭灰中性色系）
-    t.darkInk    = ECDI::Color::FromRGBA8(32, 32, 36, 255);
-    t.darkMuted  = ECDI::Color::FromRGBA8(105, 105, 113, 255);
-    t.darkAccent = ECDI::Color::FromRGBA8(40, 40, 46, 255);
-    t.accentInk  = ECDI::Color::FromRGBA8(40, 40, 46, 255);
-    // 状态（--green #28966b；runDark 与浅色中性强调色对齐；error 取深一档保证白底可读）
-    t.okDark     = ECDI::Color::FromRGBA8(36, 125, 89, 255);
-    t.runDark    = ECDI::Color::FromRGBA8(40, 40, 46, 255);
-    t.errorDark  = ECDI::Color::FromRGBA8(180, 66, 58, 255);
-    t.warn       = ECDI::Color::FromRGBA8(138, 100, 32, 255);   // --amber-strong
-    t.warnInk    = ECDI::Color::FromRGBA8(255, 255, 255, 255);  // 琥珀实心钮上的白字
+    t.panel2     = ECDI::Color::FromRGBA8(237, 240, 247, 255);
+    t.line       = ECDI::Color::FromRGBA8(226, 230, 240, 255);
+    // 文字与强调色
+    t.darkInk    = ECDI::Color::FromRGBA8(26, 29, 38, 255);
+    t.darkMuted  = ECDI::Color::FromRGBA8(100, 107, 125, 255);
+    t.darkAccent = ECDI::Color::FromRGBA8(79, 99, 231, 255);
+    t.accentInk  = ECDI::Color::FromRGBA8(59, 76, 192, 255);
+    // 状态
+    t.okDark     = ECDI::Color::FromRGBA8(30, 142, 90, 255);
+    t.runDark    = ECDI::Color::FromRGBA8(79, 99, 231, 255);
+    t.errorDark  = ECDI::Color::FromRGBA8(214, 69, 69, 255);
+    t.warn       = ECDI::Color::FromRGBA8(183, 121, 31, 255);
+    t.warnInk    = ECDI::Color::FromRGBA8(255, 255, 255, 255);
     // 卡片
-    // ★★ 2026-10-18 修：原值 `cardBg = 255,255,255` 与 `contentBg` **同值** ⇒ 助手气泡
-    //   只剩 1px 描边，视觉上退化成「裸文本」（放大截图 `z3-v7-light-bubble.png` 可见）。
-    //   深色从来不存在这个问题（`kCardBg (30,33,40)` vs `kContentBg (22,24,29)` = 1.10）。
-    //   ⇒ 浅色改用**反向 ramp**：深色是「越重要越亮」，浅色是「越重要越暗」。
-    //     以白画布为基准的 L* 偏移对齐深色（`reasoning` 3.49 → `card` 4.47 →
-    //     `tool` 5.88 → `toolHeader` 8.82），即 1.8 / 2.4 / 3.5 / 5.7。
-    //   ★ 为何不把 cardBg 压到 `#f1f3f7`（L* 4.2，数值上更接近深色）：那是右栏卡片的
-    //     底色，助手气泡在正文区若用同值会与侧栏/右栏抢层级——正文区必须最亮。
-    t.cardBg       = ECDI::Color::FromRGBA8(248, 248, 250, 255);   // #f7f8fb，dL* -2.4
-    t.cardBorder   = ECDI::Color::FromRGBA8(228, 228, 233, 255);   // #e2e5ec（原 #e7e9ee 压白卡上太淡）
-    t.userBg       = ECDI::Color::FromRGBA8(242, 242, 245, 255);   // --blue-soft
-    t.userBorder   = ECDI::Color::FromRGBA8(231, 231, 236, 255);
-    t.userInk      = ECDI::Color::FromRGBA8(32, 32, 36, 255);
-    t.toolBg       = ECDI::Color::FromRGBA8(245, 245, 247, 255);   // #f3f5f9，dL* -3.5
-    t.toolBorder   = ECDI::Color::FromRGBA8(228, 228, 233, 255);
-    t.toolHeaderBg      = ECDI::Color::FromRGBA8(238, 238, 242, 255);   // #ebeff5，dL* -5.7
-    t.toolHeaderHover   = ECDI::Color::FromRGBA8(231, 231, 236, 255);
-    t.toolHeaderPressed = ECDI::Color::FromRGBA8(223, 223, 229, 255);
-    t.toolHeaderBorder  = ECDI::Color::FromRGBA8(228, 228, 233, 255);
-    // 思维链（比工具卡更弱 ⇒ 更接近白：dL* -1.8）
-    // ★ 原值 `#fbfbfc` 只有 dL* -1.3，且**比助手卡还暗**（层级颠倒）。
-    t.reasoningBg       = ECDI::Color::FromRGBA8(250, 250, 251, 255);   // #f9fafc
-    t.reasoningBorder   = ECDI::Color::FromRGBA8(230, 230, 235, 255);   // #e2e6ee
-    t.reasoningHeaderBg = ECDI::Color::FromRGBA8(244, 244, 247, 255);   // #f2f4f8，dL* -3.9
-    t.reasoningHover    = ECDI::Color::FromRGBA8(237, 237, 241, 255);
-    t.reasoningPressed  = ECDI::Color::FromRGBA8(229, 229, 234, 255);   // hover −8/−7/−5，同 tool 梯级
-    t.reasoningInk      = ECDI::Color::FromRGBA8(105, 105, 113, 255);
-    // ask（--amber-bg #fdf7ea / --amber-line #ecdcb6 / --amber-ink #7a5a1e）
-    t.askBg     = ECDI::Color::FromRGBA8(253, 247, 234, 255);
-    t.askBorder = ECDI::Color::FromRGBA8(236, 220, 182, 255);
-    t.askQInk   = ECDI::Color::FromRGBA8(74, 60, 28, 255);
-    t.denyInk   = ECDI::Color::FromRGBA8(122, 90, 30, 255);
-    t.denyHover = ECDI::Color::FromRGBA8(246, 236, 216, 255);
-    t.allowHover = ECDI::Color::FromRGBA8(116, 84, 26, 255);   // 比常态**深**一档：白字要一直读得清
-    // 按钮（浅色主钮采用极简炭黑填充 + 白字）
-    t.btnPrimary        = ECDI::Color::FromRGBA8(24, 24, 27, 255);
-    t.btnPrimaryHover   = ECDI::Color::FromRGBA8(55, 55, 60, 255);
-    t.btnPrimaryPressed = ECDI::Color::FromRGBA8(10, 10, 12, 255);
+    t.cardBg       = ECDI::Color::FromRGBA8(249, 250, 252, 255);
+    t.cardBorder   = ECDI::Color::FromRGBA8(226, 230, 240, 255);
+    t.userBg       = ECDI::Color::FromRGBA8(241, 243, 255, 255);
+    t.userBorder   = ECDI::Color::FromRGBA8(221, 226, 251, 255);
+    t.userInk      = ECDI::Color::FromRGBA8(26, 29, 38, 255);
+    t.toolBg       = ECDI::Color::FromRGBA8(246, 247, 250, 255);
+    t.toolBorder   = ECDI::Color::FromRGBA8(226, 230, 240, 255);
+    t.toolHeaderBg      = ECDI::Color::FromRGBA8(241, 243, 248, 255);
+    t.toolHeaderHover   = ECDI::Color::FromRGBA8(232, 236, 245, 255);
+    t.toolHeaderPressed = ECDI::Color::FromRGBA8(222, 227, 240, 255);
+    t.toolHeaderBorder  = ECDI::Color::FromRGBA8(226, 230, 240, 255);
+    // 思维链
+    t.reasoningBg       = ECDI::Color::FromRGBA8(243, 240, 255, 255);
+    t.reasoningBorder   = ECDI::Color::FromRGBA8(223, 214, 254, 255);
+    t.reasoningHeaderBg = ECDI::Color::FromRGBA8(243, 240, 255, 255);
+    t.reasoningHover    = ECDI::Color::FromRGBA8(236, 231, 255, 255);
+    t.reasoningPressed  = ECDI::Color::FromRGBA8(226, 219, 254, 255);
+    t.reasoningInk      = ECDI::Color::FromRGBA8(124, 92, 219, 255);
+    // ask
+    t.askBg     = ECDI::Color::FromRGBA8(255, 249, 235, 255);
+    t.askBorder = ECDI::Color::FromRGBA8(235, 212, 156, 255);
+    t.askQInk   = ECDI::Color::FromRGBA8(107, 71, 18, 255);
+    t.denyInk   = ECDI::Color::FromRGBA8(107, 71, 18, 255);
+    t.denyHover = ECDI::Color::FromRGBA8(248, 238, 214, 255);
+    t.allowHover = ECDI::Color::FromRGBA8(63, 82, 214, 255);
+    // 按钮
+    t.btnPrimary        = ECDI::Color::FromRGBA8(79, 99, 231, 255);
+    t.btnPrimaryHover   = ECDI::Color::FromRGBA8(63, 82, 214, 255);
+    t.btnPrimaryPressed = ECDI::Color::FromRGBA8(50, 67, 194, 255);
     t.btnPrimaryInk     = ECDI::Color::FromRGBA8(255, 255, 255, 255);
-    t.btnNeutralBg      = ECDI::Color::FromRGBA8(243, 243, 245, 255);
-    t.btnNeutralBorder  = ECDI::Color::FromRGBA8(232, 232, 236, 255);
-    t.btnDenyBg         = ECDI::Color::FromRGBA8(253, 247, 234, 255);
-    t.btnDisabledBg     = ECDI::Color::FromRGBA8(240, 240, 243, 255);
-    t.btnDisabledInk    = ECDI::Color::FromRGBA8(170, 170, 178, 255);
-    t.btnDisabledLine   = ECDI::Color::FromRGBA8(232, 232, 236, 255);
+    t.btnNeutralBg      = ECDI::Color::FromRGBA8(237, 240, 247, 255);
+    t.btnNeutralBorder  = ECDI::Color::FromRGBA8(226, 230, 240, 255);
+    t.btnDenyBg         = ECDI::Color::FromRGBA8(255, 249, 235, 255);
+    t.btnDisabledBg     = ECDI::Color::FromRGBA8(237, 240, 247, 255);
+    t.btnDisabledInk    = ECDI::Color::FromRGBA8(165, 172, 188, 255);
+    t.btnDisabledLine   = ECDI::Color::FromRGBA8(226, 230, 240, 255);
     // 进度条 / 输入框
-    t.trackBg     = ECDI::Color::FromRGBA8(238, 238, 242, 255);
-    // ★★ 2026-10-18 修：环形进度条轨道原先复用 `kLine`（`App.cpp:667` 的注释
-    //   「不用 kTrackBg（与卡片同值 ⇒ 看不见整圆）」），但 `kLine #e7e9ee` 压在白卡
-    //   `kPanel2` 上只有 **1.09:1** ⇒ 浅色下整圈轨道消失（`v7-light-insp.png` 可见）。
-    //   深色同一对是 1.19:1，勉强可见。浅色需独立更深的轨道色：1.24:1。
-    t.ringTrack   = ECDI::Color::FromRGBA8(218, 218, 224, 255);   // #d8dce6
-    t.darkPillBg  = ECDI::Color::FromRGBA8(243, 243, 245, 255);
-    t.inputBorder = ECDI::Color::FromRGBA8(224, 224, 230, 255);
-    t.inputCaret  = ECDI::Color::FromRGBA8(24, 24, 27, 255);
-    // ★ 2026-11-03：浅色与深色同族（Noto Sans SC，= 思源黑体同设计）——沿用
-    //   「同一份 UI 在两种主题下是同一套字形」的既定原则（见深色 init 注释）。
-    //   两链解析依据 `docs/variant-c-ecdi-mapping.md` §2.3；GDI 实探读数见深色处。
+    t.trackBg     = ECDI::Color::FromRGBA8(232, 236, 245, 255);
+    t.ringTrack   = ECDI::Color::FromRGBA8(214, 220, 234, 255);
+    t.darkPillBg  = ECDI::Color::FromRGBA8(237, 240, 247, 255);
+    t.inputBorder = ECDI::Color::FromRGBA8(207, 214, 230, 255);
+    t.inputCaret  = ECDI::Color::FromRGBA8(79, 99, 231, 255);
+    // 语义浅底与描边
+    t.accentSoft   = ECDI::Color::FromRGBA8(238, 240, 255, 255);
+    t.accentBorder = ECDI::Color::FromRGBA8(212, 218, 255, 255);
+    t.okSoft       = ECDI::Color::FromRGBA8(234, 247, 240, 255);
+    t.okBorder     = ECDI::Color::FromRGBA8(188, 227, 206, 255);
+    t.errSoft      = ECDI::Color::FromRGBA8(253, 240, 240, 255);
+    t.errBorder    = ECDI::Color::FromRGBA8(242, 196, 196, 255);
+    t.synKw        = ECDI::Color::FromRGBA8(79, 99, 231, 255);
+    t.synType      = ECDI::Color::FromRGBA8(124, 92, 219, 255);
+    t.synStr       = ECDI::Color::FromRGBA8(30, 142, 90, 255);
+    t.synNum       = ECDI::Color::FromRGBA8(183, 121, 31, 255);
+    t.synCmt       = ECDI::Color::FromRGBA8(135, 144, 163, 255);
     t.sansFamily  = "Noto Sans SC";
-    // 自绘标题栏 —— 浅色不能沿用深色那组「越亮越重要」的相对关系：
-    //   captionBg 与顶栏 `kDarkTopBg (248,249,251)` 同色（标题栏与顶栏是同一层级的面），
-    //   分隔由紧贴其下的顶栏自身 1px `kLine` 环承担；
-    //   glyph 取 (95,101,113)：介于 kDarkMuted (107,112,120) 与 kDarkInk (35,38,46) 之间，
-    //   白底上 4.62:1，足够当「可点击控件」又不抢标题；
-    //   hover/pressed 反过来用**黑**预混（深色用白预混）——浅色面上提亮即隐形；
-    //   close 的红两主题同值（Windows 惯例，且浅色 kErrorDark (180,66,58) 作 hover 底会与
-    //   glyph 失去反差）。
-    t.captionBg            = ECDI::Color::FromRGBA8(247, 247, 248, 255);
-    t.captionInk           = ECDI::Color::FromRGBA8(32, 32, 36, 255);
-    t.captionGlyph         = ECDI::Color::FromRGBA8(95, 95, 104, 255);
-    t.captionGlyphHot      = ECDI::Color::FromRGBA8(32, 32, 36, 255);
+    // 自绘标题栏
+    t.captionBg            = ECDI::Color::FromRGBA8(246, 247, 250, 255);
+    t.captionInk           = ECDI::Color::FromRGBA8(26, 29, 38, 255);
+    t.captionGlyph         = ECDI::Color::FromRGBA8(100, 107, 125, 255);
+    t.captionGlyphHot      = ECDI::Color::FromRGBA8(26, 29, 38, 255);
     t.captionHover         = ECDI::Color::FromRGBA8(0, 0, 0, 26);
     t.captionPressed       = ECDI::Color::FromRGBA8(0, 0, 0, 45);
     t.captionCloseHover    = ECDI::Color::FromRGBA8(196, 43, 28, 255);
@@ -397,6 +396,19 @@ inline const ECDI::Color& kCaptionHover         = g_theme.captionHover;
 inline const ECDI::Color& kCaptionPressed       = g_theme.captionPressed;
 inline const ECDI::Color& kCaptionCloseHover    = g_theme.captionCloseHover;
 inline const ECDI::Color& kCaptionClosePressed  = g_theme.captionClosePressed;
+
+inline const ECDI::Color& kAccentSoft   = g_theme.accentSoft;
+inline const ECDI::Color& kAccentBorder = g_theme.accentBorder;
+inline const ECDI::Color& kOkSoft       = g_theme.okSoft;
+inline const ECDI::Color& kOkBorder     = g_theme.okBorder;
+inline const ECDI::Color& kErrSoft      = g_theme.errSoft;
+inline const ECDI::Color& kErrBorder    = g_theme.errBorder;
+
+inline const ECDI::Color& kSynKw        = g_theme.synKw;
+inline const ECDI::Color& kSynType      = g_theme.synType;
+inline const ECDI::Color& kSynStr       = g_theme.synStr;
+inline const ECDI::Color& kSynNum       = g_theme.synNum;
+inline const ECDI::Color& kSynCmt       = g_theme.synCmt;
 
 // ── 圆角（与主题无关，仍是编译期常量）────────────────────────
 inline constexpr float kRadiusCard  = 12.0f;   // 消息气泡

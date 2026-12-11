@@ -162,6 +162,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
             options.settingsProbe = true;   // ★ P3.5：设置面板 + 凭据/配置/env 注入判据
         } else if (arg == L"--todo-probe") {
             options.todoProbe = true;       // ★ 待办清单（合并语义 / 标题 / 重建）
+        } else if (arg == L"--clarify-probe") {
+            options.clarifyProbe = true;    // ★ 结构化澄清卡（渲染 / 单选 / 多选+自定义 / 重建）
+        } else if (arg == L"--plan-probe") {
+            options.planProbe = true;       // ★ 方案确认卡（渲染 / 退回修改 / 一键批准 / 重建）
         } else if (arg == L"--perm-probe") {
             options.permProbe = true;       // ★ v7：权限模式（cap 门控 / 确认 / 文案）
         } else if (arg == L"--mode-probe") {

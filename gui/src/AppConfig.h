@@ -24,6 +24,10 @@ struct ModelConfig {
     std::string thinkingEffort;     // 默认思考开关/强度：off / on / low / medium / high / 自定义；空 = 不发
 };
 
+inline bool IsValidApiFormat(const std::string& f) {
+    return f == "openai-chat" || f == "openai-responses" || f == "anthropic";
+}
+
 struct ProviderConfig {
     // ★★ §9.5（2026-10-27）：身份由用户**声明**，不再从地址里猜。
     //   id  = 识别名（机器键，**唯一**）：凭据目标名 / 环境变量片段 / 协议
@@ -36,7 +40,8 @@ struct ProviderConfig {
     //     v2 时代实测同 id 配置 8 份塌成 1 份、删除按 id 过滤后空向量越界。
     std::string id;
     std::string name;
-    std::string baseUrl;            // OpenAI 兼容端点根（不含 /chat/completions）
+    std::string baseUrl;            // API 端点根（openai-chat / openai-responses / anthropic）
+    std::string apiFormat = "openai-chat"; // 协议格式：openai-chat / openai-responses / anthropic
     std::string credentialTarget;   // Credential Manager 目标名（引用，不是值）
 
     // ★★ v4（2026-10-27）：提供商 = 端点 + 凭据，模型是它的**子项**（1—N）。

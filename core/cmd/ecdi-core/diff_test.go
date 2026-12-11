@@ -151,3 +151,25 @@ func TestAskDetail_MCP(t *testing.T) {
 		t.Fatalf("超 2048 码点应截断带 …（got %d 码点）", len([]rune(got)))
 	}
 }
+
+func TestAskDetail_WebFetch(t *testing.T) {
+	d := askDetail("web_fetch", map[string]any{
+		"url":             "https://example.com/docs",
+		"timeout_seconds": float64(20),
+		"max_chars":       float64(8000),
+		"raw":             true,
+	}, "", nil)
+	if d["tool"] != "web_fetch" {
+		t.Fatalf("detail.tool 应为 web_fetch，got %v", d["tool"])
+	}
+	if d["url"] != "https://example.com/docs" {
+		t.Fatalf("detail.url 不符，got %v", d["url"])
+	}
+	if d["timeoutSeconds"] != 20 {
+		t.Fatalf("detail.timeoutSeconds 应为 20，got %v", d["timeoutSeconds"])
+	}
+	note, _ := d["note"].(string)
+	if !strings.Contains(note, "8000") || !strings.Contains(note, "raw") {
+		t.Fatalf("detail.note 应包含字符上限与 raw 提示，got %q", note)
+	}
+}

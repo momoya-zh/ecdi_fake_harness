@@ -258,6 +258,7 @@ void HarnessApp::RebuildUi() {
     //    运行期重建必须自己把 `timeline` 铺回去——`RebuildTranscriptView` 做的就是
     //    这件事（它同时把滚动位置保持在原处）。
     RebuildTranscriptView();
+    RebuildChangesCard();
     RebuildAgentList();
     RebuildAgentTabBar();
 
@@ -357,6 +358,18 @@ void HarnessApp::BuildTopBar(ECDI::Widget& root) {
     });
     bar->AddChild(std::move(menu));
 
+    auto brandBox = std::make_unique<ECDI::Panel>();
+    brandBox->SetSize(94, 22);
+    brandBox->SetStyle(ECDI::PanelStyleOverride{
+        .background = harness::kDarkTopBg,
+        .cornerRadius = 0.0f,
+        .borderWidth = 0.0f});
+    auto emblem = std::make_unique<uikit::IconBadge>(
+        uikit::Icon::Brand, 20, harness::kDarkAccent, harness::kDarkAccent,
+        harness::kBtnPrimaryInk, 6.0f, 0.85f);
+    emblem->SetPosition(0, 1);
+    brandBox->AddChild(std::move(emblem));
+
     auto title = std::make_unique<ECDI::Label>("harness");
     m_hud.title = title.get();
     title->SetTextColor(kDarkInk);
@@ -366,8 +379,10 @@ void HarnessApp::BuildTopBar(ECDI::Widget& root) {
         //   （GDI 回落宋体 / GL 解析 msyhbd.ttc ⇒ 两链不同 face，见 Theme.h）。
         title->SetFont(harness::SemiFont(harness::kFontBrand));
     }
-    title->SetSize(72, 20);
-    bar->AddChild(std::move(title));
+    title->SetPosition(26, 1);
+    title->SetSize(68, 20);
+    brandBox->AddChild(std::move(title));
+    bar->AddChild(std::move(brandBox));
 
     // ★ 2026-11-18（Codex 风格）：顶栏调试胶囊去边框、去底色，退化为安静的内联元信息标签。
     auto makeChip = [](std::unique_ptr<ECDI::Label> label, int width, bool /*accent*/) {

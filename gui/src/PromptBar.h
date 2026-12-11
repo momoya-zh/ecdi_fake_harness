@@ -196,6 +196,7 @@ private:
     ECDI::Button* m_permBtn = nullptr;  // 非拥有——"写入：需确认 / 写入：自动"
     std::function<void()> m_onPermissionToggle;
     std::string m_permMode = "ask";
+    bool m_permStyleInit = false;
     ECDI::Button* m_send = nullptr;     // 非拥有
     ECDI::Button* m_stop = nullptr;     // 非拥有
     ECDI::Button* m_continue = nullptr; // 非拥有——只读会话继续按钮

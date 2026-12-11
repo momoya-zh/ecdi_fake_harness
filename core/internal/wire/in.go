@@ -21,6 +21,7 @@ type GuiMsg struct {
 	Text      string
 	ID        string
 	Choice    string
+	Choices   []string
 	ClientID  string
 	RequestID string
 	Path      string
@@ -54,9 +55,10 @@ func ParseGui(line string) GuiMsg {
 		T         string `json:"t"`
 		Seq       int64  `json:"seq"`
 		Text      string `json:"text"`
-		ID        string `json:"id"`
-		Choice    string `json:"choice"`
-		ClientID  string `json:"client_id"`
+		ID        string   `json:"id"`
+		Choice    string   `json:"choice"`
+		Choices   []string `json:"choices"`
+		ClientID  string   `json:"client_id"`
 		RequestID string `json:"request_id"`
 		Path      string `json:"path"`
 		Provider  string `json:"provider"`
@@ -71,7 +73,7 @@ func ParseGui(line string) GuiMsg {
 		return GuiMsg{T: "", Raw: line}
 	}
 	return GuiMsg{T: raw.T, Seq: raw.Seq, Text: raw.Text, ID: raw.ID, Choice: raw.Choice,
-		ClientID: raw.ClientID, RequestID: raw.RequestID, Path: raw.Path,
+		Choices: raw.Choices, ClientID: raw.ClientID, RequestID: raw.RequestID, Path: raw.Path,
 		Provider: raw.Provider, Model: raw.Model, Mode: raw.Mode,
 		Context: raw.Context, MaxOutput: raw.MaxOutput,
 		ThinkingStyle: raw.ThinkingStyle, ThinkingEffort: raw.ThinkingEffort}

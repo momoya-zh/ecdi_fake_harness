@@ -6,6 +6,7 @@
 #include "Json.h"
 
 #include <string>
+#include <vector>
 
 class MessageSource;
 
@@ -28,7 +29,9 @@ public:
                const std::string& thinkingStyle = "",
                const std::string& thinkingEffort = "");
     bool Cancel();                                                 // running
-    bool Answer(const std::string& askId, const std::string& choice);  // waiting
+    bool Answer(const std::string& askId, const std::string& choice,
+                const std::vector<std::string>& choices = {},
+                const std::string& text = "");  // waiting
     bool Bye();                                                    // 关窗收尾
 
     long long LastSeqSent() const { return m_seq; }

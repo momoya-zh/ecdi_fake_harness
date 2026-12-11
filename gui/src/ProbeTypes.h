@@ -596,6 +596,25 @@ struct TodoProbeRec {
     std::string note;
 };
 
+struct ClarifyProbeRec {
+    std::string phase;
+    int clarifyRows = 0;
+    bool answered1 = false;
+    bool answered2 = false;
+    bool matched = false;
+    std::string detail;
+};
+
+struct PlanProbeRec {
+    std::string phase;
+    int planRows = 0;
+    bool answered1 = false;
+    bool answered2 = false;
+    std::string permissionMode;
+    bool matched = false;
+    std::string detail;
+};
+
 struct PermissionProbeRec {
     std::string phase;
     bool cap = false;

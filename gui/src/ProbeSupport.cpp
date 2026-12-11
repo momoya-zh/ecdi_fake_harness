@@ -165,6 +165,13 @@ size_t HarnessApp::VerifyWidgetInvariants() const {
         checkContent(r.body, "body", rowId);
         checkContent(r.allowBtn, "allowBtn", rowId);
         checkContent(r.denyBtn, "denyBtn", rowId);
+        for (const ECDI::Button* ob : r.clarifyOptionBtns) checkContent(ob, "clarifyOptionBtn", rowId);
+        for (const ECDI::Label* od : r.clarifyOptionDescs) checkContent(od, "clarifyOptionDesc", rowId);
+        checkContent(r.clarifyInput, "clarifyInput", rowId);
+        checkContent(r.clarifySubmitBtn, "clarifySubmitBtn", rowId);
+        checkContent(r.clarifyDismissBtn, "clarifyDismissBtn", rowId);
+        checkContent(r.planBodySv, "planBodySv", rowId);
+        checkContent(r.planBodyLabel, "planBodyLabel", rowId);
         checkContent(r.copyBtn, "copyBtn", rowId);
         checkContent(r.conclusion, "conclusion", rowId);
         for (const ECDI::Widget* w : r.segments) checkContent(w, "segment", rowId);

@@ -147,7 +147,9 @@ bool ProtocolWriter::Cancel() {
     return SendWith(std::move(msg));
 }
 
-bool ProtocolWriter::Answer(const std::string& askId, const std::string& choice) {
+bool ProtocolWriter::Answer(const std::string& askId, const std::string& choice,
+                            const std::vector<std::string>& choices,
+                            const std::string& text) {
     json::Value msg;
     msg.type = json::Value::Type::Object;
     json::Value t;   t.type = json::Value::Type::String;  t.text = "answer";
@@ -156,6 +158,23 @@ bool ProtocolWriter::Answer(const std::string& askId, const std::string& choice)
     msg.object["t"] = t;
     msg.object["id"] = id;
     msg.object["choice"] = ch;
+    if (!choices.empty()) {
+        json::Value arr;
+        arr.type = json::Value::Type::Array;
+        for (const std::string& c : choices) {
+            json::Value item;
+            item.type = json::Value::Type::String;
+            item.text = c;
+            arr.array.push_back(std::move(item));
+        }
+        msg.object["choices"] = std::move(arr);
+    }
+    if (!text.empty()) {
+        json::Value tx;
+        tx.type = json::Value::Type::String;
+        tx.text = text;
+        msg.object["text"] = std::move(tx);
+    }
     return SendWith(std::move(msg));
 }
 

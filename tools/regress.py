@@ -239,6 +239,9 @@ FIXTURES = [
     #   ⇒ 基线是「8 块 / 4 delta / 24 行」，与合并显示无关（转录仍是 append-only，
     #   合并只发生在可见性层）。
     ("todo-list", "protocol/fixtures/todo/todo-session.jsonl", (8, 4, 24)),
+    ("clarify-list", "protocol/fixtures/clarify/clarify-session.jsonl", (6, 3, 25)),
+    ("webfetch-proposal", "protocol/fixtures/webfetch/webfetch-session.jsonl", (4, 2, 18)),
+    ("plan-approve", "protocol/fixtures/plan/plan-approve-session.jsonl", (8, 4, 32)),
 ]
 
 PROBES = [
@@ -283,6 +286,9 @@ AGENT_CAP_MISSING = "protocol/fixtures/subagent/agent-cap-missing.jsonl"
 PERMISSION = "protocol/fixtures/permission/mode-switch.jsonl"
 # ★ 2026-12-05：待办清单正向夹具（3 次整表覆盖 + 1 次非法参数）。
 TODO = "protocol/fixtures/todo/todo-session.jsonl"
+CLARIFY = "protocol/fixtures/clarify/clarify-session.jsonl"
+WEBFETCH = "protocol/fixtures/webfetch/webfetch-session.jsonl"
+PLAN_APPROVE = "protocol/fixtures/plan/plan-approve-session.jsonl"
 
 # ============================================================
 # ★ 2026-10-26（P0 收口）：有实现、有判据、却从未进门的 11 个探针。
@@ -312,6 +318,8 @@ EXTRA_PROBES = [
     # ★ 2026-12-05：待办清单——合并（只留最后一条可见）+ 标题进度 + 非法不顶掉
     #   + 重建稳定，4 相。
     ("--todo-probe", "todoProbe", TODO, [], []),
+    ("--clarify-probe", "clarifyProbe", CLARIFY, [], []),
+    ("--plan-probe", "planProbe", PLAN_APPROVE, [], []),
     ("--copy-probe", "copyProbe", REALISTIC, [], []),
     ("--empty-probe", "emptyProbe", DEMO, [], []),
     ("--key-probe", "keyProbe", DEMO, [], []),
@@ -375,6 +383,7 @@ EXTRA_PROBES = [
     #   ★ 负对照另跑一支（无 detail 的 demo ⇒ detailRows==0），否则"每个 ask
     #     都画提案体"的实现正向上也绿 —— 见 `check_proposal_probe_negative`。
     ("--proposal-probe", "proposalProbe", PROPOSAL, [], []),
+    ("--proposal-probe", "proposalProbe", WEBFETCH, [], []),
     # ★★ 协议 v6（2026-11-05）：后台作业卡片。
     #   正向：job start 把状态贴到发起它的 run_command 工具行（标题含 j1+状态、
     #   正文含命令与尾部输出）。负向对照另跑一支（demo 无 job ⇒ 不得出现「后台」）。

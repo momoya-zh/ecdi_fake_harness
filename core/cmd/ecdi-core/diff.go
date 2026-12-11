@@ -246,6 +246,8 @@ func askDetail(name string, args map[string]any, root string, mcpRef *mcpToolRef
 		return editFileDetail(args)
 	case "run_command":
 		return runCommandDetail(args, root)
+	case "web_fetch":
+		return webFetchDetail(args)
 	}
 	// MCP 工具自 2026-11-06 起带 detail（判别值 "mcp"，见 mcpAskDetail）。走到
 	// 这里 = 名字带 mcp__ 前缀却在 hub 里查不到——理论不可达（表里没有就轮不到
@@ -423,5 +425,37 @@ func delegationAskDetail(name, task string, o agentOpts) map[string]any {
 		"tools":          tools,
 		"maxTurns":       o.maxTurns,
 		"timeoutSeconds": int(o.timeout.Seconds()),
+	}
+}
+
+func webFetchDetail(args map[string]any) map[string]any {
+	rawURL, _ := args["url"].(string)
+	timeoutS := webFetchDefaultTimeoutS
+	if v, has, ok := intArg(args, "timeout_seconds"); ok && has && v > 0 {
+		timeoutS = v
+		if timeoutS > webFetchMaxTimeoutS {
+			timeoutS = webFetchMaxTimeoutS
+		}
+	}
+	maxChars := webFetchDefaultMaxChars
+	if v, has, ok := intArg(args, "max_chars"); ok && has {
+		maxChars = v
+		if maxChars < webFetchMinMaxChars {
+			maxChars = webFetchMinMaxChars
+		}
+		if maxChars > webFetchMaxMaxChars {
+			maxChars = webFetchMaxMaxChars
+		}
+	}
+	rawMode, _ := args["raw"].(bool)
+	note := fmt.Sprintf("仅允许公网 HTTP/HTTPS（已拦截内网与本机地址） · 上限 2MB / %d 字符", maxChars)
+	if rawMode {
+		note += " · raw 模式（不清洗 HTML）"
+	}
+	return map[string]any{
+		"tool":           "web_fetch",
+		"url":            strings.TrimSpace(rawURL),
+		"timeoutSeconds": timeoutS,
+		"note":           note,
 	}
 }

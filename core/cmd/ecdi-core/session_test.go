@@ -516,11 +516,10 @@ func TestLoopE2E_FullChain(t *testing.T) {
 		t.Fatal(err)
 	}
 	// ★ 2026-11-19：9 → 10（新增只读工具 find_files）；2026-12-05：10 → 11
-	//   （新增 todo_write）。这里断"件数"是为了抓「tools 没进请求体」这类
-	//   整块丢失；每件的 schema 与**名单**由 tools_test 的单测盖，
-	//   所以这里不必再枚举一遍名字。
-	if len(req1.Tools) != 11 {
-		t.Fatalf("tools 定义应 11 件，got %d", len(req1.Tools))
+	//   （新增 todo_write）；2026-12-08：11 → 12（ask_user）；2026-12-09：12 → 13（web_fetch）；
+	//   2026-12-11：13 → 14（read_image）。
+	if len(req1.Tools) != 14 {
+		t.Fatalf("tools 定义应 14 件，got %d", len(req1.Tools))
 	}
 	if req1.Model != "test-model" {
 		t.Fatalf("model = %q", req1.Model)

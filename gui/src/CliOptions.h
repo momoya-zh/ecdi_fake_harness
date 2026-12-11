@@ -362,6 +362,8 @@ struct CliOptions {
     bool modeProbe = false;             // --mode-probe：开发者视图 ↔ 用户模式分流判据（P4 Phase J 缺口闭合）
     bool permProbe = false;             // --perm-probe：权限模式（协议 v7）：cap 门控 + 确认 → 控件文案
     bool todoProbe = false;             // --todo-probe：待办清单（todo_write）：合并可见性 + 标题 + 重建
+    bool clarifyProbe = false;          // --clarify-probe：结构化澄清卡（ask_user）：渲染 / 单选 / 多选+自定义 / 重建
+    bool planProbe = false;             // --plan-probe：方案确认卡（propose_plan）：渲染 / 退回修改 / 一键批准 / 重建
     bool importProbe = false;           // --import-probe：文件导入（富内容 §C）判据
     std::filesystem::path importProbeFile; // --import-probe-file <path>：探针注入的文件路径
     bool anyProbeSeen = false;          // 命令行解析时任意探针命中（闭合手抄 flag 易遗漏的债务）
@@ -376,7 +378,7 @@ struct CliOptions {
                workspaceProbe || menuProbe || overlayProbe || resizeProbe || enterProbe ||
                growProbe || valignProbe || hudProbe || legacyPoll || asyncProbe || tableProbe || mdProbe || copyProbe ||
                agentProbe || proposalProbe || jobProbe || mcpProbe || foldProbe || importProbe ||
-               permProbe || todoProbe;
+               permProbe || todoProbe || clarifyProbe || planProbe;
     }
 };
 

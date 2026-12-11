@@ -552,6 +552,8 @@ func (s *session) handlePrompt(text, clientID string) {
 	//    新用户轮开始前清理历史 assistant 消息里的 reasoning_content，仅在当前轮次的工具循环内保留。
 	for i := range s.history {
 		s.history[i].ReasoningContent = ""
+		s.history[i].ReasoningSignature = ""
+		s.history[i].RedactedThinking = nil
 	}
 	s.history = append(s.history, chatMessage{Role: "user", Content: text})
 	if s.ctxWriter != nil {
@@ -687,12 +689,13 @@ func (l *turnListener) drain() []wire.StampedLine {
 func (s *session) toolDefs() []toolDef {
 	defs := toolDefsFor(s.agents.on, 0)
 	if s.permissionMode == permissionPlan {
-		filtered := make([]toolDef, 0, len(defs))
+		filtered := make([]toolDef, 0, len(defs)+1)
 		for _, d := range defs {
 			if !isPlanBlockedTool(d.Name) {
 				filtered = append(filtered, d)
 			}
 		}
+		filtered = append(filtered, proposePlanToolDef())
 		return filtered
 	}
 	if s.mcp != nil {
@@ -715,7 +718,7 @@ func (s *session) chatLoop(turnCtx context.Context, answerCh chan wire.GuiMsg) b
 		}
 		textBlocks := &streamBlocks{sess: s}
 		var asstReasoning strings.Builder
-		calls, usage, err := s.llm.Stream(turnCtx, reqMsgs, s.toolDefs(),
+		res, err := s.llm.Stream(turnCtx, reqMsgs, s.toolDefs(),
 			func(content, reasoning string) {
 				if reasoning != "" {
 					asstReasoning.WriteString(reasoning)
@@ -737,6 +740,16 @@ func (s *session) chatLoop(turnCtx context.Context, answerCh chan wire.GuiMsg) b
 				s.log("LLM retry %d/%d in %s (partial=%v): %v",
 					ev.Attempt, ev.MaxRetries, ev.Delay, ev.HadPartialOut, ev.Err)
 			})
+		var calls []aggregatedCall
+		var usage *chatUsage
+		var reasoningSig string
+		var redactedThinking []string
+		if res != nil {
+			calls = res.Calls
+			usage = res.Usage
+			reasoningSig = res.ReasoningSignature
+			redactedThinking = res.RedactedThinking
+		}
 		textBlocks.closeAll(err == nil && turnCtx.Err() == nil)
 		if usage != nil {
 			s.lastUsage = usage
@@ -783,8 +796,14 @@ func (s *session) chatLoop(turnCtx context.Context, answerCh chan wire.GuiMsg) b
 				Function: contextlog.FuncSpec{Name: c.Name, Arguments: c.Arguments},
 			})
 		}
-		s.history = append(s.history, chatMessage{Role: "assistant",
-			Content: asstContent, ReasoningContent: asstReasoning.String(), ToolCalls: apiCalls})
+		s.history = append(s.history, chatMessage{
+			Role:               "assistant",
+			Content:            asstContent,
+			ReasoningContent:   asstReasoning.String(),
+			ReasoningSignature: reasoningSig,
+			RedactedThinking:   redactedThinking,
+			ToolCalls:          apiCalls,
+		})
 		if s.ctxWriter != nil {
 			_ = s.ctxWriter.AppendMsg(contextlog.Message{
 				Role: "assistant", Content: asstContent, ToolCalls: tcLog,
@@ -961,6 +980,106 @@ waitLoop:
 	return denied
 }
 
+func (s *session) askClarify(turnCtx context.Context, req askUserReq, answerCh chan wire.GuiMsg) (wire.GuiMsg, bool) {
+	askID := fmt.Sprintf("q%d", s.out.Seq())
+	opts := make([]map[string]any, 0, len(req.Options))
+	for _, o := range req.Options {
+		item := map[string]any{"key": o.Key, "label": o.Label}
+		if o.Description != "" {
+			item["description"] = o.Description
+		}
+		opts = append(opts, item)
+	}
+	msg := map[string]any{
+		"t":           "ask",
+		"id":          askID,
+		"kind":        "clarify",
+		"question":    req.Question,
+		"options":     opts,
+		"multiSelect": req.MultiSelect,
+		"allowCustom": req.AllowCustom,
+		"default":     "dismiss",
+	}
+	s.jobs.setPaused(true)
+	s.emit(msg)
+	s.setState(wire.StateWaiting)
+	s.log("waiting for clarify answer to %s (I3: no further messages)", askID)
+
+	var ans wire.GuiMsg
+	canceled := false
+waitLoop:
+	for {
+		select {
+		case m := <-answerCh:
+			if m.ID == askID {
+				ans = m
+				s.log("clarify %s resolved: choice=%q choices=%v", m.ID, m.Choice, m.Choices)
+				break waitLoop
+			}
+			s.log("WARNING: answer for unknown ask %q (pending=%q)", m.ID, askID)
+		case <-turnCtx.Done():
+			s.log("cancel during clarify waiting → cancelled")
+			canceled = true
+			break waitLoop
+		}
+	}
+	if s.st() != wire.StateRunning {
+		s.setState(wire.StateRunning)
+	}
+	s.jobs.resume()
+	return ans, canceled
+}
+
+func (s *session) askPlan(turnCtx context.Context, req proposePlanReq, opts []askUserOption, answerCh chan wire.GuiMsg) (string, wire.GuiMsg, bool) {
+	askID := fmt.Sprintf("q%d", s.out.Seq())
+	optList := make([]map[string]any, 0, len(opts))
+	for _, o := range opts {
+		item := map[string]any{"key": o.Key, "label": o.Label}
+		if o.Description != "" {
+			item["description"] = o.Description
+		}
+		optList = append(optList, item)
+	}
+	msg := map[string]any{
+		"t":           "ask",
+		"id":          askID,
+		"kind":        "plan",
+		"question":    req.Title,
+		"plan":        req.Plan,
+		"options":     optList,
+		"allowCustom": true,
+		"default":     "revise",
+	}
+	s.jobs.setPaused(true)
+	s.emit(msg)
+	s.setState(wire.StateWaiting)
+	s.log("waiting for plan approval to %s (I3: no further messages)", askID)
+
+	var ans wire.GuiMsg
+	canceled := false
+waitLoop:
+	for {
+		select {
+		case m := <-answerCh:
+			if m.ID == askID {
+				ans = m
+				s.log("plan %s resolved: choice=%q", m.ID, m.Choice)
+				break waitLoop
+			}
+			s.log("WARNING: answer for unknown ask %q (pending=%q)", m.ID, askID)
+		case <-turnCtx.Done():
+			s.log("cancel during plan waiting -> cancelled")
+			canceled = true
+			break waitLoop
+		}
+	}
+	if s.st() != wire.StateRunning {
+		s.setState(wire.StateRunning)
+	}
+	s.jobs.resume()
+	return askID, ans, canceled
+}
+
 // skipAskReason：判定本次工具调用是否可以**跳过 ask 门**（true + 一行解释）。
 //
 // ★ 四条独立通路，顺序 = 授权强度：
@@ -1025,7 +1144,110 @@ func (s *session) runToolCall(turnCtx context.Context, c aggregatedCall, answerC
 	s.emit(map[string]any{"t": "block_start", "id": callID,
 		"kind": "tool_call", "name": c.Name, "args": argsMap})
 
+	if c.Name == "ask_user" {
+		var res toolResult
+		var summary string
+		req, err := parseAskUserArgs(argsMap)
+		if err != nil {
+			res = toolResult{OK: false, Output: "ask_user 参数无效：" + err.Error()}
+			summary = "参数无效"
+		} else {
+			ans, canceled := s.askClarify(turnCtx, req, answerCh)
+			if canceled || turnCtx.Err() != nil {
+				res = toolResult{OK: false, Output: "（用户取消）"}
+				summary = "已取消"
+			} else {
+				res, summary = formatAskUserResult(req, ans)
+			}
+		}
+		resultID := s.nextBlockID()
+		s.emit(map[string]any{"t": "block_start", "id": resultID,
+			"kind": "tool_result", "for": callID})
+		s.emit(map[string]any{"t": "delta", "id": resultID, "text": res.Output})
+		s.emit(map[string]any{"t": "block_end", "id": resultID, "ok": res.OK})
+		s.emit(map[string]any{"t": "block_end", "id": callID, "ok": res.OK, "summary": summary})
+		s.history = append(s.history, chatMessage{Role: "tool",
+			ToolCallID: c.ID, Content: res.Output})
+		if s.ctxWriter != nil {
+			_ = s.ctxWriter.AppendMsg(contextlog.Message{Role: "tool", Content: res.Output, ToolCallID: c.ID})
+		}
+		return
+	}
+
+	if c.Name == "propose_plan" {
+		var res toolResult
+		var summary string
+		if s.permissionMode != permissionPlan {
+			res = toolResult{
+				OK:     false,
+				Output: fmt.Sprintf("propose_plan 仅在只读规划模式（plan）下可用（当前为 %s 模式，可直接执行）", s.permissionMode),
+			}
+			summary = "模式不符"
+		} else if req, err := parseProposePlanArgs(argsMap); err != nil {
+			res = toolResult{OK: false, Output: "propose_plan 参数无效：" + err.Error()}
+			summary = "参数无效"
+		} else {
+			autoOK, _ := autoSandboxReady()
+			opts := buildProposePlanOptions(req.RecommendedMode, autoOK)
+			askID, ans, canceled := s.askPlan(turnCtx, req, opts, answerCh)
+			if canceled || turnCtx.Err() != nil {
+				res = toolResult{OK: false, Output: "（用户取消）"}
+				summary = "已取消"
+			} else if targetMode, approved := resolvePlanApprovalMode(ans.Choice); approved {
+				if targetMode == permissionAuto {
+					if ok, why := autoSandboxReady(); !ok {
+						res = toolResult{OK: false, Output: "无法切换到 auto 模式：" + why + "。当前仍处于 plan 模式，请改选 edit 或 ask。"}
+						summary = "切换失败"
+					} else {
+						s.permissionMode = targetMode
+						s.toolDefsEstOK = false
+						s.invalidateUsageBase()
+						s.emit(map[string]any{"t": "mode", "id": "plan-" + askID, "askId": askID, "ok": true, "mode": targetMode})
+						res, summary = formatProposePlanResult(true, targetMode, ans)
+					}
+				} else {
+					s.permissionMode = targetMode
+					s.toolDefsEstOK = false
+					s.invalidateUsageBase()
+					s.emit(map[string]any{"t": "mode", "id": "plan-" + askID, "askId": askID, "ok": true, "mode": targetMode})
+					res, summary = formatProposePlanResult(true, targetMode, ans)
+				}
+			} else {
+				res, summary = formatProposePlanResult(false, "", ans)
+			}
+		}
+		resultID := s.nextBlockID()
+		s.emit(map[string]any{"t": "block_start", "id": resultID,
+			"kind": "tool_result", "for": callID})
+		s.emit(map[string]any{"t": "delta", "id": resultID, "text": res.Output})
+		s.emit(map[string]any{"t": "block_end", "id": resultID, "ok": res.OK})
+		s.emit(map[string]any{"t": "block_end", "id": callID, "ok": res.OK, "summary": summary})
+		s.history = append(s.history, chatMessage{Role: "tool",
+			ToolCallID: c.ID, Content: res.Output})
+		if s.ctxWriter != nil {
+			_ = s.ctxWriter.AppendMsg(contextlog.Message{Role: "tool", Content: res.Output, ToolCallID: c.ID})
+		}
+		return
+	}
+
 	planBlocked := s.permissionMode == permissionPlan && isPlanBlockedTool(c.Name)
+	if !planBlocked && c.Name == "web_fetch" {
+		if _, preErr := parseWebFetchArgs(argsMap); preErr != nil {
+			res := toolResult{OK: false, Output: "web_fetch 拒绝执行：" + preErr.Error()}
+			resultID := s.nextBlockID()
+			s.emit(map[string]any{"t": "block_start", "id": resultID,
+				"kind": "tool_result", "for": callID})
+			s.emit(map[string]any{"t": "delta", "id": resultID, "text": res.Output})
+			s.emit(map[string]any{"t": "block_end", "id": resultID, "ok": false})
+			s.emit(map[string]any{"t": "block_end", "id": callID, "ok": false, "summary": "已拦截"})
+			s.history = append(s.history, chatMessage{Role: "tool",
+				ToolCallID: c.ID, Content: res.Output})
+			if s.ctxWriter != nil {
+				_ = s.ctxWriter.AppendMsg(contextlog.Message{Role: "tool", Content: res.Output, ToolCallID: c.ID})
+			}
+			return
+		}
+	}
 	denied := false
 	if !planBlocked {
 		if skip, why := s.skipAskReason(c, argsMap); skip {
@@ -1089,9 +1311,9 @@ func (s *session) runToolCall(turnCtx context.Context, c aggregatedCall, answerC
 	// 而真相可能是子进程没了、这一次已经悄悄换了一个新的。
 	s.emitMCPNotices()
 
-	// 结果回模型（GUI 渲染与模型输入同一份文本，§4.4）
+	// 结果回模型（GUI 渲染与模型输入同一份文本，§4.4；图片载荷仅驻内存，不落 .context.jsonl）
 	s.history = append(s.history, chatMessage{Role: "tool",
-		ToolCallID: c.ID, Content: res.Output})
+		ToolCallID: c.ID, Content: res.Output, Images: res.Images})
 	if s.ctxWriter != nil {
 		_ = s.ctxWriter.AppendMsg(contextlog.Message{Role: "tool", Content: res.Output, ToolCallID: c.ID})
 	}
@@ -1110,7 +1332,7 @@ func (s *session) execTool(ctx context.Context, name string, args map[string]any
 			return r
 		}
 	}
-	return executeToolWithJobs(name, args, s.cwd, s.jobs, callID)
+	return executeToolWithContext(ctx, name, args, s.cwd, s.jobs, callID)
 }
 
 // emitMCPNotices：把 MCP 运行期事件（服务退出 / 自动重启成功或失败）发成
@@ -1222,6 +1444,9 @@ func estimateChatMessage(m chatMessage) int {
 			contextlog.EstimateStringTokens(tc.ID) +
 			contextlog.EstimateStringTokens(tc.Function.Name) +
 			contextlog.EstimateStringTokens(tc.Function.Arguments)
+	}
+	for _, img := range m.Images {
+		n += estimateImageTokens(img)
 	}
 	return n
 }
@@ -1343,6 +1568,9 @@ func historyToolPayloadBytes(history []chatMessage) int {
 	for _, m := range history {
 		if m.Role == "tool" {
 			total += len(m.Content)
+			for _, img := range m.Images {
+				total += len(img.Base64Data)
+			}
 		}
 		for _, tc := range m.ToolCalls {
 			total += len(tc.Function.Arguments)
@@ -1398,7 +1626,21 @@ func maskHistory(history []chatMessage, keepRecent int) ([]chatMessage, maskStat
 		out[i] = m
 		switch m.Role {
 		case "tool":
-			if keep[m.ToolCallID] || len(m.Content) <= maskMinPayloadBytes {
+			if keep[m.ToolCallID] {
+				continue
+			}
+			if len(m.Images) > 0 {
+				imgBytes := 0
+				for _, img := range m.Images {
+					imgBytes += len(img.Base64Data)
+				}
+				out[i].Images = nil
+				out[i].Content = foldImageToolOutput(m.Content, len(m.Images))
+				stats.ToolResults++
+				stats.BytesSaved += imgBytes
+				continue
+			}
+			if len(m.Content) <= maskMinPayloadBytes {
 				continue
 			}
 			folded := foldToolOutput(m.Content, names[m.ToolCallID])
@@ -1449,11 +1691,18 @@ func foldToolOutput(content, toolName string) string {
 	switch {
 	case isReadOnlyTool(toolName):
 		hint = "需要原文请重新调用该工具。"
+	case toolName == "web_fetch":
+		hint = "需要原文请重新调用 web_fetch。"
 	case toolName != "":
 		hint = "不要为了恢复原文重复执行该操作；需要时重新读取/重新生成。"
 	}
 	return fmt.Sprintf("[历史工具输出已折叠：原长 %d 字节，工具 %s。%s]\n%s\n…\n%s",
 		len(content), toolName, hint, head, tail)
+}
+
+func foldImageToolOutput(content string, imgCount int) string {
+	return fmt.Sprintf("%s\n[历史图片载荷已折叠：共 %d 张图已从本轮请求移除；需要查看请重新调用 read_image。]",
+		content, imgCount)
 }
 
 // foldToolArguments：把参数 JSON 里的大字段折成短预览，保留 path/command
@@ -1816,7 +2065,7 @@ func (s *session) generateSummary(prompt string) (string, error) {
 		s.log("summary LLM retry %d/%d in %s (partial=%v): %v",
 			ev.Attempt, ev.MaxRetries, ev.Delay, ev.HadPartialOut, ev.Err)
 	}
-	_, _, err := s.llm.Stream(ctx, reqMsgs, nil, cb, onRetry)
+	_, err := s.llm.Stream(ctx, reqMsgs, nil, cb, onRetry)
 	if err != nil {
 		return "", err
 	}
@@ -1936,24 +2185,26 @@ func (b *streamBlocks) resetForRetry() {
 // renderRequest：系统消息（现建——工作区切换即时生效）+ **折叠后的历史视图**。
 // ★ 返回的 stats 供 ensureContextBudget 发可见提示；它是纯函数，不改 s.history。
 func (s *session) renderRequest() ([]chatMessage, maskStats) {
-	permHint := "write_file / edit_file / run_command 每次都要经过用户确认"
+	permHint := "write_file / edit_file / run_command / web_fetch 每次都要经过用户确认"
 	switch s.permissionMode {
 	case permissionPlan:
-		permHint = "当前处于只读规划模式（plan）：只可使用 read_file / list_dir / find_files / grep / task / todo_write 调研与制定方案；已禁止 write_file / edit_file / run_command 与外部 MCP 工具"
+		permHint = "当前处于只读规划模式（plan）：只可使用 read_file / read_image / list_dir / find_files / grep / task / todo_write / ask_user / web_fetch（需确认）调研、澄清需求与制定方案；方案制定完成后调用 propose_plan 提交实施计划，待用户一键批准退出规划模式后再开始实施；已禁止 write_file / edit_file / run_command 与外部 MCP 工具"
 	case permissionEdit:
-		permHint = "当前处于写入自动模式（edit）：工作区内（.git/ 除外）的 write_file / edit_file 自动放行；run_command 与外部 MCP 仍需用户确认"
+		permHint = "当前处于写入自动模式（edit）：工作区内（.git/ 除外）的 write_file / edit_file 自动放行；run_command、web_fetch 与外部 MCP 仍需用户确认"
 	case permissionAuto:
-		permHint = "当前处于全自动模式（auto，L1 沙盒开启）：工作区内（.git/ 除外）的写工具与常规非破坏性 run_command 自动放行；删除/破坏性命令与外部 MCP 仍需用户确认"
+		permHint = "当前处于全自动模式（auto，L1 沙盒开启）：工作区内（.git/ 除外）的写工具与常规非破坏性 run_command 自动放行；删除/破坏性命令、web_fetch 与外部 MCP 仍需用户确认"
 	}
 	sys := fmt.Sprintf("你是一个运行在用户本机 GUI（harness）里的编码 agent。当前工作区：%s。\n"+
 		"相对路径以工作区为根解析；越界路径（含符号链接指向外面）会被直接拒绝。\n"+
-		"工具：read_file / list_dir / find_files / grep 可直接用；%s，"+
+		"工具：read_file / read_image / list_dir / find_files / grep 可直接用（read_image 用于读取图片文件）；%s，"+
 		"被拒绝时不要重试同一操作，先解释你要做什么或换个做法。\n"+
 		"改动代码优先 edit_file（逐字节精确替换），只有新建或整体重写才用 write_file；"+
 		"一条命令只做一件事，别把多步 shell 塞进一次调用。\n"+
 		"长期记忆：工作区 .ecdi/memory/*.md（仅扫描直接层 .md 文件并按文件名排序注入系统提示，预算为上下文容量的 10%%；通过 write_file / edit_file 修改后在下一轮请求即时生效）。"+
 		"todo_write 是可选的待办清单工具：处理复杂多步任务时可按需调用它向用户同步进度（整表覆盖，同一时刻最多一项 in_progress）；"+
 		"简单任务或无需跟踪时不必调用。"+
+		"ask_user 用于在需求存在真实歧义或有多个合理方案时向用户弹出结构化选项卡片（2–6 项，支持单选/多选/自定义）澄清，明确需求不要滥用。"+
+		"web_fetch 用于抓取公网 HTTP/HTTPS 网页或文本接口正文（每次需用户确认）。"+
 		"用用户的语言回答。", s.cwd, permHint)
 	if s.agents.on {
 		sys += fmt.Sprintf("\n你还可以用 task 工具把**只读**探查任务派给子代理"+
@@ -2053,6 +2304,8 @@ func (s *session) handleModeSwitch(msg wire.GuiMsg, arrived wire.State) {
 			}
 		}
 		s.permissionMode = msg.Mode
+		s.toolDefsEstOK = false
+		s.invalidateUsageBase()
 		ack["ok"] = true
 		ack["mode"] = msg.Mode
 		s.log("permission mode adopted: %s", msg.Mode)
@@ -2160,8 +2413,8 @@ func (s *session) handleModelSwitch(msg wire.GuiMsg, arrived wire.State) {
 		ack["thinkingEffort"] = pc.ThinkingEffort
 	}
 	s.emit(ack)
-	s.log("model switched: provider=%q model=%q context=%d maxOutput=%d thinking=%s/%s (history kept)",
-		msg.Provider, pc.Model, s.ctxCapacity, s.maxOutput, pc.ThinkingStyle, pc.ThinkingEffort)
+	s.log("model switched: provider=%q apiFormat=%s model=%q context=%d maxOutput=%d thinking=%s/%s (history kept)",
+		msg.Provider, pc.APIFormat, pc.Model, s.ctxCapacity, s.maxOutput, pc.ThinkingStyle, pc.ThinkingEffort)
 }
 
 // ── v3：工作区租约（与假 core 同构；注释从简，语义见 wire/session 原始出处）──

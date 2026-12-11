@@ -412,12 +412,19 @@ def check_stream(parsed, findings, is_resume=False, last_seq=None):
     v7_stream = isinstance(declared_protocol, int) and declared_protocol >= 7
     if v7_stream:
         seen_mode_ids = set()
+        plan_ask_ids = set()
+        used_plan_ask_ids = set()
         cur_state = "idle"
         for i, m in parsed:
             if m is None:
                 continue
             if m["t"] == "state" and isinstance(m.get("value"), str):
                 cur_state = m["value"]
+                continue
+            if m["t"] == "ask" and m.get("kind") == "plan":
+                aid = m.get("id")
+                if isinstance(aid, str) and aid:
+                    plan_ask_ids.add(aid)
                 continue
             if m["t"] != "mode":
                 continue
@@ -445,7 +452,20 @@ def check_stream(parsed, findings, is_resume=False, last_seq=None):
                                  "mode ok:false without valid current 'mode' "
                                  "(got %r)" % (mode_val,))
             else:
-                if cur_state != "idle":
+                if "askId" in m:
+                    ask_id = m.get("askId")
+                    if (not isinstance(ask_id, str) or ask_id not in plan_ask_ids
+                            or ask_id in used_plan_ask_ids):
+                        findings.hit("I15", i,
+                                     "mode ok:true with invalid or reused "
+                                     "'askId' %r" % (ask_id,))
+                    else:
+                        used_plan_ask_ids.add(ask_id)
+                    if cur_state != "running":
+                        findings.hit("I15", i,
+                                     "mode ok:true with 'askId' while state "
+                                     "is %r (must be 'running')" % cur_state)
+                elif cur_state != "idle":
                     findings.hit("I15", i,
                                  "mode ok:true while state is %r (only legal "
                                  "in 'idle')" % cur_state)

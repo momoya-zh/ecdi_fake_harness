@@ -329,18 +329,33 @@ func TestPlanMode_ToolDefsAndRuntimeBlock(t *testing.T) {
 		}
 	}
 	hasRead := false
+	hasReadImg := false
 	hasTodo := false
+	hasWebFetch := false
 	for _, d := range defs {
 		if d.Name == "read_file" {
 			hasRead = true
 		}
+		if d.Name == "read_image" {
+			hasReadImg = true
+		}
 		if d.Name == "todo_write" {
 			hasTodo = true
 		}
+		if d.Name == "web_fetch" {
+			hasWebFetch = true
+		}
 	}
-	if !hasRead || !hasTodo {
-		t.Fatalf("plan 档应保留 read_file 与 todo_write（hasRead=%v, hasTodo=%v）", hasRead, hasTodo)
+	if !hasRead || !hasReadImg || !hasTodo || !hasWebFetch {
+		t.Fatalf("plan 档应保留 read_file / read_image / todo_write / web_fetch（hasRead=%v, hasReadImg=%v, hasTodo=%v, hasWebFetch=%v）", hasRead, hasReadImg, hasTodo, hasWebFetch)
 	}
+	for _, mode := range []string{permissionPlan, permissionEdit, permissionAuto} {
+		s.permissionMode = mode
+		if skip, _ := s.skipAskReason(aggregatedCall{ID: "c-wf", Name: "web_fetch"}, map[string]any{"url": "https://example.com"}); skip {
+			t.Fatalf("permission=%s 下 web_fetch 仍必须过 ask 门", mode)
+		}
+	}
+	s.permissionMode = permissionPlan
 
 	// 运行期兜底：即使模型硬调被禁工具，也必须不发 ask、不执行、直接拦截
 	answerCh := make(chan wire.GuiMsg, 1)

@@ -1,0 +1,1370 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Harness · 风格 3：瑞士极简黑白 + 单点信号色（Swiss Monochrome）</title>
+<style>
+  :root {
+    --outer-bg: #E8E8EB;
+    --outer-ink: #111113;
+    --outer-muted: #71717A;
+    --outer-border: #D4D4D8;
+    --font-sans: 'Noto Sans SC', 'Microsoft YaHei', 'Segoe UI', sans-serif;
+    --font-mono: 'Consolas', 'Cascadia Code', ui-monospace, monospace;
+  }
+
+  /* ── Style 3 Palette: Pure Monochrome + Single-Point Signal LEDs ── */
+  [data-theme="light"] {
+    --canvas: #FFFFFF;
+    --sidebar: #F7F7F8;
+    --surface2: #F2F2F4;
+    --surface3: #E4E4E7;
+    --border: #E4E4E7;
+    --border-strong: #D4D4D8;
+    --focus-border: #111113;
+    --ink: #111113;
+    --muted: #71717A;
+    --primary: #111113;
+    --primary-hover: #27272A;
+    --on-primary: #FFFFFF;
+    --led-green: #16A34A;
+    --led-amber: #D97706;
+    --led-red: #DC2626;
+    --led-blue: #2563EB;
+    --diff-add-bg: #ECFDF5;
+    --diff-del-bg: #FEF2F2;
+    --ask-bg: #FFFBEB;
+    --scroll-thumb: #D4D4D8;
+  }
+
+  [data-theme="dark"] {
+    --canvas: #0C0C0E;
+    --sidebar: #111114;
+    --surface2: #18181C;
+    --surface3: #242429;
+    --border: #26262B;
+    --border-strong: #34343B;
+    --focus-border: #F4F4F5;
+    --ink: #F4F4F5;
+    --muted: #8E8E98;
+    --primary: #F4F4F5;
+    --primary-hover: #D4D4D8;
+    --on-primary: #0C0C0E;
+    --led-green: #22C55E;
+    --led-amber: #F59E0B;
+    --led-red: #EF4444;
+    --led-blue: #60A5FA;
+    --diff-add-bg: #0F2419;
+    --diff-del-bg: #291315;
+    --ask-bg: #1B170E;
+    --scroll-thumb: #34343B;
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--outer-bg);
+    color: var(--outer-ink);
+    font: 14px/1.5 var(--font-sans);
+  }
+
+  /* ── External Demo Control Strip (outside .app) ── */
+  .demo-bar {
+    max-width: 1280px;
+    margin: 14px auto 10px;
+    padding: 10px 14px;
+    background: #FFFFFF;
+    border: 1px solid var(--outer-border);
+    border-radius: 8px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    font-size: 13px;
+  }
+  .demo-title {
+    font-weight: 700;
+    color: #111113;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .demo-badge {
+    font-size: 12px;
+    padding: 2px 8px;
+    border-radius: 4px;
+    background: #F4F4F5;
+    color: #111113;
+    border: 1px solid #D4D4D8;
+    font-weight: 600;
+  }
+  .demo-sep { width: 1px; height: 18px; background: var(--outer-border); }
+  .demo-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    background: #F4F4F5;
+    padding: 3px;
+    border-radius: 6px;
+    border: 1px solid #E4E4E7;
+  }
+  .demo-btn {
+    border: 0;
+    background: transparent;
+    color: #71717A;
+    font: 600 12px/1 var(--font-sans);
+    padding: 6px 10px;
+    border-radius: 4px;
+    cursor: pointer;
+  }
+  .demo-btn:hover { color: #111113; }
+  .demo-btn.active {
+    background: #111113;
+    color: #FFFFFF;
+  }
+  .demo-link {
+    margin-left: auto;
+    text-decoration: none;
+    font: 600 12px/1 var(--font-sans);
+    padding: 7px 12px;
+    border-radius: 6px;
+    background: #4F63E7;
+    color: #FFFFFF;
+  }
+  .demo-link:hover { background: #3F52D6; }
+
+  /* ── Simulated Desktop App Window (.app) ──
+     STRICT ECDI HONESTY: NO box-shadow, NO gradient, NO backdrop-filter, NO blur */
+  .stage { max-width: 1280px; margin: 0 auto 24px; }
+  .app {
+    width: 100%;
+    height: 800px;
+    background: var(--canvas);
+    color: var(--ink);
+    border: 1px solid var(--border-strong);
+    border-radius: 8px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    position: relative;
+  }
+
+  .app ::-webkit-scrollbar { width: 4px; height: 4px; }
+  .app ::-webkit-scrollbar-track { background: transparent; }
+  .app ::-webkit-scrollbar-thumb { background: var(--scroll-thumb); border-radius: 2px; }
+
+  /* ── Razor-Sharp Single Top Bar (38px) ── */
+  .topbar {
+    height: 38px;
+    flex: 0 0 38px;
+    background: var(--canvas);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    padding: 0 0 0 10px;
+    gap: 10px;
+    user-select: none;
+  }
+  .icon-btn {
+    width: 26px;
+    height: 26px;
+    border: 1px solid transparent;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--muted);
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    padding: 0;
+  }
+  .icon-btn:hover { background: var(--surface2); color: var(--ink); border-color: var(--border); }
+
+  .wordmark {
+    font-family: var(--font-mono);
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0.14em;
+    color: var(--ink);
+  }
+  .ver-tag {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .pipe-sep { color: var(--border-strong); font-family: var(--font-mono); }
+  .ws-mono { font-family: var(--font-mono); font-size: 12px; color: var(--muted); }
+
+  .top-spacer { flex: 1; }
+
+  .led-readout {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    color: var(--ink);
+    padding: 0 6px;
+  }
+  .led {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--led-green);
+  }
+  .led.running { background: var(--led-blue); }
+  .led.amber { background: var(--led-amber); }
+  .led.red { background: var(--led-red); }
+
+  .win-controls { display: flex; height: 100%; margin-left: 4px; }
+  .win-btn {
+    width: 42px;
+    height: 100%;
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+  }
+  .win-btn:hover { background: var(--surface2); color: var(--ink); }
+  .win-btn.close:hover { background: #C42B1C; color: #FFFFFF; }
+
+  /* ── 3-Column Swiss Grid ── */
+  .main-body { flex: 1; min-height: 0; display: flex; }
+
+  /* ── Left Sidebar (232px) ── */
+  .sidebar {
+    width: 232px;
+    flex: 0 0 232px;
+    background: var(--sidebar);
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    padding: 12px;
+    gap: 10px;
+    min-height: 0;
+  }
+  .sidebar.hidden { display: none; }
+
+  .new-btn {
+    height: 34px;
+    border: 0;
+    border-radius: 6px;
+    background: var(--primary);
+    color: var(--on-primary);
+    font: 600 13px/1 var(--font-sans);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    cursor: pointer;
+  }
+  .new-btn:hover { background: var(--primary-hover); }
+
+  .sec-head {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    color: var(--muted);
+    padding: 6px 2px 2px;
+    display: flex;
+    justify-content: space-between;
+  }
+  .ws-line {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--ink);
+    padding: 6px 8px;
+    border: 1px solid var(--border);
+    background: var(--canvas);
+    border-radius: 5px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .ws-line span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ws-pick {
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    cursor: pointer;
+  }
+  .ws-pick:hover { color: var(--ink); }
+
+  .sess-list {
+    flex: 1;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-height: 0;
+  }
+  .sess-row {
+    height: 34px;
+    flex: 0 0 34px;
+    padding: 0 8px 0 10px;
+    border-radius: 5px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+    position: relative;
+    color: var(--muted);
+  }
+  .sess-row:hover { background: var(--surface2); color: var(--ink); }
+  .sess-row.active {
+    background: var(--canvas);
+    border: 1px solid var(--border);
+    color: var(--ink);
+    font-weight: 600;
+  }
+  .sess-row.active::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 6px;
+    bottom: 6px;
+    width: 2px;
+    background: var(--ink);
+  }
+  .sess-ring {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    border: 1.5px solid var(--border-strong);
+    flex: 0 0 auto;
+  }
+  .sess-row.active .sess-ring {
+    background: var(--led-green);
+    border-color: var(--led-green);
+  }
+  .sess-title {
+    font-size: 13px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex: 1;
+  }
+  .sess-time {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .sess-actions { display: none; gap: 2px; }
+  .sess-row:hover .sess-time { display: none; }
+  .sess-row:hover .sess-actions { display: flex; }
+  .sess-act-btn {
+    width: 20px;
+    height: 20px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--muted);
+    cursor: pointer;
+  }
+  .sess-act-btn:hover { background: var(--surface3); color: var(--ink); }
+
+  .side-footer { border-top: 1px solid var(--border); padding-top: 10px; }
+  .settings-btn {
+    width: 100%;
+    height: 30px;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--muted);
+    font: 600 13px/1 var(--font-sans);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 6px;
+    cursor: pointer;
+  }
+  .settings-btn:hover { background: var(--surface2); color: var(--ink); }
+  .kbd {
+    margin-left: auto;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--muted);
+  }
+
+  /* ── Center Column ── */
+  .center {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    background: var(--canvas);
+  }
+  .conv-head {
+    height: 42px;
+    flex: 0 0 42px;
+    border-bottom: 1px solid var(--border);
+    padding: 0 20px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .conv-title {
+    font-size: 14.5px;
+    font-weight: 700;
+    color: var(--ink);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .head-metrics {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+  .metric-btn {
+    border: 1px solid var(--border);
+    background: var(--surface2);
+    color: var(--ink);
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    padding: 2px 8px;
+    border-radius: 4px;
+    cursor: pointer;
+  }
+  .metric-btn:hover { border-color: var(--focus-border); }
+
+  /* ── Transcript ── */
+  .transcript-wrap {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 22px 24px 16px;
+  }
+  .transcript {
+    max-width: 800px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .transcript.hidden { display: none; }
+
+  .user-msg {
+    align-self: flex-end;
+    max-width: 78%;
+    background: var(--surface2);
+    border: 1px solid var(--border-strong);
+    border-radius: 10px;
+    padding: 10px 14px;
+    font-size: 14.5px;
+    line-height: 1.6;
+    color: var(--ink);
+  }
+
+  .reasoning {
+    border-left: 1px solid var(--border-strong);
+    padding-left: 12px;
+  }
+  .reason-head {
+    border: 0;
+    background: transparent;
+    padding: 2px 4px;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--muted);
+  }
+  .reason-head:hover { color: var(--ink); }
+  .reason-body {
+    display: none;
+    margin-top: 6px;
+    font-size: 13.5px;
+    line-height: 1.6;
+    color: var(--muted);
+  }
+  .reasoning.open .reason-body { display: block; }
+
+  /* Tool Timeline */
+  .tool-timeline {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    border-left: 1px solid var(--border-strong);
+    padding-left: 12px;
+    margin-left: 4px;
+  }
+  .tool-head {
+    width: 100%;
+    border: 0;
+    background: transparent;
+    padding: 4px 6px;
+    border-radius: 5px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+    color: var(--ink);
+    text-align: left;
+  }
+  .tool-head:hover { background: var(--surface2); }
+  .tool-verb {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    color: var(--ink);
+    min-width: 44px;
+  }
+  .tool-target {
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    color: var(--muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex: 1;
+  }
+  .tool-stat {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--muted);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .tool-body {
+    display: none;
+    margin: 4px 0 6px 22px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--sidebar);
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    line-height: 1.55;
+    overflow: hidden;
+  }
+  .tool-item.open .tool-body { display: block; }
+  .diff-line { padding: 1px 10px; white-space: pre-wrap; }
+  .diff-line.add { background: var(--diff-add-bg); color: var(--led-green); }
+  .diff-line.del { background: var(--diff-del-bg); color: var(--led-red); }
+  .diff-line.ctx { color: var(--muted); }
+
+  /* Assistant */
+  .assistant-msg {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    font-size: 14.5px;
+    line-height: 1.7;
+  }
+  .assistant-msg h3 { margin: 2px 0 0; font-size: 16px; font-weight: 700; }
+  .assistant-msg p { margin: 0; }
+  .assistant-msg ul { margin: 0; padding-left: 20px; }
+  .inline-code {
+    font-family: var(--font-mono);
+    font-size: 13px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--surface2);
+    border: 1px solid var(--border);
+  }
+
+  .code-card {
+    border: 1px solid var(--border-strong);
+    border-radius: 6px;
+    background: var(--sidebar);
+    overflow: hidden;
+  }
+  .code-head {
+    height: 30px;
+    border-bottom: 1px solid var(--border);
+    padding: 0 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+  .copy-btn {
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    padding: 3px 6px;
+    border-radius: 4px;
+    cursor: pointer;
+  }
+  .copy-btn:hover { background: var(--surface2); color: var(--ink); }
+  .code-pre {
+    margin: 0;
+    padding: 10px 14px;
+    font-family: var(--font-mono);
+    font-size: 13px;
+    line-height: 1.55;
+    overflow-x: auto;
+  }
+  .kw { font-weight: 700; color: var(--ink); }
+  .cm { color: var(--muted); }
+  .st { color: var(--led-green); }
+
+  .turn-foot {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+
+  /* Ask Gate (sole warm signal on monochrome canvas) */
+  .ask-card {
+    border: 1px solid var(--border-strong);
+    border-left: 3px solid var(--led-amber);
+    background: var(--ask-bg);
+    border-radius: 6px;
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .ask-card.resolved {
+    border-left-color: var(--led-green);
+    background: var(--sidebar);
+  }
+  .ask-head {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    color: var(--led-amber);
+  }
+  .ask-card.resolved .ask-head { color: var(--led-green); }
+  .ask-q { font-size: 13.5px; color: var(--ink); }
+  .ask-actions { display: flex; align-items: center; gap: 8px; }
+  .btn-allow {
+    height: 28px;
+    padding: 0 14px;
+    border: 0;
+    border-radius: 5px;
+    background: var(--primary);
+    color: var(--on-primary);
+    font: 600 12.5px/1 var(--font-sans);
+    cursor: pointer;
+  }
+  .btn-deny {
+    height: 28px;
+    padding: 0 14px;
+    border: 1px solid var(--border-strong);
+    border-radius: 5px;
+    background: var(--canvas);
+    color: var(--ink);
+    font: 600 12.5px/1 var(--font-sans);
+    cursor: pointer;
+  }
+  .ask-reset {
+    margin-left: auto;
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    font-size: 12px;
+    cursor: pointer;
+    text-decoration: underline;
+  }
+
+  /* ── Empty State: Swiss Editorial Grid ── */
+  .empty-state {
+    max-width: 680px;
+    margin: 54px auto 0;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+  .empty-state.hidden { display: none; }
+  .swiss-emblem {
+    width: 36px;
+    height: 36px;
+    border: 1.5px solid var(--ink);
+    border-radius: 6px;
+    display: grid;
+    place-items: center;
+  }
+  .empty-title { font-size: 24px; font-weight: 700; margin: 0; letter-spacing: -0.02em; }
+  .empty-readout {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--muted);
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 12px;
+  }
+  .empty-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    border-top: 1px solid var(--border);
+    border-left: 1px solid var(--border);
+  }
+  .suggest-cell {
+    border-right: 1px solid var(--border);
+    border-bottom: 1px solid var(--border);
+    padding: 14px 16px;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .suggest-cell:hover { background: var(--surface2); }
+  .cell-idx { font-family: var(--font-mono); font-size: 11px; color: var(--muted); }
+  .cell-title { font-size: 14px; font-weight: 700; color: var(--ink); }
+  .cell-desc { font-size: 12.5px; color: var(--muted); }
+
+  /* ── Bottom Dock: Todo + Composer ── */
+  .bottom-dock { padding: 0 24px 14px; }
+  .dock-inner {
+    max-width: 800px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    position: relative;
+  }
+  .todo-bar {
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--sidebar);
+  }
+  .todo-head {
+    width: 100%;
+    height: 30px;
+    border: 0;
+    background: transparent;
+    padding: 0 10px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    cursor: pointer;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--ink);
+  }
+  .todo-prog { width: 64px; height: 2px; background: var(--surface3); margin-left: auto; }
+  .todo-prog-fill { width: 50%; height: 100%; background: var(--ink); }
+  .todo-list {
+    display: none;
+    border-top: 1px solid var(--border);
+    padding: 8px 10px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .todo-bar.open .todo-list { display: flex; }
+
+  .composer-card {
+    border: 1px solid var(--border-strong);
+    background: var(--canvas);
+    border-radius: 12px;
+    padding: 10px 12px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .composer-card:focus-within { border-color: var(--focus-border); }
+  .composer-input {
+    width: 100%;
+    border: 0;
+    outline: none;
+    resize: none;
+    background: transparent;
+    color: var(--ink);
+    font: 400 14.5px/1.5 var(--font-sans);
+    min-height: 24px;
+  }
+  .composer-bar { display: flex; align-items: center; gap: 6px; }
+  .ghost-chip {
+    height: 24px;
+    padding: 0 8px;
+    border: 1px solid transparent;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--muted);
+    font: 600 12px/1 var(--font-sans);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+  }
+  .ghost-chip:hover { background: var(--surface2); color: var(--ink); border-color: var(--border); }
+  .send-btn {
+    margin-left: auto;
+    width: 28px;
+    height: 28px;
+    border: 0;
+    border-radius: 6px;
+    background: var(--primary);
+    color: var(--on-primary);
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+  }
+  .send-btn:hover { background: var(--primary-hover); }
+  .send-btn.stop { background: var(--led-red); color: #FFFFFF; }
+
+  .popup {
+    display: none;
+    position: absolute;
+    bottom: 56px;
+    background: var(--canvas);
+    border: 1px solid var(--border-strong);
+    border-radius: 8px;
+    padding: 4px;
+    min-width: 184px;
+    z-index: 20;
+    flex-direction: column;
+  }
+  .popup.open { display: flex; }
+  .pop-item {
+    border: 0;
+    background: transparent;
+    color: var(--ink);
+    font: 400 12.5px/1.3 var(--font-sans);
+    padding: 7px 10px;
+    border-radius: 5px;
+    text-align: left;
+    cursor: pointer;
+    display: flex;
+    justify-content: space-between;
+  }
+  .pop-item:hover { background: var(--surface2); }
+  .pop-item.selected { font-weight: 700; }
+
+  /* ── Right Inspector: Hairline Swiss Telemetry (268px) ── */
+  .inspector {
+    width: 268px;
+    flex: 0 0 268px;
+    background: var(--sidebar);
+    border-left: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+  }
+  .inspector.hidden { display: none; }
+  .insp-sec {
+    padding: 14px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .insp-head {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    color: var(--muted);
+    display: flex;
+    justify-content: space-between;
+  }
+  .file-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+  }
+  .file-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bar-row { display: flex; align-items: center; gap: 8px; font-family: var(--font-mono); font-size: 12px; }
+  .bar-track { flex: 1; height: 3px; background: var(--surface3); }
+  .bar-fill { height: 100%; background: var(--ink); }
+</style>
+</head>
+<body>
+
+  <!-- External Demo Strip -->
+  <div class="demo-bar">
+    <div class="demo-title">
+      风格 3 · 瑞士极简黑白 + 单点信号色
+      <span class="demo-badge">ECDI 原语严格模式（无阴影 / 无渐变 / 无模糊）</span>
+    </div>
+    <div class="demo-sep"></div>
+    <div class="demo-group">
+      <button class="demo-btn active" data-demo-theme="light">浅色 Light</button>
+      <button class="demo-btn" data-demo-theme="dark">深色 Dark</button>
+    </div>
+    <div class="demo-group">
+      <button class="demo-btn active" data-demo-view="chat">完整对话流</button>
+      <button class="demo-btn" data-demo-view="empty">空状态欢迎页</button>
+    </div>
+    <div class="demo-group">
+      <button class="demo-btn active" data-demo-insp="on">显示右栏</button>
+      <button class="demo-btn" data-demo-insp="off">隐藏右栏</button>
+    </div>
+    <div class="demo-group">
+      <button class="demo-btn active" data-demo-run="idle">空闲 Idle</button>
+      <button class="demo-btn" data-demo-run="running">运行中 Running</button>
+    </div>
+    <a class="demo-link" href="style-1-precision-workbench.html">← 对比风格 1（工程工作台）</a>
+  </div>
+
+  <!-- Simulated Desktop Window -->
+  <div class="stage">
+    <div class="app">
+      <!-- Top Bar -->
+      <header class="topbar">
+        <button class="icon-btn" id="btnSidebar" title="切换侧栏 (Ctrl+B)">
+          <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3">
+            <rect x="1.5" y="2.5" width="11" height="9" rx="1"/>
+            <line x1="5" y1="2.5" x2="5" y2="11.5"/>
+          </svg>
+        </button>
+        <span class="wordmark">HARNESS</span>
+        <span class="ver-tag">v0.2</span>
+        <span class="pipe-sep">|</span>
+        <span class="ws-mono">D:/Project/ECDI_fake_harness</span>
+
+        <div class="top-spacer"></div>
+
+        <div class="led-readout">
+          <span class="led" id="topLed"></span>
+          <span id="topLedText">IDLE</span>
+        </div>
+        <button class="icon-btn" id="btnInspector" title="切换右栏 (Ctrl+I)">
+          <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3">
+            <rect x="1.5" y="2.5" width="11" height="9" rx="1"/>
+            <line x1="9" y1="2.5" x2="9" y2="11.5"/>
+          </svg>
+        </button>
+        <button class="icon-btn" id="btnThemeInApp" title="切换深浅主题">
+          <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3">
+            <circle cx="7" cy="7" r="4"/>
+            <line x1="7" y1="1" x2="7" y2="2"/><line x1="7" y1="12" x2="7" y2="13"/>
+          </svg>
+        </button>
+
+        <div class="win-controls">
+          <button class="win-btn"><svg width="10" height="10" viewBox="0 0 10 10" stroke="currentColor" stroke-width="1"><line x1="1" y1="5" x2="9" y2="5"/></svg></button>
+          <button class="win-btn"><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1"><rect x="1.5" y="1.5" width="7" height="7"/></svg></button>
+          <button class="win-btn close"><svg width="10" height="10" viewBox="0 0 10 10" stroke="currentColor" stroke-width="1.1"><line x1="1.5" y1="1.5" x2="8.5" y2="8.5"/><line x1="8.5" y1="1.5" x2="1.5" y2="8.5"/></svg></button>
+        </div>
+      </header>
+
+      <!-- 3-Column Body -->
+      <div class="main-body">
+        <!-- Left Sidebar -->
+        <aside class="sidebar" id="sidebar">
+          <button class="new-btn">+ 新建会话</button>
+
+          <div class="sec-head"><span>WORKSPACE</span></div>
+          <div class="ws-line">
+            <span>ECDI_fake_harness</span>
+            <button class="ws-pick">更改</button>
+          </div>
+
+          <div class="sec-head"><span>THREADS</span><span>04</span></div>
+          <div class="sess-list">
+            <div class="sess-row active" data-title="重构 Theme.h 与矢量图标系统">
+              <span class="sess-ring"></span>
+              <span class="sess-title">重构 Theme.h 与矢量图标系统</span>
+              <span class="sess-time">02m</span>
+              <div class="sess-actions"><button class="sess-act-btn">↓</button><button class="sess-act-btn">×</button></div>
+            </div>
+            <div class="sess-row" data-title="排查 ScrollView 折叠动画重排">
+              <span class="sess-ring"></span>
+              <span class="sess-title">排查 ScrollView 折叠动画重排</span>
+              <span class="sess-time">01h</span>
+              <div class="sess-actions"><button class="sess-act-btn">↓</button><button class="sess-act-btn">×</button></div>
+            </div>
+            <div class="sess-row" data-title="实现 todo_write 停靠清单">
+              <span class="sess-ring"></span>
+              <span class="sess-title">实现 todo_write 停靠清单</span>
+              <span class="sess-time">01d</span>
+              <div class="sess-actions"><button class="sess-act-btn">↓</button><button class="sess-act-btn">×</button></div>
+            </div>
+            <div class="sess-row" data-title="修复 Windows L1 Job Object 沙箱">
+              <span class="sess-ring"></span>
+              <span class="sess-title">修复 Windows L1 Job Object 沙箱</span>
+              <span class="sess-time">03d</span>
+              <div class="sess-actions"><button class="sess-act-btn">↓</button><button class="sess-act-btn">×</button></div>
+            </div>
+          </div>
+
+          <div class="side-footer">
+            <button class="settings-btn">
+              <span>连接设置</span>
+              <span class="kbd">Ctrl+,</span>
+            </button>
+          </div>
+        </aside>
+
+        <!-- Center -->
+        <main class="center">
+          <div class="conv-head">
+            <span class="conv-title" id="convTitle">重构 Theme.h 与矢量图标系统</span>
+            <div class="head-metrics">
+              <span id="headModelText">claude-sonnet-4.6</span>
+              <span>28% CTX</span>
+              <button class="metric-btn" id="headDiffBtn">3 FILES · +42/-11</button>
+            </div>
+          </div>
+
+          <div class="transcript-wrap">
+            <!-- Conversation -->
+            <div class="transcript" id="chatView">
+              <div class="user-msg">帮我检查 gui/src/Theme.h 里的浅色强调色，并给代码块加上基础语法高亮。</div>
+
+              <div class="reasoning open">
+                <button class="reason-head" onclick="this.parentElement.classList.toggle('open')">
+                  <span>› THINKING · 1.4s · 312 TOK</span>
+                </button>
+                <div class="reason-body">
+                  已定位到 Theme.h 中的令牌定义；可通过 TextSpan 对代码块关键字与字符串进行轻量着色。
+                </div>
+              </div>
+
+              <div class="tool-timeline">
+                <div class="tool-item">
+                  <button class="tool-head" onclick="this.parentElement.classList.toggle('open')">
+                    <span class="tool-verb">GREP</span>
+                    <span class="tool-target">darkAccent in gui/src/Theme.h</span>
+                    <span class="tool-stat"><span style="color:var(--led-green);">✓</span> 18ms</span>
+                  </button>
+                  <div class="tool-body"><div class="diff-line ctx">gui/src/Theme.h:232: t.darkAccent = ECDI::Color::FromRGBA8(40, 40, 46, 255);</div></div>
+                </div>
+
+                <div class="tool-item open">
+                  <button class="tool-head" onclick="this.parentElement.classList.toggle('open')">
+                    <span class="tool-verb">EDIT</span>
+                    <span class="tool-target">gui/src/Theme.h</span>
+                    <span class="tool-stat"><span style="color:var(--led-green);">+2</span> <span style="color:var(--led-red);">-2</span></span>
+                  </button>
+                  <div class="tool-body">
+                    <div class="diff-line del">-    t.darkAccent = ECDI::Color::FromRGBA8(40, 40, 46, 255);</div>
+                    <div class="diff-line add">+    t.darkAccent = ECDI::Color::FromRGBA8(17, 17, 19, 255);</div>
+                  </div>
+                </div>
+
+                <div class="tool-item">
+                  <button class="tool-head" onclick="this.parentElement.classList.toggle('open')">
+                    <span class="tool-verb">RUN</span>
+                    <span class="tool-target">cmake --build gui/build --target ecdi-gui</span>
+                    <span class="tool-stat" id="runToolStat"><span style="color:var(--led-green);">✓</span> 1.8s</span>
+                  </button>
+                  <div class="tool-body"><div class="diff-line ctx">[2/2] Linking CXX executable ecdi-gui.exe</div></div>
+                </div>
+              </div>
+
+              <div class="assistant-msg">
+                <h3>已完成极简令牌与代码块高亮</h3>
+                <p>已在 <span class="inline-code">gui/src/Theme.h</span> 收敛黑白对比阶梯，并在 <span class="inline-code">BuildCodeBlockWidget</span> 接入高对比度语法着色：</p>
+
+                <div class="code-card">
+                  <div class="code-head">
+                    <span>C++</span>
+                    <button class="copy-btn" data-copy>COPY</button>
+                  </div>
+                  <pre class="code-pre"><span class="cm">// Swiss Monochrome: high-contrast ink + single-point signal</span>
+<span class="kw">const</span> ECDI::Color ink = harness::kDarkInk;
+<span class="kw">if</span> (isRunning) statusDot-&gt;SetColor(<span class="st">"#2563EB"</span>);</pre>
+                </div>
+
+                <div class="turn-foot">
+                  <button class="copy-btn" data-copy>COPY</button>
+                  <span>·</span>
+                  <span>4.1s · 1,240 TOK</span>
+                </div>
+              </div>
+
+              <!-- Ask Gate -->
+              <div class="ask-card" id="askCard">
+                <div class="ask-head" id="askTitle">PERMISSION REQUIRED · RUN_COMMAND</div>
+                <div class="ask-q">允许执行 <span class="inline-code">python tools/regress.py --theme-probe</span> 以验证黑白主题基线？</div>
+                <div class="ask-actions" id="askActions">
+                  <button class="btn-allow" id="btnAllow">允许</button>
+                  <button class="btn-deny" id="btnDeny">拒绝</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Empty State: Swiss Editorial Grid -->
+            <div class="empty-state hidden" id="emptyView">
+              <div class="swiss-emblem">
+                <svg width="16" height="16" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6">
+                  <path d="M2.5 4L6 7.5L2.5 11"/><line x1="7.5" y1="11" x2="11.5" y2="11"/>
+                </svg>
+              </div>
+              <h1 class="empty-title">开始新的工程会话</h1>
+              <div class="empty-readout">WORKSPACE: ECDI_fake_harness &nbsp;|&nbsp; MODEL: claude-sonnet-4.6 &nbsp;|&nbsp; MODE: ASK</div>
+              <div class="empty-grid">
+                <div class="suggest-cell" data-start-chat>
+                  <span class="cell-idx">01</span>
+                  <span class="cell-title">梳理工作区结构</span>
+                  <span class="cell-desc">分析 core 与 gui 模块职责及最近改动</span>
+                </div>
+                <div class="suggest-cell" data-start-chat>
+                  <span class="cell-idx">02</span>
+                  <span class="cell-title">优化界面视觉令牌</span>
+                  <span class="cell-desc">检查 Theme.h 对比度并统一控件圆角</span>
+                </div>
+                <div class="suggest-cell" data-start-chat>
+                  <span class="cell-idx">03</span>
+                  <span class="cell-title">运行回归探针</span>
+                  <span class="cell-desc">执行 regress.py 核对布局与重绘基线</span>
+                </div>
+                <div class="suggest-cell" data-start-chat>
+                  <span class="cell-idx">04</span>
+                  <span class="cell-title">审查协议规范</span>
+                  <span class="cell-desc">对照 PROTOCOL.md 检查 GUI 事件处理</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Bottom Dock -->
+          <div class="bottom-dock">
+            <div class="dock-inner">
+              <div class="todo-bar" id="todoBar">
+                <button class="todo-head" onclick="document.getElementById('todoBar').classList.toggle('open')">
+                  <span>TASKS [2/4]</span>
+                  <div class="todo-prog"><div class="todo-prog-fill"></div></div>
+                </button>
+                <div class="todo-list">
+                  <div style="color:var(--muted);text-decoration:line-through;">[x] 定位 Theme.h 对比度令牌</div>
+                  <div style="color:var(--muted);text-decoration:line-through;">[x] 补充 UiKit.h 矢量图标集</div>
+                  <div>[~] 接入代码块 TextSpan 语法高亮</div>
+                  <div>[ ] 运行 tools/regress.py 回归验证</div>
+                </div>
+              </div>
+
+              <!-- Popups -->
+              <div class="popup" id="modelPopup" style="left: 32px;">
+                <button class="pop-item selected" data-model="claude-sonnet-4.6"><span>claude-sonnet-4.6</span><span>✓</span></button>
+                <button class="pop-item" data-model="gpt-5.2-codex"><span>gpt-5.2-codex</span><span></span></button>
+                <button class="pop-item" data-model="gemini-3-pro"><span>gemini-3-pro</span><span></span></button>
+              </div>
+              <div class="popup" id="thinkPopup" style="left: 165px;">
+                <button class="pop-item" data-think="关闭"><span>关闭</span><span></span></button>
+                <button class="pop-item selected" data-think="中"><span>中</span><span>✓</span></button>
+                <button class="pop-item" data-think="高"><span>高</span><span></span></button>
+              </div>
+              <div class="popup" id="modePopup" style="left: 240px;">
+                <button class="pop-item selected" data-mode="ask" data-led="amber" data-label="ASK · 需确认"><span>ASK · 需确认</span><span>✓</span></button>
+                <button class="pop-item" data-mode="edit" data-led="blue" data-label="EDIT · 自动写"><span>EDIT · 自动写</span><span></span></button>
+                <button class="pop-item" data-mode="plan" data-led="green" data-label="PLAN · 规划"><span>PLAN · 规划</span><span></span></button>
+                <button class="pop-item" data-mode="auto" data-led="red" data-label="AUTO · 全自动"><span>AUTO · 全自动</span><span></span></button>
+              </div>
+
+              <div class="composer-card">
+                <textarea class="composer-input" rows="1" placeholder="输入问题或指令…（Enter 发送 · Shift+Enter 换行）"></textarea>
+                <div class="composer-bar">
+                  <button class="ghost-chip" title="导入文件">+</button>
+                  <button class="ghost-chip" id="modelChip"><span id="modelChipText">claude-sonnet-4.6</span><span>⌄</span></button>
+                  <button class="ghost-chip" id="thinkChip"><span id="thinkChipText">思考: 中</span><span>⌄</span></button>
+                  <button class="ghost-chip" id="modeChip">
+                    <span class="led amber" id="modeLed"></span>
+                    <span id="modeChipText">ASK · 需确认</span>
+                    <span>⌄</span>
+                  </button>
+                  <button class="send-btn" id="sendBtn" title="发送">
+                    <svg id="sendIcon" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.7"><line x1="7" y1="11.5" x2="7" y2="2.5"/><path d="M3.5 6L7 2.5L10.5 6"/></svg>
+                    <svg id="stopIcon" width="12" height="12" viewBox="0 0 12 12" fill="currentColor" style="display:none"><rect x="2" y="2" width="8" height="8" rx="1"/></svg>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </main>
+
+        <!-- Right Inspector -->
+        <aside class="inspector" id="inspector">
+          <div class="insp-sec">
+            <div class="insp-head"><span>CHANGES</span><span>3 FILES</span></div>
+            <div class="file-row"><span class="file-name">gui/src/Theme.h</span><span style="color:var(--led-green);">+14</span><span style="color:var(--led-red);">-6</span></div>
+            <div class="file-row"><span class="file-name">gui/src/UiKit.h</span><span style="color:var(--led-green);">+20</span><span style="color:var(--led-red);">-2</span></div>
+            <div class="file-row"><span class="file-name">gui/src/AppTranscript.cpp</span><span style="color:var(--led-green);">+8</span><span style="color:var(--led-red);">-3</span></div>
+          </div>
+
+          <div class="insp-sec">
+            <div class="insp-head"><span>CONTEXT</span><span>28%</span></div>
+            <div class="bar-row"><span style="width:32px;color:var(--muted);">IN</span><div class="bar-track"><div class="bar-fill" style="width:42%"></div></div><span>44.2k</span></div>
+            <div class="bar-row"><span style="width:32px;color:var(--muted);">OUT</span><div class="bar-track"><div class="bar-fill" style="width:18%"></div></div><span>11.8k</span></div>
+          </div>
+
+          <div class="insp-sec">
+            <div class="insp-head"><span>TELEMETRY</span></div>
+            <div class="bar-row"><span class="led"></span><span>MCP: filesystem</span></div>
+            <div class="bar-row"><span class="led"></span><span>PROTOCOL: v7 OK</span></div>
+          </div>
+        </aside>
+      </div>
+    </div>
+  </div>
+
+<script>
+(function () {
+  const root = document.documentElement;
+  const sidebar = document.getElementById('sidebar');
+  const inspector = document.getElementById('inspector');
+  const chatView = document.getElementById('chatView');
+  const emptyView = document.getElementById('emptyView');
+
+  function setGroupActive(attr, val) {
+    document.querySelectorAll(`[${attr}]`).forEach(btn => {
+      btn.classList.toggle('active', btn.getAttribute(attr) === val);
+    });
+  }
+
+  function applyTheme(t) {
+    root.setAttribute('data-theme', t);
+    setGroupActive('data-demo-theme', t);
+  }
+  document.querySelectorAll('[data-demo-theme]').forEach(b => {
+    b.addEventListener('click', () => applyTheme(b.getAttribute('data-demo-theme')));
+  });
+  document.getElementById('btnThemeInApp').addEventListener('click', () => {
+    applyTheme(root.getAttribute('data-theme') === 'light' ? 'dark' : 'light');
+  });
+
+  function applyView(v) {
+    const isEmpty = v === 'empty';
+    chatView.classList.toggle('hidden', isEmpty);
+    emptyView.classList.toggle('hidden', !isEmpty);
+    setGroupActive('data-demo-view', v);
+  }
+  document.querySelectorAll('[data-demo-view]').forEach(b => {
+    b.addEventListener('click', () => applyView(b.getAttribute('data-demo-view')));
+  });
+  document.querySelectorAll('[data-start-chat]').forEach(c => {
+    c.addEventListener('click', () => applyView('chat'));
+  });
+
+  function applyInspector(on) {
+    inspector.classList.toggle('hidden', !on);
+    setGroupActive('data-demo-insp', on ? 'on' : 'off');
+  }
+  document.querySelectorAll('[data-demo-insp]').forEach(b => {
+    b.addEventListener('click', () => applyInspector(b.getAttribute('data-demo-insp') === 'on'));
+  });
+  document.getElementById('btnInspector').addEventListener('click', () => {
+    applyInspector(inspector.classList.contains('hidden'));
+  });
+  document.getElementById('headDiffBtn').addEventListener('click', () => applyInspector(true));
+
+  document.getElementById('btnSidebar').addEventListener('click', () => {
+    sidebar.classList.toggle('hidden');
+  });
+
+  document.querySelectorAll('.sess-row').forEach(row => {
+    row.addEventListener('click', (e) => {
+      if (e.target.closest('.sess-act-btn')) return;
+      document.querySelectorAll('.sess-row').forEach(r => r.classList.remove('active'));
+      row.classList.add('active');
+      document.getElementById('convTitle').textContent = row.getAttribute('data-title');
+    });
+  });
+
+  function applyRunState(state) {
+    const running = state === 'running';
+    document.getElementById('topLed').classList.toggle('running', running);
+    document.getElementById('topLedText').textContent = running ? 'RUNNING' : 'IDLE';
+    document.getElementById('sendBtn').classList.toggle('stop', running);
+    document.getElementById('sendIcon').style.display = running ? 'none' : 'block';
+    document.getElementById('stopIcon').style.display = running ? 'block' : 'none';
+    document.getElementById('runToolStat').innerHTML = running
+      ? '<span style="color:var(--led-blue);">◌</span> running'
+      : '<span style="color:var(--led-green);">✓</span> 1.8s';
+    setGroupActive('data-demo-run', state);
+  }
+  document.querySelectorAll('[data-demo-run]').forEach(b => {
+    b.addEventListener('click', () => applyRunState(b.getAttribute('data-demo-run')));
+  });
+
+  const askCard = document.getElementById('askCard');
+  const askTitle = document.getElementById('askTitle');
+  const askActions = document.getElementById('askActions');
+  function resolveAsk(allowed) {
+    askCard.classList.add('resolved');
+    askTitle.textContent = allowed ? 'ALLOWED · RUN_COMMAND' : 'DENIED · RUN_COMMAND';
+    askActions.innerHTML = '<span style="font-size:12px;color:var(--muted);">已记录本次决策</span><button class="ask-reset" id="btnAskReset">重置</button>';
+    document.getElementById('btnAskReset').addEventListener('click', resetAsk);
+  }
+  function resetAsk() {
+    askCard.classList.remove('resolved');
+    askTitle.textContent = 'PERMISSION REQUIRED · RUN_COMMAND';
+    askActions.innerHTML = '<button class="btn-allow" id="btnAllow">允许</button><button class="btn-deny" id="btnDeny">拒绝</button>';
+    document.getElementById('btnAllow').addEventListener('click', () => resolveAsk(true));
+    document.getElementById('btnDeny').addEventListener('click', () => resolveAsk(false));
+  }
+  document.getElementById('btnAllow').addEventListener('click', () => resolveAsk(true));
+  document.getElementById('btnDeny').addEventListener('click', () => resolveAsk(false));
+
+  const popups = ['modelPopup', 'thinkPopup', 'modePopup'];
+  function closePopups() {
+    popups.forEach(id => document.getElementById(id).classList.remove('open'));
+  }
+  function bindPopup(chipId, popupId) {
+    document.getElementById(chipId).addEventListener('click', (e) => {
+      e.stopPropagation();
+      const pop = document.getElementById(popupId);
+      const wasOpen = pop.classList.contains('open');
+      closePopups();
+      if (!wasOpen) pop.classList.add('open');
+    });
+  }
+  bindPopup('modelChip', 'modelPopup');
+  bindPopup('thinkChip', 'thinkPopup');
+  bindPopup('modeChip', 'modePopup');
+  document.addEventListener('click', closePopups);
+
+  document.querySelectorAll('#modelPopup .pop-item').forEach(item => {
+    item.addEventListener('click', () => {
+      document.querySelectorAll('#modelPopup .pop-item').forEach(i => { i.classList.remove('selected'); i.lastElementChild.textContent = ''; });
+      item.classList.add('selected');
+      item.lastElementChild.textContent = '✓';
+      const m = item.getAttribute('data-model');
+      document.getElementById('modelChipText').textContent = m;
+      document.getElementById('headModelText').textContent = m;
+    });
+  });
+
+  document.querySelectorAll('#thinkPopup .pop-item').forEach(item => {
+    item.addEventListener('click', () => {
+      document.querySelectorAll('#thinkPopup .pop-item').forEach(i => { i.classList.remove('selected'); i.lastElementChild.textContent = ''; });
+      item.classList.add('selected');
+      item.lastElementChild.textContent = '✓';
+      document.getElementById('thinkChipText').textContent = '思考: ' + item.getAttribute('data-think');
+    });
+  });
+
+  document.querySelectorAll('#modePopup .pop-item').forEach(item => {
+    item.addEventListener('click', () => {
+      document.querySelectorAll('#modePopup .pop-item').forEach(i => { i.classList.remove('selected'); i.lastElementChild.textContent = ''; });
+      item.classList.add('selected');
+      item.lastElementChild.textContent = '✓';
+      document.getElementById('modeLed').className = 'led ' + item.getAttribute('data-led');
+      document.getElementById('modeChipText').textContent = item.getAttribute('data-label');
+    });
+  });
+
+  document.querySelectorAll('[data-copy]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const prev = btn.textContent;
+      btn.textContent = 'COPIED';
+      setTimeout(() => { btn.textContent = prev; }, 1500);
+    });
+  });
+})();
+</script>
+</body>
+</html>

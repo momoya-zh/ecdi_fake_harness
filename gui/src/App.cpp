@@ -492,7 +492,7 @@ bool HarnessApp::HandleGlobalKeyDown(const ECDI::KeyDownEvent& event) {
         if (key == ECDI::KeyCode::Y || key == ECDI::KeyCode::N) {
             const char* ans = (key == ECDI::KeyCode::Y) ? "allow" : "deny";
             for (RowRec& r : m_sess->rows) {
-                if (r.ask && r.askId == m_dockedAskId && r.answer.empty()) {
+                if (r.ask && !r.askClarify && !r.askPlanCard && r.askId == m_dockedAskId && r.answer.empty()) {
                     MarkAnswered(r, ans);
                     return true;
                 }

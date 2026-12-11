@@ -337,10 +337,10 @@ func TestToolDefs_RootToolsWithSchemas(t *testing.T) {
 	//   数量断言在加工具时只会红一次然后被顺手改大，逐名枚举才会逼改的人
 	//   回答「这件工具该不该给根代理（agents 关的那一臂）」。
 	defs := toolDefsFor(false, 0)
-	want := map[string]bool{"read_file": false, "list_dir": false, "find_files": false, "grep": false,
+	want := map[string]bool{"read_file": false, "read_image": false, "list_dir": false, "find_files": false, "grep": false,
 		"write_file": false, "edit_file": false, "run_command": false,
 		"job_output": false, "job_kill": false, "job_list": false,
-		"todo_write": false}
+		"todo_write": false, "ask_user": false, "web_fetch": false}
 	for _, d := range defs {
 		if _, ok := want[d.Name]; !ok {
 			t.Errorf("多出未预期的工具 %q", d.Name)

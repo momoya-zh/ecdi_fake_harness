@@ -1,7 +1,7 @@
 # Harness GUI 设计系统规范（Fluent 2 × Material 3 混合语义体系）
 
 > **适用范围**：`gui/src/**` 全部桌面界面、主题令牌、组件封装与后续界面原型。
-> **文档状态**：v1.0（2026-11-15 基于现有 `Theme.h` / `UiKit.h` / `AppInternal.h` / `docs/variant-c-ecdi-mapping.md` 实盘代码收敛）。
+> **文档状态**：v2.1（2026-12-11 采纳风格 1「Slate + Indigo · 精致工程工作台」第一至三阶段，含代码块 `TextSpan` 语法着色令牌、工具语义图标与左轨、工作区卡片、会话头 Diff 汇总胶囊与右栏「变更文件」卡）。
 > **核心铁律**：本规范建立在 **ECDI 现有绘图原语** 之上，不假设引擎新增阴影、渐变、模糊材质或任意矢量路径能力；任何新增控件不得破坏 `CountingPanel` 重绘基线与 `regress.py` 探针读数。
 
 ---
@@ -51,14 +51,17 @@
 
 | 规范 Token | 语义说明 | Dark (RGBA8) | Light (RGBA8 / Hex) | 现有代码映射 (`Theme.h`) |
 |---|---|---|---|---|
-| **Color.Accent** | 强调色、活跃标记、分割条悬停高亮（浅色统一极简炭灰，深色冷蓝） | `(110, 160, 255, 255)` | `(40, 40, 46, 255)` `#28282e` | `kDarkAccent` / `kRunDark` |
-| **Color.OnAccent.Text** | 浅底/透明底上的强调文字链接 | `(205, 222, 255, 255)` | `(40, 40, 46, 255)` `#28282e` | `kAccentInk` |
-| **Color.PrimaryBtn** | 主操作按钮填充（发送 / 确认，两主题统一高对比极简中性风） | `(236, 236, 238, 255)` | `(24, 24, 27, 255)` `#18181b` | `kBtnPrimary` |
-| **Color.PrimaryBtn.Hover** | 主操作按钮悬停态 | `(255, 255, 255, 255)` | `(55, 55, 60, 255)` `#37373c` | `kBtnPrimaryHover` |
-| **Color.PrimaryBtn.Pressed** | 主操作按钮按下态 | `(200, 200, 205, 255)` | `(10, 10, 12, 255)` `#0a0a0c` | `kBtnPrimaryPressed` |
-| **Color.OnPrimaryBtn** | 主操作按钮前景文字（必须满足 ≥ 4.5:1） | `(20, 20, 22, 255)` | `(255, 255, 255, 255)` `#ffffff` | `kBtnPrimaryInk` |
-| **Color.OnSurface.Primary** | 正文、标题、输入框文本（Light 下对比度 > 15:1） | `(236, 236, 238, 255)` | `(32, 32, 36, 255)` `#202024` | `kDarkInk` |
-| **Color.OnSurface.Secondary** | 次要信息、时间戳、分组标题、常规图标（Light ≥ 4.5:1） | `(150, 150, 158, 255)` | `(105, 105, 113, 255)` `#696971` | `kDarkMuted` |
+| **Color.Accent** | 强调色、活跃标记、分割条悬停高亮（Slate + Indigo） | `(109, 132, 255, 255)` `#6d84ff` | `(79, 99, 231, 255)` `#4f63e7` | `kDarkAccent` / `kRunDark` |
+| **Color.OnAccent.Text** | 浅底/透明底上的强调文字链接 | `(183, 197, 255, 255)` | `(59, 76, 192, 255)` | `kAccentInk` |
+| **Color.PrimaryBtn** | 主操作按钮填充（发送 / 确认） | `(109, 132, 255, 255)` `#6d84ff` | `(79, 99, 231, 255)` `#4f63e7` | `kBtnPrimary` |
+| **Color.PrimaryBtn.Hover** | 主操作按钮悬停态 | `(130, 150, 255, 255)` | `(63, 82, 214, 255)` | `kBtnPrimaryHover` |
+| **Color.PrimaryBtn.Pressed** | 主操作按钮按下态 | `(88, 110, 232, 255)` | `(50, 67, 194, 255)` | `kBtnPrimaryPressed` |
+| **Color.OnPrimaryBtn** | 主操作按钮前景文字（必须满足 ≥ 4.5:1） | `(255, 255, 255, 255)` `#ffffff` | `(255, 255, 255, 255)` `#ffffff` | `kBtnPrimaryInk` |
+| **Color.OnSurface.Primary** | 正文、标题、输入框文本（Light 下对比度 > 15:1） | `(232, 236, 244, 255)` | `(26, 29, 38, 255)` `#1a1d26` | `kDarkInk` |
+| **Color.OnSurface.Secondary** | 次要信息、时间戳、分组标题、常规图标（Light ≥ 4.5:1） | `(139, 147, 167, 255)` | `(100, 107, 125, 255)` `#646b7d` | `kDarkMuted` |
+| **Color.Accent.Soft** | 强调浅底与描边（新建会话 / 建议卡悬停 / edit 胶囊） | `(29, 37, 66, 255)` / 框 `(50, 65, 120, 255)` | `(238, 240, 255, 255)` / 框 `(212, 218, 255, 255)` | `kAccentSoft` / `kAccentBorder` |
+| **Color.Success.Soft** | 成功浅底与描边（plan 胶囊 / 通过态） | `(20, 43, 34, 255)` / 框 `(36, 87, 65, 255)` | `(234, 247, 240, 255)` / 框 `(188, 227, 206, 255)` | `kOkSoft` / `kOkBorder` |
+| **Color.Error.Soft** | 错误浅底与描边（auto 高危胶囊 / 失败态） | `(45, 24, 26, 255)` / 框 `(99, 45, 50, 255)` | `(253, 240, 240, 255)` / 框 `(242, 196, 196, 255)` | `kErrSoft` / `kErrBorder` |
 | **Color.OnSurface.Disabled** | 禁用按钮与不可交互文本 | `(100, 100, 108, 255)` | `(170, 170, 178, 255)` | `kBtnDisabledInk` |
 
 ### 3.2 对话与决策语义色（Conversation & Decision）
@@ -151,7 +154,7 @@
 ### 6.1 手绘几何图标契约（`UiKit.h`）
 * **统一规格**：以控件中心为原点、`14×14px` 视觉框、`1.0f` 线宽，仅使用 `DrawLine` / `DrawArc` / `DrawRoundedRect`。
 * **配色响应**：图标前景色跟随按钮状态——常态 `Color.OnSurface.Secondary`（`kDarkMuted`）、悬停 `Color.OnSurface.Primary`（`kDarkInk`）、禁用 `Color.OnSurface.Disabled`（`kBtnDisabledInk`）。
-* **已有标准图标集**：`Hamburger`、`PanelLeft`、`PanelRight`、`Share`、`Dots`、`Sun`、`Moon`、`ChevronDown`、`Plus`、`FileBadge`。禁止再往 UI 中插入 Unicode 符号（如 `⚙`、`⋯`、`📄`）作图标。
+* **已有标准图标集**：`Hamburger`、`PanelLeft`、`PanelRight`、`Share`、`Dots`、`Sun`、`Moon`、`ChevronDown`、`Plus`、`Expand`、`Brand`、`Folder`、`Search`、`File`、`Edit`、`Terminal`、`Shield`、`Settings`、`Copy`、`Send`、`Stop`、`FileBadge`。禁止再往 UI 中插入 Unicode 符号（如 `⚙`、`⋯`、`📄`）作图标。
 
 ### 6.2 微交互与状态文法（Fluent 2 Grammar）
 * **Focus（焦点表达）**：关闭 ECDI 默认的点线焦点框（`SetShowFocusRect(false)`），改用 **`1px` `Stroke.Focus`（`kDarkAccent`）实线外框变色**（已在 `ComposerBox` 落地），兼顾无障碍可辨识度与界面干净度。

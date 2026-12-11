@@ -252,13 +252,20 @@ void HarnessApp::BuildSidebar(ECDI::Panel& main) {
     side->SetLayout(std::make_unique<ECDI::VerticalLayout>(harness::kRowGapSide, true,
                                                            harness::kSidebarPad));
 
-    auto newSess = std::make_unique<ECDI::Button>("＋ 新建会话");
+    auto newSess = std::make_unique<uikit::IconTextButton>(
+        uikit::Icon::Plus, "新建会话", "新建会话（Ctrl+N）",
+        [this](uikit::TipButton* tb) { ShowTooltipFor(tb, tb->tip()); },
+        [this](uikit::TipButton*) { HideTooltip(); },
+        0.88f, 6.0f, 10.0f);
     newSess->SetTextColor(kAccentInk);
     newSess->SetStyle(ECDI::ButtonStyleOverride{
-        .background = kUserBg,            // --accent-soft 与 user 气泡同值 #263449
-        .border = harness::kDarkAccent,
+        .background = kAccentSoft,
+        .border = kAccentBorder,
         .borderWidth = 1.0f,
-        .cornerRadius = kRadiusBtn});
+        .cornerRadius = kRadiusBtn,
+        .pressedBackground = kUserBorder,
+        .hoverBackground = kAccentBorder,
+        .textAlignment = ECDI::TextAlignment::Center});
     newSess->SetSize(172, 32);
     newSess->SetFont(harness::SansFont(harness::kFontBody));
     newSess->SetOnClick([this] {
@@ -277,19 +284,33 @@ void HarnessApp::BuildSidebar(ECDI::Panel& main) {
     side->AddChild(SidebarSectionSpacer());
     AddLine(*side, "工作区", kDarkMuted, true, 172, harness::kFontMicro);
     {
+        auto wsCard = std::make_unique<ECDI::Panel>();
+        m_hud.workspaceCard = wsCard.get();
+        wsCard->SetSize(172, 92);
+        wsCard->SetStyle(ECDI::PanelStyleOverride{
+            .background = kCardBg,
+            .cornerRadius = 8.0f,
+            .borderWidth = 1.0f,
+            .borderColor = kLine});
+        wsCard->SetLayout(std::make_unique<ECDI::VerticalLayout>(4, true, 8));
+
         auto path = std::make_unique<ECDI::Label>("等待 core 确认实际路径");
         m_hud.workspacePath = path.get();
         path->SetTextColor(kDarkInk);
         path->SetFont(harness::MonoFont(12.0f));
         path->SetWordWrap(true);
-        path->SetSize(172, 34);
-        side->AddChild(std::move(path));
+        path->SetSize(156, 28);
+        wsCard->AddChild(std::move(path));
 
-        auto status = uikit::Label("未连接", 172, 14, kDarkMuted, harness::kFontMicro);
+        auto status = uikit::Label("未连接", 156, 16, kDarkMuted, harness::kFontMicro);
         m_hud.workspaceStatus = status.get();
-        side->AddChild(std::move(status));
+        wsCard->AddChild(std::move(status));
 
-        auto pick = std::make_unique<ECDI::Button>("选择文件夹…");
+        auto pick = std::make_unique<uikit::IconTextButton>(
+            uikit::Icon::Folder, "选择文件夹…", "切换工作区目录",
+            [this](uikit::TipButton* tb) { ShowTooltipFor(tb, tb->tip()); },
+            [this](uikit::TipButton*) { HideTooltip(); },
+            0.85f, 6.0f, 10.0f);
         m_hud.workspacePick = pick.get();
         pick->SetTextColor(kDarkInk);
         pick->SetFont(harness::SansFont(harness::kFontSmall));
@@ -298,10 +319,13 @@ void HarnessApp::BuildSidebar(ECDI::Panel& main) {
             .border = kLine,
             .borderWidth = 1.0f,
             .cornerRadius = kRadiusBtn,
-            .hoverBackground = kToolHeaderHover});
-        pick->SetSize(172, 26);
+            .hoverBackground = kToolHeaderHover,
+            .textAlignment = ECDI::TextAlignment::Center});
+        pick->SetSize(156, 24);
         pick->SetOnClick([this] { ChooseWorkspaceFolder(); });
-        side->AddChild(std::move(pick));
+        wsCard->AddChild(std::move(pick));
+
+        side->AddChild(std::move(wsCard));
     }
 
     // ★★ Step 1（2026-10-19）：会话列表替换掉此前**单行硬编码**的会话条目。
@@ -416,11 +440,12 @@ void HarnessApp::BuildSidebar(ECDI::Panel& main) {
         // ★ 2026-12-02：把原静态「本地工作区」身份行改为真实设置入口，保持 35px
         //   容器高以守住 880×460 最小窗纵向预算。
         auto row = uikit::Row(172, 35, 0, 3, true);
-        auto settingsEntry = std::make_unique<uikit::TipButton>(
-            "连接设置 · Ctrl+,",
+        auto settingsEntry = std::make_unique<uikit::IconTextButton>(
+            uikit::Icon::Settings, "连接设置 · Ctrl+,",
             "打开提供商与模型连接设置（Ctrl+,）",
             [this](uikit::TipButton* tb) { ShowTooltipFor(tb, tb->tip()); },
-            [this](uikit::TipButton*) { HideTooltip(); });
+            [this](uikit::TipButton*) { HideTooltip(); },
+            0.85f, 6.0f, 10.0f);
         settingsEntry->SetStretch(1);
         settingsEntry->SetSize(166, 29);
         settingsEntry->SetFont(harness::SansFont(harness::kFontSmall));
@@ -453,15 +478,15 @@ void HarnessApp::BuildConversationHead() {
         auto head = std::make_unique<uikit::EdgePanel>(
             m_options.probeContrast ? kProbeBg : kLine,
             uikit::EdgePanel::Edges{.bottom = true});
-        head->SetSize(600, 60);
+        head->SetSize(600, 52);
         head->SetStyle(ECDI::PanelStyleOverride{
             .background = m_options.probeContrast ? kProbeBg : kContentBg,
             .borderWidth = 0.0f});
-        head->SetLayout(std::make_unique<ECDI::HorizontalLayout>(8, true, 8));
+        head->SetLayout(std::make_unique<ECDI::HorizontalLayout>(8, true, 6));
 
         // 标题（拉丁 = 夹具名，可用 Semibold 出口）+ 元信息
         auto titles = std::make_unique<ECDI::Panel>();
-        titles->SetSize(300, 44);
+        titles->SetSize(300, 40);
         titles->SetLayout(std::make_unique<ECDI::VerticalLayout>(2, false, 0));
         {
             auto h1 = std::make_unique<ECDI::Label>(ConversationTitle());
@@ -472,7 +497,7 @@ void HarnessApp::BuildConversationHead() {
             //   两链不同 face ⇒ 中文串绝不能用。标题目前是「harness 会话」混排串，
             //   **故意不用 SemiFont**（见 Theme.h 里那条硬约束的注释）。
             h1->SetFont(harness::SansFont(harness::kFontTitle));
-            h1->SetSize(300, 22);
+            h1->SetSize(300, 20);
             titles->AddChild(std::move(h1));
             auto sub = std::make_unique<ECDI::Label>(ConversationSubtitle());
             m_hud.convSub = sub.get();
@@ -481,13 +506,37 @@ void HarnessApp::BuildConversationHead() {
             sub->SetSize(m_devMode ? 300 : 480, 18);
             titles->AddChild(std::move(sub));
         }
-        titles->SetSize(m_devMode ? 300 : 480, 44);
+        titles->SetSize(m_devMode ? 300 : 480, 40);
         head->AddChild(std::move(titles));
 
         auto grow = std::make_unique<ECDI::Panel>();
         grow->SetStretch(1);
         grow->SetSize(10, 10);
         head->AddChild(std::move(grow));
+
+        auto diffChip = std::make_unique<uikit::TipButton>(
+            "", "查看本次会话变更文件（切换右栏）",
+            [this](uikit::TipButton* tb) { ShowTooltipFor(tb, tb->tip()); },
+            [this](uikit::TipButton*) { HideTooltip(); });
+        m_hud.convDiffChip = diffChip.get();
+        diffChip->SetSize(96, 24);
+        diffChip->SetFont(harness::MonoFont(12.0f));
+        diffChip->SetTextColor(kAccentInk);
+        diffChip->SetStyle(ECDI::ButtonStyleOverride{
+            .background = kPanel2,
+            .border = kLine,
+            .borderWidth = 1.0f,
+            .cornerRadius = 7.0f,
+            .pressedBackground = kAccentBorder,
+            .hoverBackground = kAccentSoft});
+        diffChip->SetOnClick([this] {
+            ToggleInspector();
+            if (m_window && m_promptBar) {
+                m_window->SetFocusedWidget(m_promptBar->input());
+            }
+        });
+        diffChip->SetVisible(false);
+        head->AddChild(std::move(diffChip));
 
         // ★★ L2 持久化：只读会话顶部「继续」按钮
         auto contBtn = std::make_unique<uikit::TipButton>(
@@ -891,6 +940,7 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildSettingsSheet() {
                     if (m_hud.settingsProviderId) m_hud.settingsProviderId->SetText("");
                     if (m_hud.settingsProviderName) m_hud.settingsProviderName->SetText("");
                     m_hud.settingsBase->SetText("");
+                    if (m_hud.settingsApiFormat) m_hud.settingsApiFormat->SetText("openai-chat");
                     m_hud.settingsModel->SetText("");
                     if (m_hud.settingsContext) m_hud.settingsContext->SetText("");
                     if (m_hud.settingsMaxOut) m_hud.settingsMaxOut->SetText("");
@@ -1040,8 +1090,10 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildSettingsSheet() {
         addInput(&m_hud.settingsProviderName, false);
         // ★ 无 placeholder：TextBox 没有 Placeholder API（ENTER-SEND 起登记的
         //   已知缺口），字段含义由上方 Label 承担——不去发明第二套提示机制。
-        addLabel("Base URL（OpenAI 兼容端点根，如 https://api.deepseek.com/v1）");
+        addLabel("Base URL（端点根，如 https://api.deepseek.com/v1 或 https://api.anthropic.com）");
         addInput(&m_hud.settingsBase, false);
+        addPresetRow("协议格式（openai-chat / openai-responses / anthropic）",
+                     &m_hud.settingsApiFormat, {"openai-chat", "openai-responses", "anthropic"});
         addLabel("模型名（如 deepseek-flash / glm-5.2 / u2-flash）");
         addInput(&m_hud.settingsModel, false);
         addPresetRow("上下文容量挡位（token）", &m_hud.settingsContext,
@@ -1418,6 +1470,7 @@ void HarnessApp::BuildDockedAskBar() {
         .borderWidth = 0.0f,
         .borderColor = kAskBorder});
     auto badgeLbl = std::make_unique<ECDI::Label>("等待确认");
+    m_hud.dockedAskBadgeLbl = badgeLbl.get();
     badgeLbl->SetTextColor(kWarnInk);
     badgeLbl->SetFont(harness::SansFont(harness::kFontSmall, 600));
     badgeLbl->SetPosition(8, 1);
@@ -1541,9 +1594,11 @@ void HarnessApp::LayoutDockedAskBar() {
 
     constexpr int btnH = 28;
     const int btnY = (cardH - btnH) / 2;
+    const bool showPermBtns = (m_hud.dockedAskAllow && m_hud.dockedAskAllow->IsVisible()) ||
+                              (m_hud.dockedAskDeny && m_hud.dockedAskDeny->IsVisible());
     const int denyX = cardW - 12 - 60;
     const int allowX = denyX - 6 - 60;
-    const int locateX = allowX - 6 - 64;
+    const int locateX = showPermBtns ? (allowX - 6 - 64) : (cardW - 12 - 64);
     if (m_hud.dockedAskDeny) {
         m_hud.dockedAskDeny->SetSize(60, btnH);
         m_hud.dockedAskDeny->SetPosition(denyX, btnY);
@@ -1688,6 +1743,8 @@ void HarnessApp::BuildInspector(ECDI::Panel& main) {
         kvRow(*card, "执行", &m_hud.probeExec);
         body.AddChild(std::move(card));
     }
+
+    BuildChangesCard(body, kInspRowH);
 
     {
         // 标题收进白卡，与原型 C 的卡片层级一致。上下文环仍保留为评估读数。

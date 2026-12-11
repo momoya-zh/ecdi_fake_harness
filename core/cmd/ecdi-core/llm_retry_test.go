@@ -42,7 +42,7 @@ func TestLLMRetry_TransientErrorsBackoffSchedule(t *testing.T) {
 	}
 
 	var got strings.Builder
-	_, _, err := c.Stream(context.Background(), []chatMessage{{Role: "user", Content: "hi"}}, nil,
+	_, err := c.Stream(context.Background(), []chatMessage{{Role: "user", Content: "hi"}}, nil,
 		func(content, reasoning string) { got.WriteString(content) }, nil)
 	if err != nil {
 		t.Fatalf("预期第 6 次成功，却失败: %v", err)
@@ -84,7 +84,7 @@ func TestLLMRetry_TransientErrorsBackoffSchedule(t *testing.T) {
 		delaysCap = append(delaysCap, d)
 		return nil
 	}
-	if _, _, err := cCap.Stream(context.Background(), []chatMessage{{Role: "user", Content: "hi"}}, nil, nil, nil); err != nil {
+	if _, err := cCap.Stream(context.Background(), []chatMessage{{Role: "user", Content: "hi"}}, nil, nil, nil); err != nil {
 		t.Fatalf("cap 测试失败: %v", err)
 	}
 	wantCap := []time.Duration{
@@ -125,7 +125,7 @@ func TestLLMRetry_TransientErrorsBackoffSchedule(t *testing.T) {
 		delaysRA = append(delaysRA, d)
 		return nil
 	}
-	if _, _, err := cRA.Stream(context.Background(), []chatMessage{{Role: "user", Content: "hi"}}, nil, nil, nil); err != nil {
+	if _, err := cRA.Stream(context.Background(), []chatMessage{{Role: "user", Content: "hi"}}, nil, nil, nil); err != nil {
 		t.Fatalf("Retry-After 测试失败: %v", err)
 	}
 	if len(delaysRA) != 2 || delaysRA[0] != 5*time.Second || delaysRA[1] != 30*time.Second {
@@ -144,7 +144,7 @@ func TestLLMRetry_ExhaustedAfterMaxRetries(t *testing.T) {
 	c := newLLMClient(llmConfig{BaseURL: srv.URL, Model: "deepseek-chat", Key: "k"}, t.Logf)
 	c.retryWait = func(ctx context.Context, d time.Duration) error { return nil }
 
-	_, _, err := c.Stream(context.Background(), []chatMessage{{Role: "user", Content: "hi"}}, nil, nil, nil)
+	_, err := c.Stream(context.Background(), []chatMessage{{Role: "user", Content: "hi"}}, nil, nil, nil)
 	if err == nil {
 		t.Fatal("期望重试耗尽后返回错误")
 	}
@@ -170,7 +170,7 @@ func TestLLMRetry_NonRetryableFailsImmediately(t *testing.T) {
 			retryCalled := 0
 			c.retryWait = func(ctx context.Context, d time.Duration) error { return nil }
 
-			_, _, err := c.Stream(context.Background(), []chatMessage{{Role: "user", Content: "hi"}}, nil, nil,
+			_, err := c.Stream(context.Background(), []chatMessage{{Role: "user", Content: "hi"}}, nil, nil,
 				func(ev llmRetryEvent) { retryCalled++ })
 			if err == nil {
 				t.Fatalf("HTTP %d 应返回错误", code)
@@ -214,7 +214,7 @@ func TestLLMRetry_MidStreamDisconnectDiscardsAndResends(t *testing.T) {
 	c.retryWait = func(ctx context.Context, d time.Duration) error { return nil }
 
 	var retryEvents []llmRetryEvent
-	calls, usage, err := c.Stream(context.Background(), []chatMessage{{Role: "user", Content: "hi"}}, nil, nil,
+	res, err := c.Stream(context.Background(), []chatMessage{{Role: "user", Content: "hi"}}, nil, nil,
 		func(ev llmRetryEvent) { retryEvents = append(retryEvents, ev) })
 	if err != nil {
 		t.Fatalf("中途断流重连应成功，却报错: %v", err)
@@ -222,11 +222,11 @@ func TestLLMRetry_MidStreamDisconnectDiscardsAndResends(t *testing.T) {
 	if len(retryEvents) != 1 || !retryEvents[0].HadPartialOut {
 		t.Fatalf("预期 1 次带 HadPartialOut=true 的重连事件，got %+v", retryEvents)
 	}
-	if len(calls) != 1 || calls[0].ID != "call_ok" || calls[0].Name != "list_dir" || calls[0].Arguments != "{}" {
-		t.Fatalf("工具调用未隔离第一次残缺片: got %+v", calls)
+	if len(res.Calls) != 1 || res.Calls[0].ID != "call_ok" || res.Calls[0].Name != "list_dir" || res.Calls[0].Arguments != "{}" {
+		t.Fatalf("工具调用未隔离第一次残缺片: got %+v", res.Calls)
 	}
-	if usage == nil || usage.PromptTokens != 100 || usage.CompletionTokens != 25 {
-		t.Fatalf("usage 不符: %+v", usage)
+	if res.Usage == nil || res.Usage.PromptTokens != 100 || res.Usage.CompletionTokens != 25 {
+		t.Fatalf("res.Usage 不符: %+v", res.Usage)
 	}
 }
 
@@ -260,7 +260,7 @@ func TestLLMRetry_StreamIdleTimeoutAndKeepAlive(t *testing.T) {
 
 	var retryErrs []string
 	var buf strings.Builder
-	_, _, err := c.Stream(context.Background(), []chatMessage{{Role: "user", Content: "hi"}}, nil,
+	_, err := c.Stream(context.Background(), []chatMessage{{Role: "user", Content: "hi"}}, nil,
 		func(content, reasoning string) { buf.WriteString(content) },
 		func(ev llmRetryEvent) { retryErrs = append(retryErrs, ev.Err.Error()) })
 	if err != nil {
@@ -290,7 +290,7 @@ func TestLLMRetry_StreamIdleTimeoutAndKeepAlive(t *testing.T) {
 	cKA.idleTimeout = 80 * time.Millisecond
 	retriesKA := 0
 	var outKA strings.Builder
-	_, _, err = cKA.Stream(context.Background(), []chatMessage{{Role: "user", Content: "hi"}}, nil,
+	_, err = cKA.Stream(context.Background(), []chatMessage{{Role: "user", Content: "hi"}}, nil,
 		func(content, reasoning string) { outKA.WriteString(content) },
 		func(ev llmRetryEvent) { retriesKA++ })
 	if err != nil {
@@ -317,7 +317,7 @@ func TestLLMRetry_CancelDuringBackoffExitsImmediately(t *testing.T) {
 	}()
 
 	start := time.Now()
-	_, _, err := c.Stream(ctx, []chatMessage{{Role: "user", Content: "hi"}}, nil, nil, nil)
+	_, err := c.Stream(ctx, []chatMessage{{Role: "user", Content: "hi"}}, nil, nil, nil)
 	elapsed := time.Since(start)
 
 	if !errors.Is(err, context.Canceled) {
@@ -645,7 +645,7 @@ func TestLLM_HTTP2ProtocolErrorAutoDowngradeToHTTP1(t *testing.T) {
 
 	// 第 1 次请求：默认走 HTTP/2 撞 PROTOCOL_ERROR 后立即无感降级到 HTTP/1.1 成功
 	var out1 strings.Builder
-	_, _, err = c.Stream(context.Background(), []chatMessage{{Role: "user", Content: "hi"}}, nil,
+	_, err = c.Stream(context.Background(), []chatMessage{{Role: "user", Content: "hi"}}, nil,
 		func(content, reasoning string) { out1.WriteString(content) }, nil)
 	if err != nil {
 		t.Fatalf("第 1 次请求降级 HTTP/1.1 应成功，却报错: %v", err)
@@ -662,7 +662,7 @@ func TestLLM_HTTP2ProtocolErrorAutoDowngradeToHTTP1(t *testing.T) {
 
 	// 第 2 次请求：已记住降级状态，直接走 HTTP/1.1，不再碰 HTTP/2
 	var out2 strings.Builder
-	_, _, err = c.Stream(context.Background(), []chatMessage{{Role: "user", Content: "hi again"}}, nil,
+	_, err = c.Stream(context.Background(), []chatMessage{{Role: "user", Content: "hi again"}}, nil,
 		func(content, reasoning string) { out2.WriteString(content) }, nil)
 	if err != nil {
 		t.Fatalf("第 2 次请求应直接走 HTTP/1.1 成功，却报错: %v", err)

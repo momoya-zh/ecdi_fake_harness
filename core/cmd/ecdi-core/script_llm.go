@@ -63,16 +63,16 @@ func (s *scriptLLM) Model() string { return s.model }
 // Stream：根据当前 user 轮的真实消息决定下一步。无内部轮次计数器，resume 后无需恢复；
 // tools == nil 是摘要/收敛请求，只返回文本，绝不能发工具调用。
 func (s *scriptLLM) Stream(ctx context.Context, msgs []chatMessage, tools []toolDef,
-	onDelta func(content, reasoning string), _ func(llmRetryEvent)) ([]aggregatedCall, *chatUsage, error) {
+	onDelta func(content, reasoning string), _ func(llmRetryEvent)) (*llmStreamResult, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	resp := s.next(msgs, tools)
 	if err := s.emitText(ctx, resp, onDelta); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	// script 没有网络，usage 保持 nil：D1 只发 API 真值，不把本地估算伪装成 token 读数。
-	return resp.calls, nil, nil
+	return &llmStreamResult{Calls: resp.calls}, nil
 }
 
 func (s *scriptLLM) emitText(ctx context.Context, resp scriptResponse, onDelta func(string, string)) error {

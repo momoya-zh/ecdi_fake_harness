@@ -28,10 +28,10 @@ func TestScriptLLM_ConfigAndSummary(t *testing.T) {
 	s := stream.(*scriptLLM)
 	s.delay = 0
 	var text strings.Builder
-	calls, usage, err := s.Stream(context.Background(), []chatMessage{{Role: "user", Content: "请摘要"}}, nil,
+	res, err := s.Stream(context.Background(), []chatMessage{{Role: "user", Content: "请摘要"}}, nil,
 		func(content, reasoning string) { text.WriteString(content) }, nil)
-	if err != nil || len(calls) != 0 || usage != nil || !strings.Contains(text.String(), "摘要") {
-		t.Fatalf("summary path: calls=%v usage=%v err=%v text=%q", calls, usage, err, text.String())
+	if err != nil || len(res.Calls) != 0 || res.Usage != nil || !strings.Contains(text.String(), "摘要") {
+		t.Fatalf("summary path: res.Calls=%v res.Usage=%v err=%v text=%q", res.Calls, res.Usage, err, text.String())
 	}
 }
 
@@ -47,20 +47,20 @@ func TestScriptLLM_DemoStateMachineAndIDs(t *testing.T) {
 
 	nextCall := func() aggregatedCall {
 		t.Helper()
-		calls, usage, err := s.Stream(context.Background(), msgs, tools, nil, nil)
-		if err != nil || usage != nil || len(calls) != 1 {
-			t.Fatalf("expected one call: calls=%v usage=%v err=%v", calls, usage, err)
+		res, err := s.Stream(context.Background(), msgs, tools, nil, nil)
+		if err != nil || res.Usage != nil || len(res.Calls) != 1 {
+			t.Fatalf("expected one call: res.Calls=%v res.Usage=%v err=%v", res.Calls, res.Usage, err)
 		}
-		if seen[calls[0].ID] {
-			t.Fatalf("duplicate tool_call id %q", calls[0].ID)
+		if seen[res.Calls[0].ID] {
+			t.Fatalf("duplicate tool_call id %q", res.Calls[0].ID)
 		}
-		seen[calls[0].ID] = true
-		raw := calls[0].Arguments
+		seen[res.Calls[0].ID] = true
+		raw := res.Calls[0].Arguments
 		var args map[string]any
 		if err := json.Unmarshal([]byte(raw), &args); err != nil {
 			t.Fatalf("invalid arguments %q: %v", raw, err)
 		}
-		return calls[0]
+		return res.Calls[0]
 	}
 
 	list := nextCall()
@@ -76,9 +76,9 @@ func TestScriptLLM_DemoStateMachineAndIDs(t *testing.T) {
 	msgs = append(msgs, chatMessage{Role: "assistant", ToolCalls: []apiToolCall{{ID: write.ID, Function: funcSpec{Name: write.Name, Arguments: write.Arguments}}}},
 		chatMessage{Role: "tool", ToolCallID: write.ID, Content: "用户拒绝了该操作。"})
 	var final strings.Builder
-	calls, _, err := s.Stream(context.Background(), msgs, tools, func(content, reasoning string) { final.WriteString(content) }, nil)
-	if err != nil || len(calls) != 0 || !strings.Contains(final.String(), "未创建或覆盖") {
-		t.Fatalf("deny final: calls=%v err=%v text=%q", calls, err, final.String())
+	res, err := s.Stream(context.Background(), msgs, tools, func(content, reasoning string) { final.WriteString(content) }, nil)
+	if err != nil || len(res.Calls) != 0 || !strings.Contains(final.String(), "未创建或覆盖") {
+		t.Fatalf("deny final: res.Calls=%v err=%v text=%q", res.Calls, err, final.String())
 	}
 
 	// 第二轮从头开始，但完整历史更长 ⇒ id 不得复用第一轮。
@@ -99,9 +99,9 @@ func TestScriptLLM_JobUsesReturnedID(t *testing.T) {
 		{Role: "assistant", ToolCalls: []apiToolCall{{ID: start.ID, Function: funcSpec{Name: start.Name, Arguments: start.Arguments}}}},
 		{Role: "tool", ToolCallID: start.ID, Content: startResult},
 	}
-	calls, _, err := s.Stream(context.Background(), msgs, toolDefsFor(false, 0), nil, nil)
-	if err != nil || len(calls) != 1 || calls[0].Name != "job_output" || !strings.Contains(calls[0].Arguments, `"job_id":"j7"`) {
-		t.Fatalf("job_output must use returned id: calls=%v err=%v", calls, err)
+	res, err := s.Stream(context.Background(), msgs, toolDefsFor(false, 0), nil, nil)
+	if err != nil || len(res.Calls) != 1 || res.Calls[0].Name != "job_output" || !strings.Contains(res.Calls[0].Arguments, `"job_id":"j7"`) {
+		t.Fatalf("job_output must use returned id: res.Calls=%v err=%v", res.Calls, err)
 	}
 }
 
@@ -112,7 +112,7 @@ func TestScriptLLM_CancelDuringStream(t *testing.T) {
 	first := make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
-		_, _, err := s.Stream(ctx, []chatMessage{{Role: "user", Content: "跑演示"}}, toolDefsFor(false, 0),
+		_, err := s.Stream(ctx, []chatMessage{{Role: "user", Content: "跑演示"}}, toolDefsFor(false, 0),
 			func(content, reasoning string) {
 				select {
 				case <-first:

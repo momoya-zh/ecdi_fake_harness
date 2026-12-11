@@ -34,6 +34,10 @@ const (
 	llmDriverOpenAI = "openai"
 	llmDriverScript = "script"
 
+	llmAPIFormatOpenAIChat      = "openai-chat"
+	llmAPIFormatOpenAIResponses = "openai-responses"
+	llmAPIFormatAnthropic       = "anthropic"
+
 	llmDefaultMaxRetries     = 5
 	llmDefaultIdleTimeout    = 60 * time.Second
 	llmDefaultRequestTimeout = 600 * time.Second
@@ -60,6 +64,7 @@ var llmDefaultRetryBackoffs = []time.Duration{
 //   （协议 §4）在轮间整体替换这份配置；Context 是 usage 分母（§3.7 按轮覆盖）。
 type llmConfig struct {
 	Driver         string // openai（默认）/ script；ProviderID 是身份，不是驱动类型
+	APIFormat      string // openai-chat（默认）/ openai-responses / anthropic
 	Script         string // script 驱动：demo / job
 	BaseURL        string // 如 https://open.bigmodel.cn/api/paas/v4（不含 /chat/completions）
 	Model          string
@@ -71,18 +76,62 @@ type llmConfig struct {
 	ThinkingEffort string // 思考开关或强度：off / on / low / medium / high / 自定义；空 = 不发
 }
 
+type llmStreamResult struct {
+	Calls              []aggregatedCall
+	Usage              *chatUsage
+	ReasoningSignature string
+	RedactedThinking   []string
+}
+
 // llmStreamer = 模型来源的唯一契约。HTTP 与 script 都必须走同一套 agent loop；
 // 不为演示另建 session，避免工具执行、ask、持久化和 job 出现第二套语义。
 type llmStreamer interface {
 	Stream(ctx context.Context, msgs []chatMessage, tools []toolDef,
-		onDelta func(content, reasoning string), onRetry func(llmRetryEvent)) (calls []aggregatedCall, usage *chatUsage, err error)
+		onDelta func(content, reasoning string), onRetry func(llmRetryEvent)) (*llmStreamResult, error)
 	Model() string
 }
 
+type llmCodec interface {
+	EndpointURL(baseURL string) string
+	SetHeaders(req *http.Request, cfg llmConfig)
+	BuildPayload(cfg llmConfig, msgs []chatMessage, tools []toolDef) ([]byte, error)
+	ParseSSE(ctx context.Context, r io.Reader, onDelta func(content, reasoning string),
+		log func(string, ...any)) (res *llmStreamResult, hadPartial bool, err error)
+}
+
+func normalizeAPIFormat(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", llmAPIFormatOpenAIChat:
+		return llmAPIFormatOpenAIChat, nil
+	case llmAPIFormatOpenAIResponses:
+		return llmAPIFormatOpenAIResponses, nil
+	case llmAPIFormatAnthropic:
+		return llmAPIFormatAnthropic, nil
+	default:
+		return "", fmt.Errorf("未知 API 协议格式 %q（可用：openai-chat / openai-responses / anthropic）", raw)
+	}
+}
+
+func codecForAPIFormat(format string) (llmCodec, error) {
+	norm, err := normalizeAPIFormat(format)
+	if err != nil {
+		return nil, err
+	}
+	switch norm {
+	case llmAPIFormatOpenAIResponses:
+		return openaiResponsesCodec{}, nil
+	case llmAPIFormatAnthropic:
+		return anthropicCodec{}, nil
+	default:
+		return openaiChatCodec{}, nil
+	}
+}
+
 type llmClient struct {
-	cfg llmConfig
-	hc  *http.Client
-	log func(string, ...any)
+	cfg   llmConfig
+	codec llmCodec
+	hc    *http.Client
+	log   func(string, ...any)
 
 	mu            sync.Mutex
 	http1Fallback bool
@@ -171,8 +220,13 @@ func newLLMClient(cfg llmConfig, log func(string, ...any)) *llmClient {
 	tr.ResponseHeaderTimeout = llmResponseHeaderTimeout
 	tr.IdleConnTimeout = llmIdleConnTimeout
 
+	codec, err := codecForAPIFormat(cfg.APIFormat)
+	if err != nil {
+		codec = openaiChatCodec{}
+	}
 	return &llmClient{
-		cfg: cfg,
+		cfg:   cfg,
+		codec: codec,
 		hc: &http.Client{
 			Transport: tr,
 		},
@@ -187,6 +241,11 @@ func newLLMClient(cfg llmConfig, log func(string, ...any)) *llmClient {
 func newLLMStreamer(cfg llmConfig, log func(string, ...any)) (llmStreamer, error) {
 	switch strings.ToLower(strings.TrimSpace(cfg.Driver)) {
 	case "", llmDriverOpenAI:
+		norm, err := normalizeAPIFormat(cfg.APIFormat)
+		if err != nil {
+			return nil, err
+		}
+		cfg.APIFormat = norm
 		return newLLMClient(cfg, log), nil
 	case llmDriverScript:
 		return newScriptLLM(cfg)
@@ -204,11 +263,14 @@ func (c *llmClient) Model() string { return c.cfg.Model }
 //   assistant：Content + ToolCalls（模型上一轮发起的调用，必须原样回传）；
 //   tool：ToolCallID + Content（工具结果回给模型）。
 type chatMessage struct {
-	Role             string        `json:"role"`
-	Content          string        `json:"content"`
-	ReasoningContent string        `json:"reasoning_content,omitempty"`
-	ToolCalls        []apiToolCall `json:"tool_calls,omitempty"`
-	ToolCallID       string        `json:"tool_call_id,omitempty"`
+	Role               string        `json:"role"`
+	Content            string        `json:"content"`
+	Images             []chatImage   `json:"-"`
+	ReasoningContent   string        `json:"reasoning_content,omitempty"`
+	ReasoningSignature string        `json:"-"`
+	RedactedThinking   []string      `json:"-"`
+	ToolCalls          []apiToolCall `json:"tool_calls,omitempty"`
+	ToolCallID         string        `json:"tool_call_id,omitempty"`
 }
 
 // apiToolCall = assistant 消息里的工具调用（回传给 API 的形态）。
@@ -504,46 +566,32 @@ func (c *llmClient) waitRetry(ctx context.Context, d time.Duration) error {
 //
 // ctx 取消 = 用户 cancel / 外部超时：立刻中断 SSE 读并返回 ctx.Err()，不重试。
 func (c *llmClient) Stream(ctx context.Context, msgs []chatMessage, tools []toolDef,
-	onDelta func(content, reasoning string), onRetry func(llmRetryEvent)) (calls []aggregatedCall, usage *chatUsage, err error) {
+	onDelta func(content, reasoning string), onRetry func(llmRetryEvent)) (*llmStreamResult, error) {
 
-	body := map[string]any{
-		"model":    c.cfg.Model,
-		"messages": msgs,
-	}
-	if c.cfg.MaxOutput > 0 {
-		body["max_tokens"] = c.cfg.MaxOutput
-	}
-	applyThinkingParams(body, c.cfg.ThinkingStyle, c.cfg.ThinkingEffort)
-	if len(tools) > 0 {
-		// tools 上交前套 OpenAI 兼容协议的包装层（toolEnvelope）。
-		enveloped := make([]toolEnvelope, len(tools))
-		for i, td := range tools {
-			enveloped[i] = toolEnvelope{Type: "function", Function: td}
+	codec := c.codec
+	if codec == nil {
+		var err error
+		codec, err = codecForAPIFormat(c.cfg.APIFormat)
+		if err != nil {
+			return nil, err
 		}
-		body["tools"] = enveloped
-		// 模型自己决定是否用工具（P3 纪律：core 不做策略）
-		body["tool_choice"] = "auto"
 	}
-	body["stream"] = true
-	body["stream_options"] = map[string]any{
-		"include_usage": true, // 末尾块带 usage（真值纪律：不用就不用，不估）
-	}
-	payload, err := json.Marshal(body)
+	payload, err := codec.BuildPayload(c.cfg, msgs, tools)
 	if err != nil {
-		return nil, nil, fmt.Errorf("编码请求失败: %w", err)
+		return nil, fmt.Errorf("编码请求失败: %w", err)
 	}
 
-	urlStr := strings.TrimRight(c.cfg.BaseURL, "/") + "/chat/completions"
+	urlStr := codec.EndpointURL(c.cfg.BaseURL)
 	maxRetries := c.effMaxRetries()
 	h2FallbackTried := false
 
 	for attempt := 0; ; attempt++ {
-		calls, usage, hadPartial, usedHTTP1, err := c.streamOnce(ctx, urlStr, payload, onDelta)
+		res, hadPartial, usedHTTP1, err := c.streamOnce(ctx, codec, urlStr, payload, onDelta)
 		if err == nil {
-			return calls, usage, nil
+			return res, nil
 		}
 		if ctx.Err() != nil {
-			return nil, usage, ctx.Err()
+			return res, ctx.Err()
 		}
 		// HTTP/2 协议/帧错误：立即无缝降级到 HTTP/1.1 重试一次，不消耗退避等待。
 		// 若已有残缺输出，仍触发 onRetry 让调用方清理半截块。
@@ -567,9 +615,9 @@ func (c *llmClient) Stream(ctx context.Context, msgs []chatMessage, tools []tool
 		retryable, retryAfter := isRetryableLLMError(err)
 		if !retryable || attempt >= maxRetries {
 			if attempt > 0 && retryable {
-				return nil, usage, fmt.Errorf("已重试 %d 次仍失败：%w", attempt, err)
+				return res, fmt.Errorf("已重试 %d 次仍失败：%w", attempt, err)
 			}
-			return nil, usage, err
+			return res, err
 		}
 		delay := c.backoffFor(attempt)
 		if retryAfter > delay {
@@ -585,13 +633,13 @@ func (c *llmClient) Stream(ctx context.Context, msgs []chatMessage, tools []tool
 			})
 		}
 		if werr := c.waitRetry(ctx, delay); werr != nil {
-			return nil, nil, werr
+			return nil, werr
 		}
 	}
 }
 
-func (c *llmClient) streamOnce(ctx context.Context, urlStr string, payload []byte,
-	onDelta func(content, reasoning string)) (calls []aggregatedCall, usage *chatUsage, hadPartial bool, usedHTTP1 bool, err error) {
+func (c *llmClient) streamOnce(ctx context.Context, codec llmCodec, urlStr string, payload []byte,
+	onDelta func(content, reasoning string)) (res *llmStreamResult, hadPartial bool, usedHTTP1 bool, err error) {
 
 	// 请求级 deadline：流挂着不动（服务端断流不发 FIN）时兜底。
 	// 10 分钟足够覆盖长思维链；用户 cancel 随时能提前打断。
@@ -601,28 +649,27 @@ func (c *llmClient) streamOnce(ctx context.Context, urlStr string, payload []byt
 
 	req, err := http.NewRequestWithContext(attemptCtx, http.MethodPost, urlStr, bytes.NewReader(payload))
 	if err != nil {
-		return nil, nil, false, false, fmt.Errorf("构造请求失败: %w", err)
+		return nil, false, false, fmt.Errorf("构造请求失败: %w", err)
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(c.cfg.Key))
+	codec.SetHeaders(req, c.cfg)
 
 	hc, usedHTTP1 := c.httpClient()
 	resp, err := hc.Do(req)
 	if err != nil {
 		// cancel 与超时在这里都表现为 Do 出错；区分开，GUI 的提示才有意义。
 		if ctx.Err() != nil {
-			return nil, nil, false, usedHTTP1, ctx.Err() // 用户主动取消
+			return nil, false, usedHTTP1, ctx.Err() // 用户主动取消
 		}
 		if attemptCtx.Err() == context.DeadlineExceeded {
-			return nil, nil, false, usedHTTP1, &attemptTimeoutError{timeout: reqTimeout}
+			return nil, false, usedHTTP1, &attemptTimeoutError{timeout: reqTimeout}
 		}
-		return nil, nil, false, usedHTTP1, fmt.Errorf("请求失败: %w", err)
+		return nil, false, usedHTTP1, fmt.Errorf("请求失败: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
 		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-		return nil, nil, false, usedHTTP1, &llmHTTPError{
+		return nil, false, usedHTTP1, &llmHTTPError{
 			statusCode: resp.StatusCode,
 			status:     resp.Status,
 			body:       strings.TrimSpace(string(snippet)),
@@ -630,9 +677,6 @@ func (c *llmClient) streamOnce(ctx context.Context, urlStr string, payload []byt
 		}
 	}
 
-	// ── SSE 解析 ────────────────────────────────────────────────
-	// 每个事件一行 `data: {json}`；`data: [DONE]` 结束。空行是事件分隔，
-	// 跳过即可——我们按行解析，不维护多行事件缓冲（OpenAI 兼容流不折行）。
 	idleReader := &idleTimeoutReader{
 		rc:      resp.Body,
 		timeout: c.effIdleTimeout(),
@@ -642,13 +686,155 @@ func (c *llmClient) streamOnce(ctx context.Context, urlStr string, payload []byt
 		},
 	}
 
+	res, hadPartial, err = codec.ParseSSE(ctx, idleReader, onDelta, c.log)
+	if err != nil {
+		if ctx.Err() != nil {
+			return res, hadPartial, usedHTTP1, ctx.Err()
+		}
+		if idleReader.timedOut.Load() {
+			return res, hadPartial, usedHTTP1, &streamIdleTimeoutError{timeout: c.effIdleTimeout()}
+		}
+		if attemptCtx.Err() == context.DeadlineExceeded {
+			return res, hadPartial, usedHTTP1, &attemptTimeoutError{timeout: reqTimeout}
+		}
+		var httpErr *llmHTTPError
+		if errors.As(err, &httpErr) {
+			return res, hadPartial, usedHTTP1, err
+		}
+		if strings.HasPrefix(err.Error(), "读取流中断: ") {
+			return res, hadPartial, usedHTTP1, err
+		}
+		return res, hadPartial, usedHTTP1, fmt.Errorf("读取流中断: %w", err)
+	}
+	return res, hadPartial, usedHTTP1, nil
+}
+
+type openaiChatCodec struct{}
+
+func (openaiChatCodec) EndpointURL(baseURL string) string {
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if strings.HasSuffix(base, "/chat/completions") {
+		return base
+	}
+	return base + "/chat/completions"
+}
+
+func (openaiChatCodec) SetHeaders(req *http.Request, cfg llmConfig) {
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(cfg.Key))
+}
+
+func (openaiChatCodec) BuildPayload(cfg llmConfig, msgs []chatMessage, tools []toolDef) ([]byte, error) {
+	hasImages := false
+	for _, m := range msgs {
+		if len(m.Images) > 0 {
+			hasImages = true
+			break
+		}
+	}
+	var payloadMsgs any = msgs
+	if hasImages {
+		wireMsgs := make([]any, 0, len(msgs)+2)
+		var pendingToolImages []chatImage
+		makeImagePart := func(img chatImage) map[string]any {
+			iu := map[string]any{"url": img.DataURL()}
+			if img.Detail != "" {
+				iu["detail"] = img.Detail
+			}
+			return map[string]any{
+				"type":      "image_url",
+				"image_url": iu,
+			}
+		}
+		flushToolImages := func() {
+			if len(pendingToolImages) == 0 {
+				return
+			}
+			parts := make([]any, 0, 1+len(pendingToolImages))
+			parts = append(parts, map[string]any{
+				"type": "text",
+				"text": "以下是上述工具调用返回的图片：",
+			})
+			for _, img := range pendingToolImages {
+				parts = append(parts, makeImagePart(img))
+			}
+			wireMsgs = append(wireMsgs, map[string]any{
+				"role":    "user",
+				"content": parts,
+			})
+			pendingToolImages = nil
+		}
+		for _, m := range msgs {
+			if m.Role == "tool" {
+				wireMsgs = append(wireMsgs, chatMessage{
+					Role:       "tool",
+					Content:    m.Content,
+					ToolCallID: m.ToolCallID,
+				})
+				if len(m.Images) > 0 {
+					pendingToolImages = append(pendingToolImages, m.Images...)
+				}
+				continue
+			}
+			flushToolImages()
+			if m.Role == "user" && len(m.Images) > 0 {
+				parts := make([]any, 0, 1+len(m.Images))
+				if m.Content != "" {
+					parts = append(parts, map[string]any{"type": "text", "text": m.Content})
+				}
+				for _, img := range m.Images {
+					parts = append(parts, makeImagePart(img))
+				}
+				wireMsgs = append(wireMsgs, map[string]any{
+					"role":    "user",
+					"content": parts,
+				})
+				continue
+			}
+			wireMsgs = append(wireMsgs, m)
+		}
+		flushToolImages()
+		payloadMsgs = wireMsgs
+	}
+
+	body := map[string]any{
+		"model":    cfg.Model,
+		"messages": payloadMsgs,
+	}
+	if cfg.MaxOutput > 0 {
+		body["max_tokens"] = cfg.MaxOutput
+	}
+	applyThinkingParams(body, cfg.ThinkingStyle, cfg.ThinkingEffort)
+	if len(tools) > 0 {
+		// tools 上交前套 OpenAI 兼容协议的包装层（toolEnvelope）。
+		enveloped := make([]toolEnvelope, len(tools))
+		for i, td := range tools {
+			enveloped[i] = toolEnvelope{Type: "function", Function: td}
+		}
+		body["tools"] = enveloped
+		// 模型自己决定是否用工具（P3 纪律：core 不做策略）
+		body["tool_choice"] = "auto"
+	}
+	body["stream"] = true
+	body["stream_options"] = map[string]any{
+		"include_usage": true, // 末尾块带 usage（真值纪律：不用就不用，不估）
+	}
+	return json.Marshal(body)
+}
+
+func (openaiChatCodec) ParseSSE(ctx context.Context, r io.Reader,
+	onDelta func(content, reasoning string), log func(string, ...any)) (*llmStreamResult, bool, error) {
+
 	agg := map[int]*aggregatedCall{} // tool_calls 按 index 聚合
 	order := []int{}                 // index 首现顺序（保证返回列表稳定）
-	sc := bufio.NewScanner(idleReader)
+	var usage *chatUsage
+	var hadPartial bool
+
+	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	for sc.Scan() {
 		if ctx.Err() != nil {
-			return nil, usage, hadPartial, usedHTTP1, ctx.Err()
+			return &llmStreamResult{Usage: usage}, hadPartial, ctx.Err()
 		}
 		line := strings.TrimSpace(sc.Text())
 		if !strings.HasPrefix(line, "data:") {
@@ -660,7 +846,9 @@ func (c *llmClient) streamOnce(ctx context.Context, urlStr string, payload []byt
 		}
 		var chunk streamChunk
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
-			c.log("跳过无法解析的 SSE 块: %v", err)
+			if log != nil {
+				log("跳过无法解析的 SSE 块: %v", err)
+			}
 			continue
 		}
 		if chunk.Usage != nil {
@@ -705,21 +893,13 @@ func (c *llmClient) streamOnce(ctx context.Context, urlStr string, payload []byt
 		}
 	}
 	if err := sc.Err(); err != nil {
-		if ctx.Err() != nil {
-			return nil, usage, hadPartial, usedHTTP1, ctx.Err()
-		}
-		if idleReader.timedOut.Load() {
-			return nil, usage, hadPartial, usedHTTP1, &streamIdleTimeoutError{timeout: c.effIdleTimeout()}
-		}
-		if attemptCtx.Err() == context.DeadlineExceeded {
-			return nil, usage, hadPartial, usedHTTP1, &attemptTimeoutError{timeout: reqTimeout}
-		}
-		return nil, usage, hadPartial, usedHTTP1, fmt.Errorf("读取流中断: %w", err)
+		return &llmStreamResult{Usage: usage}, hadPartial, err
 	}
+	calls := make([]aggregatedCall, 0, len(order))
 	for _, i := range order {
 		calls = append(calls, *agg[i])
 	}
-	return calls, usage, hadPartial, usedHTTP1, nil
+	return &llmStreamResult{Calls: calls, Usage: usage}, hadPartial, nil
 }
 
 // streamChunk = SSE data 行的解析目标（只取需要的字段）。

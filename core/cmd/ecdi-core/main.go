@@ -36,8 +36,9 @@ import (
 
 func main() {
 	provider := flag.String("provider", llmDriverOpenAI, "模型来源驱动：openai（默认）/ script（无凭据确定性演示）")
+	apiFormat := flag.String("api-format", "", "API 协议格式：openai-chat（默认）/ openai-responses / anthropic")
 	scriptName := flag.String("script", "demo", "script 驱动剧本：demo（目录 + 写入 ask）/ job（真实后台作业）")
-	baseURL := flag.String("base-url", "", "OpenAI 兼容端点根（不含 /chat/completions）；openai 驱动必填")
+	baseURL := flag.String("base-url", "", "API 端点根（OpenAI 兼容 / Responses / Anthropic）；openai 驱动必填")
 	model := flag.String("model", "", "模型名；openai 驱动必填，script 默认 script-demo / script-job")
 	key := flag.String("key", "", "API 密钥；缺省读环境变量 ECDI_CORE_KEY")
 	contextTokens := flag.Int("context", 0, "上下文窗口容量（token）；0 = 不发 hello.context（GUI 显示 —）")
@@ -55,8 +56,8 @@ func main() {
 	//     有了**，且**刻意不在这里**——它们会改磁盘、跑任意命令，逐次过 ask 才是
 	//     ask 门存在的理由。要豁免请自己显式写 `--allow-tools=read_file,...,run_command`，
 	//     那是运行者的决定，不是我们的默认值。
-	allowTools := flag.String("allow-tools", "read_file,list_dir,find_files,grep",
-		"免 ask 工具名单（逗号分隔）；默认只读四件；`--allow-tools=` = 全部 ask")
+	allowTools := flag.String("allow-tools", "read_file,read_image,list_dir,find_files,grep",
+		"免 ask 工具名单（逗号分隔）；默认只读五件；`--allow-tools=` = 全部 ask")
 	// ★ 2026-12-05：只读命令放行（readonly.go）。默认关 ⇒ 既有路径逐位不变。
 	//   与 --allow-tools 的关系：名单是「按工具名全放」，本开关是「按命令内容放」，
 	//   两者并存；显式 `--allow-tools=run_command` 仍然全放（精确优先于启发式）。
@@ -96,6 +97,11 @@ func main() {
 	driver := strings.ToLower(strings.TrimSpace(*provider))
 	if driver != llmDriverOpenAI && driver != llmDriverScript {
 		fmt.Fprintf(os.Stderr, "[ecdi-core] 未知 --provider=%q（可用：openai / script）\n", *provider)
+		os.Exit(2)
+	}
+	normAPIFormat, err := normalizeAPIFormat(*apiFormat)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[ecdi-core] %v\n", err)
 		os.Exit(2)
 	}
 	scenario := ""
@@ -206,6 +212,7 @@ func main() {
 		//   等于「切得过去、用不了」。`model` 消息现在也能覆盖它（§4），但 env
 		//   是「切过去就能用」的那条路：老 GUI 不发 model 字段时它是唯一来源。
 		providerEnv[id] = llmConfig{BaseURL: base,
+			APIFormat:      strings.TrimSpace(os.Getenv(prefix + san + "_API_FORMAT")),
 			Model:          os.Getenv(prefix + san + "_MODEL"),
 			Key:            key,
 			ThinkingStyle:  os.Getenv(prefix + san + "_THINKING_STYLE"),
@@ -247,7 +254,7 @@ func main() {
 		*model = "script-" + scenario
 	}
 	s, err := newSession(
-		llmConfig{Driver: driver, Script: scenario, BaseURL: *baseURL, Model: *model, Key: secret,
+		llmConfig{Driver: driver, APIFormat: normAPIFormat, Script: scenario, BaseURL: *baseURL, Model: *model, Key: secret,
 			ProviderID: *providerID, Context: *contextTokens, MaxOutput: *maxOutput,
 			ThinkingStyle: *thinkingStyle, ThinkingEffort: *thinkingEffort},
 		strings.Split(*allowTools, ","), providerEnv, *resumeID, *sessionID, *workspace, *globalMemory, *failSummarize,

@@ -173,6 +173,9 @@ HarnessApp::Session* HarnessApp::CreateSessionFromOptions(const std::string& wor
                 ECDI::UTF8ToWide("ECDI_PROVIDER_" + san + "_URL").c_str(),
                 ECDI::UTF8ToWide(pc.baseUrl).c_str());
             SetEnvironmentVariableW(
+                ECDI::UTF8ToWide("ECDI_PROVIDER_" + san + "_API_FORMAT").c_str(),
+                ECDI::UTF8ToWide(IsValidApiFormat(pc.apiFormat) ? pc.apiFormat : std::string("openai-chat")).c_str());
+            SetEnvironmentVariableW(
                 ECDI::UTF8ToWide("ECDI_PROVIDER_" + san + "_KEY").c_str(),
                 ECDI::UTF8ToWide(keyIt->second).c_str());
             // 传空串 = 删除变量（Win32 语义），正好表达「这家没有模型名」。
@@ -419,6 +422,7 @@ void HarnessApp::ContinueCurrentSession() {
     m_hudDirty = true;
     RefreshHud();
     RebuildMemoryList();
+    RebuildChangesCard();
     RebuildAgentList();   // ★ v5：代理表随转录一起换（卡片按模型重投影，不retain旧会话的行）
     RebuildAgentTabBar();
     SyncPermissionControl();   // ★ v7：档位控件随会话换（cap/档位都是会话级状态）
@@ -450,6 +454,9 @@ bool HarnessApp::ResumeSession(Session& s) {
             ECDI::UTF8ToWide("ECDI_PROVIDER_" + san + "_URL").c_str(),
             ECDI::UTF8ToWide(pc.baseUrl).c_str());
         SetEnvironmentVariableW(
+            ECDI::UTF8ToWide("ECDI_PROVIDER_" + san + "_API_FORMAT").c_str(),
+            ECDI::UTF8ToWide(IsValidApiFormat(pc.apiFormat) ? pc.apiFormat : std::string("openai-chat")).c_str());
+        SetEnvironmentVariableW(
             ECDI::UTF8ToWide("ECDI_PROVIDER_" + san + "_KEY").c_str(),
             ECDI::UTF8ToWide(keyIt->second).c_str());
         SetEnvironmentVariableW(
@@ -474,6 +481,7 @@ bool HarnessApp::ResumeSession(Session& s) {
             if (matchedModel && keyIt != m_providerKeys.end()) {
                 SetEnvironmentVariableW(L"ECDI_CORE_KEY", ECDI::UTF8ToWide(keyIt->second).c_str());
                 args = "--base-url=" + pc->baseUrl +
+                       " --api-format=" + (IsValidApiFormat(pc->apiFormat) ? pc->apiFormat : std::string("openai-chat")) +
                        " --model=" + matchedModel->name +
                        " --provider-id=" + pc->id;
                 if (matchedModel->context > 0) {
@@ -559,6 +567,7 @@ bool HarnessApp::ResumeSession(Session& s) {
     m_hudDirty = true;
     RefreshHud();
     RebuildMemoryList();
+    RebuildChangesCard();
     RebuildAgentList();   // ★ v5：代理表随转录一起换（卡片按模型重投影，不retain旧会话的行）
     RebuildAgentTabBar();
     SyncPermissionControl();
@@ -631,6 +640,7 @@ void HarnessApp::SwitchToSession(size_t index) {
     m_hudDirty = true;
     RefreshHud();
     RebuildMemoryList();
+    RebuildChangesCard();
     RebuildAgentList();   // ★ v5：代理表随转录一起换（卡片按模型重投影，不retain旧会话的行）
     RebuildAgentTabBar();
     SyncPermissionControl();

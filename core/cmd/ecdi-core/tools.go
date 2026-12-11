@@ -62,6 +62,7 @@ const (
 type toolResult struct {
 	OK     bool
 	Output string
+	Images []chatImage
 }
 
 // executeTool：分发 + 执行。root = 当前工作区（绝对、`/` 分隔，§3.9 规范形）。
@@ -73,9 +74,15 @@ func executeTool(name string, args map[string]any, root string) toolResult {
 // executeToolWithJobs：带后台作业表的分发（协议 v6）。
 // callID = 发起这次调用的 tool_call 块 id，job 的 start 事件要挂到它下面（I14）。
 func executeToolWithJobs(name string, args map[string]any, root string, jobs *jobHub, callID string) toolResult {
+	return executeToolWithContext(context.Background(), name, args, root, jobs, callID)
+}
+
+func executeToolWithContext(ctx context.Context, name string, args map[string]any, root string, jobs *jobHub, callID string) toolResult {
 	switch name {
 	case "read_file":
 		return toolReadFile(args, root)
+	case "read_image":
+		return toolReadImage(args, root)
 	case "list_dir":
 		return toolListDir(args, root)
 	case "find_files":
@@ -114,9 +121,11 @@ func executeToolWithJobs(name string, args map[string]any, root string, jobs *jo
 		//   子代理拿不到这件工具（toolDefsFor 只给根代理），走到这里说明
 		//   有人绕过裁表，仍按正常校验回答——它不改任何东西，故无需闸。
 		return toolTodoWrite(args)
+	case "web_fetch":
+		return toolWebFetch(ctx, args)
 	}
 	return toolResult{OK: false, Output: fmt.Sprintf(
-		"未知工具 %q（可用：read_file / list_dir / find_files / grep / write_file / edit_file / run_command / job_output / job_kill / job_list / todo_write）", name)}
+		"未知工具 %q（可用：read_file / read_image / list_dir / find_files / grep / write_file / edit_file / run_command / job_output / job_kill / job_list / todo_write / web_fetch）", name)}
 }
 
 // toolDefsFor：上交 API 的工具定义（JSON Schema）。
@@ -142,13 +151,19 @@ func toolDefsFor(agents bool, depth int) []toolDef {
 		return map[string]any{"type": "object", "properties": props, "required": required}
 	}
 	pathProp := func() map[string]any { return str("工作区内相对路径（或工作区内绝对路径）") }
-	// ── 只读四件：**所有代理**都有（子代理的全部工具面就是这四件）──
+	// ── 只读五件：**所有代理**都有（子代理的全部工具面就是这五件）──
 	defs := []toolDef{
 		{Name: "read_file", Description: "读取工作区内的一个文本文件（UTF-8，单次上限 40KB，超出截断并标注；可用 start_line / end_line 按行分段读取）",
 			Parameters: obj(map[string]any{
 				"path":       pathProp(),
 				"start_line": map[string]any{"type": "integer", "description": "起始行号（从 1 开始，可选）"},
 				"end_line":   map[string]any{"type": "integer", "description": "结束行号（含该行，从 1 开始，可选）"},
+			}, "path")},
+		{Name: "read_image", Description: "读取工作区内的图片文件供视觉理解（支持 PNG / JPEG / GIF / WebP，单文件上限 20MB；超大图片会自动等比缩放压缩）。读取代码或文本/SVG 请用 read_file",
+			Parameters: obj(map[string]any{
+				"path":          pathProp(),
+				"max_dimension": map[string]any{"type": "integer", "description": "可选，长边最大像素（默认 1568，范围 256–2048）"},
+				"detail":        str("可选，视觉细节档位：auto（默认）/ low / high"),
 			}, "path")},
 		{Name: "list_dir", Description: "列出工作区内某目录的单层内容（目录在前带 / 尾，文件在后，按名排序）",
 			Parameters: obj(map[string]any{"path": pathProp()})},
@@ -238,6 +253,31 @@ func toolDefsFor(agents bool, depth int) []toolDef {
 						}, "content", "status"),
 					},
 				}, "todos")},
+			toolDef{Name: "ask_user",
+				Description: "向用户弹出结构化澄清卡片（2–6 个选项，支持单选/多选与自定义补充）并等待用户选择。" +
+					"仅在需求存在真实歧义或有多个合理设计方向需要用户拍板时调用（尤其是 plan 模式）；" +
+					"明确需求或简单问题不要滥用。",
+				Parameters: obj(map[string]any{
+					"question": str("要向用户澄清的问题（简洁明了）"),
+					"options": map[string]any{
+						"type":        "array",
+						"description": "2–6 个供用户选择的选项",
+						"items": obj(map[string]any{
+							"label":       str("选项标题"),
+							"description": str("可选，简短补充说明"),
+						}, "label"),
+					},
+					"multi_select": map[string]any{"type": "boolean", "description": "是否允许多选（默认 false）"},
+					"allow_custom": map[string]any{"type": "boolean", "description": "是否允许用户输入自定义回答（默认 true）"},
+				}, "question", "options")},
+			toolDef{Name: "web_fetch",
+				Description: "抓取指定公网 HTTP/HTTPS 网页或文本接口内容（自动清洗 HTML 为可读文本，带 SSRF 防护、2MB 下载上限与字符截断）。每次调用需用户确认",
+				Parameters: obj(map[string]any{
+					"url":             str("要抓取的公网 HTTP/HTTPS URL"),
+					"max_chars":       map[string]any{"type": "integer", "description": "返回正文最大字符数（默认 20000，范围 500–40000）"},
+					"timeout_seconds": map[string]any{"type": "integer", "description": "请求超时秒数（默认 15，上限 30）"},
+					"raw":             map[string]any{"type": "boolean", "description": "为 true 时保留原始 HTML/文本不做清洗（默认 false）"},
+				}, "url")},
 		)
 	}
 	// ── 子代理（协议 v5）：只给根代理，且只在 --agents 开启时 ──
@@ -405,6 +445,9 @@ func toolReadFile(args map[string]any, root string) toolResult {
 		n, _ := f.Read(buf)
 		data := buf[:n]
 		if hasNUL(data) {
+			if imgMIME := detectImageMIME(data); imgMIME != "" {
+				return toolResult{OK: false, Output: fmt.Sprintf("检测到图片文件（%s），read_file 只处理文本，请改用 read_image 工具读取", imgMIME)}
+			}
 			return toolResult{OK: false, Output: "疑似二进制文件（含 NUL 字节），read_file 只处理文本"}
 		}
 		text := string(data)
@@ -430,6 +473,11 @@ func toolReadFile(args map[string]any, root string) toolResult {
 		line, err := reader.ReadString('\n')
 		if len(line) > 0 {
 			if hasNUL([]byte(line)) {
+				if lineNo == 0 {
+					if imgMIME := detectImageMIME([]byte(line)); imgMIME != "" {
+						return toolResult{OK: false, Output: fmt.Sprintf("检测到图片文件（%s），read_file 只处理文本，请改用 read_image 工具读取", imgMIME)}
+					}
+				}
 				return toolResult{OK: false, Output: "疑似二进制文件（含 NUL 字节），read_file 只处理文本"}
 			}
 			lineNo++
@@ -1073,6 +1121,9 @@ func askPrompt(name string, args map[string]any, raw string, mcpRef *mcpToolRef)
 		// 走到这里说明有人绕过了委派路径，仍要给出可读问句。
 		t, _ := args["task"].(string)
 		return fmt.Sprintf("允许派一个子代理吗？任务：%s", clip(strings.TrimSpace(t), 120))
+	case "web_fetch":
+		u, _ := args["url"].(string)
+		return fmt.Sprintf("允许抓取网页吗？%s", clip(strings.TrimSpace(u), 160))
 	}
 	if strings.HasPrefix(name, "mcp__") {
 		parts := strings.SplitN(name, "__", 3)

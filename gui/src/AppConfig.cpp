@@ -247,6 +247,8 @@ bool AppConfig::Load(std::string& error) {
         getStr("id", pc.id);
         getStr("name", pc.name);
         getStr("baseUrl", pc.baseUrl);
+        getStr("apiFormat", pc.apiFormat);
+        if (!IsValidApiFormat(pc.apiFormat)) pc.apiFormat = "openai-chat";
         getStr("credentialTarget", pc.credentialTarget);
         getStr("activeModel", pc.activeModel);
 
@@ -406,6 +408,7 @@ bool AppConfig::Save(std::string& error) const {
                                    //   「空 ⇒ 回落 id」是界面侧的读取规则（ProviderDisplayName），
                                    //   存储层把两者都如实写下，回滚/对账才有得比。
         putStr("baseUrl", pc.baseUrl);
+        putStr("apiFormat", IsValidApiFormat(pc.apiFormat) ? pc.apiFormat : "openai-chat");
         // ★★ v4：模型进数组（真身）。
         {
             json::Value marr;

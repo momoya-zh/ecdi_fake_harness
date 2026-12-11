@@ -1690,3 +1690,221 @@ bool HasInlineStyles(const InlineRuns& runs) {
     return !runs.spans.empty();
 }
 
+namespace {
+
+std::string LowerAscii(std::string s) {
+    for (char& c : s) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+    return s;
+}
+
+bool IsIdentStart(unsigned char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+}
+
+bool IsIdentChar(unsigned char c) {
+    return IsIdentStart(c) || (c >= '0' && c <= '9');
+}
+
+size_t AdvanceUtf8Cp(const std::string& s, size_t& i) {
+    size_t cps = 0;
+    const unsigned char c = static_cast<unsigned char>(s[i]);
+    if (c < 0x80) {
+        ++i;
+        return 1;
+    }
+    size_t len = 1;
+    if ((c & 0xE0) == 0xC0) len = 2;
+    else if ((c & 0xF0) == 0xE0) len = 3;
+    else if ((c & 0xF8) == 0xF0) len = 4;
+    if (i + len > s.size()) len = s.size() - i;
+    i += len;
+    ++cps;
+    return cps;
+}
+
+bool IsSyntaxKeyword(const std::string& w) {
+    static const char* const kKeywords[] = {
+        "auto", "break", "case", "catch", "class", "const", "constexpr", "continue",
+        "default", "defer", "def", "del", "delete", "do", "elif", "else", "enum",
+        "except", "explicit", "export", "extends", "false", "finally", "fn", "for",
+        "from", "func", "function", "go", "if", "impl", "import", "in", "inline",
+        "interface", "let", "match", "mut", "namespace", "new", "nil", "noexcept",
+        "none", "None", "null", "nullptr", "operator", "override", "package",
+        "private", "protected", "pub", "public", "raise", "range", "return",
+        "select", "self", "sizeof", "static", "struct", "super", "switch",
+        "template", "this", "throw", "true", "True", "False", "try", "type",
+        "typedef", "typename", "using", "var", "virtual", "void", "while", "with",
+        "yield", "async", "await"
+    };
+    for (const char* kw : kKeywords) {
+        if (w == kw) return true;
+    }
+    return false;
+}
+
+bool IsSyntaxType(const std::string& w) {
+    static const char* const kTypes[] = {
+        "bool", "byte", "char", "double", "float", "int", "int8_t", "int16_t",
+        "int32_t", "int64_t", "long", "short", "size_t", "uint8_t", "uint16_t",
+        "uint32_t", "uint64_t", "unsigned", "string", "str", "list", "dict",
+        "set", "tuple", "vector", "map", "optional", "unique_ptr", "shared_ptr",
+        "error", "any", "rune", "uint", "usize", "isize", "i32", "i64", "u32",
+        "u64", "f32", "f64", "String", "Vec", "Option", "Result", "ECDI",
+        "Color", "Rect", "Point", "Size", "Font", "Panel", "Button", "Label",
+        "Widget", "TextBox"
+    };
+    for (const char* tp : kTypes) {
+        if (w == tp) return true;
+    }
+    return false;
+}
+
+}  // namespace
+
+std::vector<ECDI::TextSpan> ParseCodeSyntaxSpans(
+    const std::string& code, const std::string& lang,
+    const CodeSyntaxPalette& pal) {
+    std::vector<ECDI::TextSpan> spans;
+    if (code.empty() || code.size() > 32768) return spans;
+    const std::string l = LowerAscii(lang);
+    if (l == "text" || l == "txt" || l == "plain" || l == "diff" || l == "log") {
+        return spans;
+    }
+
+    const bool hashComment = (l == "py" || l == "python" || l == "sh" || l == "bash" ||
+                              l == "zsh" || l == "yaml" || l == "yml" || l == "toml" ||
+                              l == "cmake" || l == "rb" || l == "ruby" || l == "makefile");
+
+    auto pushSpan = [&](size_t startCp, size_t cpCount, const ECDI::Color& col) {
+        if (cpCount == 0 || spans.size() >= 4000) return;
+        ECDI::TextSpan sp;
+        sp.startCp = startCp;
+        sp.cpCount = cpCount;
+        sp.style.foreground = col;
+        spans.push_back(sp);
+    };
+
+    size_t i = 0;
+    size_t cp = 0;
+    const size_t n = code.size();
+    while (i < n && spans.size() < 4000) {
+        const unsigned char c = static_cast<unsigned char>(code[i]);
+
+        // 1) Block comment /* ... */
+        if (c == '/' && i + 1 < n && code[i + 1] == '*') {
+            const size_t startCp = cp;
+            i += 2;
+            cp += 2;
+            while (i < n) {
+                if (code[i] == '*' && i + 1 < n && code[i + 1] == '/') {
+                    i += 2;
+                    cp += 2;
+                    break;
+                }
+                cp += AdvanceUtf8Cp(code, i);
+            }
+            pushSpan(startCp, cp - startCp, pal.cmt);
+            continue;
+        }
+
+        // 2) Line comment // ...
+        if (c == '/' && i + 1 < n && code[i + 1] == '/') {
+            const size_t startCp = cp;
+            while (i < n && code[i] != '\n') {
+                cp += AdvanceUtf8Cp(code, i);
+            }
+            pushSpan(startCp, cp - startCp, pal.cmt);
+            continue;
+        }
+
+        // 3) Hash comment (# ...) or preprocessor (#include, #pragma, ...)
+        if (c == '#') {
+            const size_t startCp = cp;
+            if (hashComment) {
+                while (i < n && code[i] != '\n') {
+                    cp += AdvanceUtf8Cp(code, i);
+                }
+                pushSpan(startCp, cp - startCp, pal.cmt);
+            } else {
+                ++i;
+                ++cp;
+                while (i < n && IsIdentChar(static_cast<unsigned char>(code[i]))) {
+                    ++i;
+                    ++cp;
+                }
+                pushSpan(startCp, cp - startCp, pal.kw);
+            }
+            continue;
+        }
+
+        // 4) String / char / template literal
+        if (c == '"' || c == '\'' || c == '`') {
+            const char quote = static_cast<char>(c);
+            const size_t startCp = cp;
+            ++i;
+            ++cp;
+            while (i < n) {
+                if (code[i] == '\\' && i + 1 < n) {
+                    ++i;
+                    ++cp;
+                    cp += AdvanceUtf8Cp(code, i);
+                    continue;
+                }
+                if (code[i] == quote) {
+                    ++i;
+                    ++cp;
+                    break;
+                }
+                if (code[i] == '\n' && quote != '`') break;
+                cp += AdvanceUtf8Cp(code, i);
+            }
+            pushSpan(startCp, cp - startCp, pal.str);
+            continue;
+        }
+
+        // 5) Numbers
+        if (c >= '0' && c <= '9') {
+            const bool prevIdent = (i > 0 && IsIdentChar(static_cast<unsigned char>(code[i - 1])));
+            if (!prevIdent) {
+                const size_t startCp = cp;
+                while (i < n) {
+                    const unsigned char d = static_cast<unsigned char>(code[i]);
+                    if ((d >= '0' && d <= '9') || (d >= 'a' && d <= 'f') ||
+                        (d >= 'A' && d <= 'F') || d == 'x' || d == 'X' ||
+                        d == '.' || d == 'u' || d == 'l' || d == 'f' || d == '_') {
+                        ++i;
+                        ++cp;
+                    } else {
+                        break;
+                    }
+                }
+                pushSpan(startCp, cp - startCp, pal.num);
+                continue;
+            }
+        }
+
+        // 6) Identifiers
+        if (IsIdentStart(c)) {
+            const size_t startByte = i;
+            const size_t startCp = cp;
+            while (i < n && IsIdentChar(static_cast<unsigned char>(code[i]))) {
+                ++i;
+                ++cp;
+            }
+            const std::string word = code.substr(startByte, i - startByte);
+            if (IsSyntaxKeyword(word)) {
+                pushSpan(startCp, cp - startCp, pal.kw);
+            } else if (IsSyntaxType(word)) {
+                pushSpan(startCp, cp - startCp, pal.type);
+            }
+            continue;
+        }
+
+        cp += AdvanceUtf8Cp(code, i);
+    }
+
+    return spans;
+}
+

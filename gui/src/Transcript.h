@@ -272,3 +272,16 @@ struct InlineRuns {
 /// @details 供渲染侧决定「要不要走 SetStyledText」，**不**重复解析逻辑。
 [[nodiscard]] bool HasInlineStyles(const InlineRuns& runs);
 
+struct CodeSyntaxPalette {
+    ECDI::Color kw;
+    ECDI::Color type;
+    ECDI::Color str;
+    ECDI::Color num;
+    ECDI::Color cmt;
+};
+
+/// 轻量代码词法高亮（产出 TextSpan 列表；仅设 foreground，不改字重以保 Consolas 等宽度量）
+[[nodiscard]] std::vector<ECDI::TextSpan> ParseCodeSyntaxSpans(
+    const std::string& code, const std::string& lang,
+    const CodeSyntaxPalette& pal);
+

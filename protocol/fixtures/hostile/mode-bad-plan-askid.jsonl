@@ -1,0 +1,5 @@
+{"t":"hello","seq":0,"ts":"2026-12-09T11:10:00.000Z","protocol":7,"core":"0.7.0","session":"s-hostile-plan-askid","caps":["tools","ask","workspace","permission"],"permission":"plan"}
+{"t":"state","seq":1,"ts":"2026-12-09T11:10:00.010Z","value":"running"}
+{"t":"mode","seq":2,"ts":"2026-12-09T11:10:00.020Z","id":"plan-q-missing","askId":"q-missing","ok":true,"mode":"edit"}
+{"t":"state","seq":3,"ts":"2026-12-09T11:10:00.030Z","value":"idle"}
+{"t":"bye","seq":4,"ts":"2026-12-09T11:10:00.040Z","reason":"eof","code":0}

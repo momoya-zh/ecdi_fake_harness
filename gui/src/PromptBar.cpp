@@ -50,6 +50,7 @@ constexpr int kHintGap = 6;          // 卡片底 → 提示行
 constexpr int kHintH = 16;
 constexpr int kBarBottomPad = 14;    // 提示行 → 栏底
 constexpr int kBtnW = 64;
+constexpr int kSendBtnW = 32;
 constexpr int kImportW = 28;
 constexpr int kBtnH = 28;
 constexpr int kBtnGap = 6;
@@ -58,8 +59,8 @@ constexpr int kHintTextMaxW = 340;
 constexpr int kHintShortFloor = 210; // 可用宽低于它 ⇒ 用短文案
 constexpr int kHintHideFloor = 90;   // 可用宽低于它 ⇒ 整行隐藏
 // ★ v7（2026-12-05）：权限档位控件。宽**固定** ⇒ 两档文案切换不重排（不抖动）。
-constexpr int kPermW = 96;
-constexpr int kPermH = 18;
+constexpr int kPermW = 116;
+constexpr int kPermH = 22;
 constexpr int kPermGap = 8;
 
 // ── 输入框：把 ECDI 默认的「点线焦点框」换成「实线描边随焦点变色」──────
@@ -318,45 +319,66 @@ PromptBar::PromptBar() {
     //   ★ 放在提示行最左：它管的是「接下来写文件会不会弹窗」，离输入框最近。
     //   ★ 背景/边框/hover 全透明且钉死：Button 的主题缺省会带来底色与 200ms 背景动画，
     //     那会污染 paints/invalidations 读数（同顶栏 `≡` 的处理）。
-    auto perm = std::make_unique<ECDI::Button>("写入：需确认");
+    auto perm = std::make_unique<uikit::IconTextButton>(
+        uikit::Icon::Shield, "写入：需确认",
+        "切换权限模式（ask / edit / plan / auto）",
+        [this](uikit::TipButton* tb) {
+            if (m_onImportEnter) m_onImportEnter(tb);
+        },
+        [this](uikit::TipButton* tb) {
+            if (m_onImportLeave) m_onImportLeave(tb);
+        },
+        0.78f, 5.0f, 8.0f);
     m_permBtn = perm.get();
-    m_permBtn->SetTextColor(harness::kDarkMuted);
+    m_permBtn->SetTextColor(harness::kWarn);
     m_permBtn->SetFont(harness::SansFont(12.5f));
     m_permBtn->SetStyle(ECDI::ButtonStyleOverride{
-        .background = ECDI::Color(0, 0, 0, 0),
-        .border = ECDI::Color(0, 0, 0, 0),
-        .borderWidth = 0.0f,
-        .cornerRadius = 0.0f,
-        .pressedBackground = ECDI::Color(0, 0, 0, 0),
-        .hoverBackground = ECDI::Color(0, 0, 0, 0),
-        .textAlignment = ECDI::TextAlignment::Left});
+        .background = harness::kAskBg,
+        .border = harness::kAskBorder,
+        .borderWidth = 1.0f,
+        .cornerRadius = 7.0f,
+        .pressedBackground = harness::kAskBorder,
+        .hoverBackground = harness::kAskBorder,
+        .textAlignment = ECDI::TextAlignment::Center});
     m_permBtn->SetSize(kPermW, kPermH);
     m_permBtn->SetVisible(false);
     m_permBtn->SetOnClick([this] { if (m_onPermissionToggle) m_onPermissionToggle(); });
     AddChild(std::move(perm));
 
-    auto send = std::make_unique<ECDI::Button>("发送");
+    auto send = std::make_unique<uikit::IconButton>(
+        uikit::Icon::Send, "发送（Enter）",
+        [this](uikit::TipButton* tb) {
+            if (m_onImportEnter) m_onImportEnter(tb);
+        },
+        [this](uikit::TipButton* tb) {
+            if (m_onImportLeave) m_onImportLeave(tb);
+        });
     m_send = send.get();
-    m_send->SetTextColor(harness::kBtnPrimaryInk);
-    m_send->SetFont(harness::SansFont(14.0f));
+    send->SetIconColors(harness::kBtnPrimaryInk, harness::kBtnPrimaryInk);
     m_send->SetStyle(ECDI::ButtonStyleOverride{
         .background = harness::kBtnPrimary,
-        .cornerRadius = 14.0f,
+        .cornerRadius = 8.0f,
         .pressedBackground = harness::kBtnPrimaryPressed,
         .hoverBackground = harness::kBtnPrimaryHover});
     m_send->SetOnClick([this] { Submit(); });
     AddChild(std::move(send));
 
-    auto stop = std::make_unique<ECDI::Button>("停止");
+    auto stop = std::make_unique<uikit::IconButton>(
+        uikit::Icon::Stop, "停止生成",
+        [this](uikit::TipButton* tb) {
+            if (m_onImportEnter) m_onImportEnter(tb);
+        },
+        [this](uikit::TipButton* tb) {
+            if (m_onImportLeave) m_onImportLeave(tb);
+        });
     m_stop = stop.get();
-    m_stop->SetTextColor(harness::kDarkMuted);
-    m_stop->SetFont(harness::SansFont(14.0f));
+    stop->SetIconColors(harness::kBtnPrimaryInk, harness::kBtnPrimaryInk);
     m_stop->SetStyle(ECDI::ButtonStyleOverride{
-        .background = harness::kInspBg,
-        .border = harness::kLine,
-        .borderWidth = 1.0f,
-        .cornerRadius = 14.0f,
-        .hoverBackground = harness::kPanel2});
+        .background = harness::kErrorDark,
+        .border = harness::kErrorDark,
+        .borderWidth = 0.0f,
+        .cornerRadius = 8.0f,
+        .hoverBackground = harness::kErrorDark});
     m_stop->SetOnClick([this] {
         if (m_onStop) m_onStop(std::string());
     });
@@ -379,7 +401,7 @@ PromptBar::PromptBar() {
         .background = harness::kInspBg,
         .border = harness::kLine,
         .borderWidth = 1.0f,
-        .cornerRadius = 14.0f,
+        .cornerRadius = 8.0f,
         .hoverBackground = harness::kPanel2});
     m_import->SetOnClick([this] {
         if (m_onImport) m_onImport();
@@ -508,9 +530,9 @@ void PromptBar::OnPaint(ECDI::PaintContext& ctx, int x, int y) {
     const ECDI::Rect card = CardRect();
     if (card.width <= 0.0f || card.height <= 0.0f) return;
 
-    const float radius = 18.0f;
+    const float radius = 14.0f;
     const float bw = 1.0f;
-    const ECDI::Color& borderColor = m_cardFocused ? harness::kDarkMuted : harness::kInputBorder;
+    const ECDI::Color& borderColor = m_cardFocused ? harness::kDarkAccent : harness::kInputBorder;
     const ECDI::Color& cardBg = harness::kPanel2;
 
     // 外层边框 + 内层底色（双矩形描边环：ECDI 无描边原语，靠 1px 差画环）
@@ -582,25 +604,30 @@ void PromptBar::Submit() {
 
 void PromptBar::ApplySendStyle(bool enabled) {
     if (!m_send) return;
-    m_send->SetTextColor(enabled ? harness::kBtnPrimaryInk : harness::kBtnDisabledInk);
+    const ECDI::Color& ink = enabled ? harness::kBtnPrimaryInk : harness::kBtnDisabledInk;
+    if (auto* ib = dynamic_cast<uikit::IconButton*>(m_send)) {
+        ib->SetIconColors(ink, ink);
+    }
     m_send->SetStyle(ECDI::ButtonStyleOverride{
         .background = enabled ? harness::kBtnPrimary : harness::kBtnDisabledBg,
-        .cornerRadius = 14.0f,
+        .cornerRadius = 8.0f,
         .pressedBackground = enabled ? harness::kBtnPrimaryPressed : harness::kBtnDisabledBg,
         .hoverBackground = enabled ? harness::kBtnPrimaryHover : harness::kBtnDisabledBg});
 }
 
 void PromptBar::ApplyStopStyle(bool enabled) {
     if (!m_stop) return;
-    // 停止按钮的「启用」= 可中断（running）；禁用时灰化
-    m_stop->SetTextColor(enabled ? harness::kErrorDark : harness::kBtnDisabledInk);
+    const ECDI::Color& ink = enabled ? harness::kBtnPrimaryInk : harness::kBtnDisabledInk;
+    if (auto* ib = dynamic_cast<uikit::IconButton*>(m_stop)) {
+        ib->SetIconColors(ink, ink);
+    }
     m_stop->SetStyle(ECDI::ButtonStyleOverride{
-        .background = harness::kInspBg,
+        .background = enabled ? harness::kErrorDark : harness::kBtnDisabledBg,
         .border = enabled ? harness::kErrorDark : harness::kBtnDisabledLine,
-        .borderWidth = 1.0f,
-        .cornerRadius = 14.0f,
-        .pressedBackground = enabled ? harness::kToolHeaderPressed : harness::kInspBg,
-        .hoverBackground = enabled ? harness::kToolHeaderHover : harness::kInspBg});
+        .borderWidth = enabled ? 0.0f : 1.0f,
+        .cornerRadius = 8.0f,
+        .pressedBackground = enabled ? harness::kErrorDark : harness::kBtnDisabledBg,
+        .hoverBackground = enabled ? harness::kErrorDark : harness::kBtnDisabledBg});
 }
 
 void PromptBar::ApplyImportStyle(bool enabled) {
@@ -610,7 +637,7 @@ void PromptBar::ApplyImportStyle(bool enabled) {
         .background = harness::kInspBg,
         .border = enabled ? harness::kLine : harness::kBtnDisabledLine,
         .borderWidth = 1.0f,
-        .cornerRadius = 14.0f,
+        .cornerRadius = 8.0f,
         .hoverBackground = enabled ? harness::kPanel2 : harness::kInspBg});
 }
 
@@ -781,22 +808,40 @@ void PromptBar::SetPermissionIndicator(bool visible, const std::string& mode) {
     if (!m_permBtn) return;
     const bool wasVisible = m_permBtn->IsVisible();
     if (wasVisible != visible) m_permBtn->SetVisible(visible);
-    std::string text = "写入：需确认";
-    ECDI::Color color = harness::kDarkMuted;
-    if (mode == "plan") {
-        text = "模式：规划";
-        color = harness::kOkDark;
-    } else if (mode == "edit") {
-        text = "写入：自动";
-        color = harness::kDarkAccent;
-    } else if (mode == "auto") {
-        text = "模式：全自动";
-        color = harness::kWarnInk;
+    if (!m_permStyleInit || m_permMode != mode) {
+        std::string text = "写入：需确认";
+        ECDI::Color color = harness::kWarn;
+        ECDI::Color bg = harness::kAskBg;
+        ECDI::Color border = harness::kAskBorder;
+        if (mode == "plan") {
+            text = "模式：规划";
+            color = harness::kOkDark;
+            bg = harness::kOkSoft;
+            border = harness::kOkBorder;
+        } else if (mode == "edit") {
+            text = "写入：自动";
+            color = harness::kAccentInk;
+            bg = harness::kAccentSoft;
+            border = harness::kAccentBorder;
+        } else if (mode == "auto") {
+            text = "模式：全自动";
+            color = harness::kErrorDark;
+            bg = harness::kErrSoft;
+            border = harness::kErrBorder;
+        }
+        if (m_permBtn->GetText() != text) m_permBtn->SetText(text);
+        m_permBtn->SetTextColor(color);
+        m_permBtn->SetStyle(ECDI::ButtonStyleOverride{
+            .background = bg,
+            .border = border,
+            .borderWidth = 1.0f,
+            .cornerRadius = 7.0f,
+            .pressedBackground = border,
+            .hoverBackground = border,
+            .textAlignment = ECDI::TextAlignment::Center});
+        m_permMode = mode;
+        m_permStyleInit = true;
     }
-    if (m_permBtn->GetText() != text) m_permBtn->SetText(text);
-    // ★ 色也是信息：不同档位用对应语义色区分，防止误以为在安全档。
-    m_permBtn->SetTextColor(color);
-    m_permMode = mode;
     // 显隐变化会挪提示行起点 ⇒ 必须重排一次；仅换文案时宽度固定，不重排。
     if (wasVisible != visible) LayoutChildren();
     Invalidate();
@@ -819,7 +864,8 @@ void PromptBar::LayoutChildren() {
     const int cardRight = cardLeft + static_cast<int>(card.width);
 
     // 右侧操作区自右向左：发送/停止/继续共用右侧主槽 + 导入钮
-    const int actionX = cardRight - kCardPadX - kBtnW;
+    const int actionW = m_isReadOnly ? kBtnW : kSendBtnW;
+    const int actionX = cardRight - kCardPadX - actionW;
     const int importX = actionX - kBtnGap - kImportW;
 
     // 附件胶囊：卡片顶部一行（仅暂存时出现；占高即 kChipAreaH）
@@ -854,7 +900,7 @@ void PromptBar::LayoutChildren() {
         int availW = std::max(0, static_cast<int>(card.width) - 2 * kInputPadX);
         // ★ v7：档位控件占提示行最左；隐藏时 hintX/availW 与 v6 逐位相同。
         if (m_permBtn && m_permBtn->IsVisible()) {
-            m_permBtn->SetPosition(hintX, hintY - 1);
+            m_permBtn->SetPosition(hintX, hintY - 3);
             m_permBtn->SetSize(kPermW, kPermH);
             hintX += kPermW + kPermGap;
             availW = std::max(0, availW - (kPermW + kPermGap));
@@ -863,7 +909,7 @@ void PromptBar::LayoutChildren() {
     }
 
     if (m_send) {
-        m_send->SetSize(kBtnW, kBtnH);
+        m_send->SetSize(kSendBtnW, kBtnH);
         m_send->SetPosition(actionX, btnY);
     }
     if (m_continue) {
@@ -871,7 +917,7 @@ void PromptBar::LayoutChildren() {
         m_continue->SetPosition(actionX, btnY);
     }
     if (m_stop) {
-        m_stop->SetSize(kBtnW, kBtnH);
+        m_stop->SetSize(kSendBtnW, kBtnH);
         m_stop->SetPosition(actionX, btnY);
     }
     if (m_import) {
