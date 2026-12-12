@@ -10,9 +10,11 @@
 
 #include "App.h"
 #include "AppInternal.h"
+#include "ImageUtil.h"
 #include "SessionStore.h"
 #include "ThemeUsing.h"
 #include "UiKit.h"
+#include "ECDI/Decode/ImageDecoder.h"
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -27,6 +29,8 @@
 #include <fstream>
 #include <memory>
 #include <string>
+#include <unordered_set>
+#include <vector>
 
 namespace fs = std::filesystem;
 using harness::internal::WideFromUtf8Path;
@@ -52,7 +56,7 @@ void HarnessApp::HandleImportFile() {
         OPENFILENAMEW ofn{};
         ofn.lStructSize = sizeof(ofn);
         ofn.hwndOwner = nullptr;
-        ofn.lpstrFilter = L"所有文件 (*.*)\0*.*\0\0";
+        ofn.lpstrFilter = L"所有文件 (*.*)\0*.*\0图片文件 (*.png;*.jpg;*.jpeg;*.gif;*.webp;*.bmp)\0*.png;*.jpg;*.jpeg;*.gif;*.webp;*.bmp\0\0";
         ofn.lpstrFile = fileBuf;
         ofn.nMaxFile = static_cast<DWORD>(std::size(fileBuf));
         ofn.lpstrTitle = L"导入文件到工作区";
@@ -62,6 +66,11 @@ void HarnessApp::HandleImportFile() {
             return;
         }
         srcPath = fileBuf;
+    }
+
+    if (harness::img::IsImageExtension(PathToUtf8(srcPath.extension()))) {
+        StageImageFromPath(srcPath);
+        return;
     }
 
     // 3. 校验源文件存在性与体积上限
@@ -130,8 +139,278 @@ void HarnessApp::HandleImportFile() {
         m_promptBar->SetAttachment(displayName, relPath, static_cast<long long>(sz));
     }
     AddNoticeRow("[已暂存附件] " + displayName + " (" + JobHumanBytes(static_cast<long long>(sz)) + ")", kDarkMuted);
+    {
+        std::unordered_set<std::string> prot;
+        if (m_promptBar) {
+            for (const auto& img : m_promptBar->GetImageAttachments()) prot.insert(img.relativePath);
+            if (m_promptBar->HasAttachment() && m_promptBar->GetAttachment().has_value()) {
+                prot.insert(m_promptBar->GetAttachment()->relativePath);
+            }
+        }
+        if (m_sess) {
+            for (const std::string& bid : m_sess->transcript.Order()) {
+                if (const Block* b = m_sess->transcript.FindBlock(bid)) {
+                    for (const auto& im : b->images) prot.insert(im);
+                    size_t pos = 0;
+                    while ((pos = b->text.find(".ecdi/imports/", pos)) != std::string::npos) {
+                        size_t end = b->text.find_first_of(" \t\r\n\"')>]}", pos);
+                        prot.insert(b->text.substr(pos, end == std::string::npos ? std::string::npos : end - pos));
+                        pos += 14;
+                    }
+                }
+            }
+        }
+        struct ImpEntry { fs::path path; uint64_t size; fs::file_time_type mtime; };
+        std::vector<ImpEntry> entries;
+        uint64_t totalBytes = 0;
+        for (const auto& de : fs::directory_iterator(importsDir, ec)) {
+            if (!de.is_regular_file(ec)) continue;
+            const std::string rel = ".ecdi/imports/" + PathToUtf8(de.path().filename());
+            const uint64_t fsz = de.file_size(ec);
+            totalBytes += fsz;
+            if (prot.find(rel) == prot.end()) {
+                entries.push_back({de.path(), fsz, de.last_write_time(ec)});
+            }
+        }
+        constexpr size_t kMaxImportFiles = 100;
+        constexpr uint64_t kMaxImportTotalBytes = 100ULL * 1024 * 1024;
+        if (entries.size() > kMaxImportFiles || totalBytes > kMaxImportTotalBytes) {
+            std::sort(entries.begin(), entries.end(), [](const ImpEntry& a, const ImpEntry& b) {
+                return a.mtime < b.mtime;
+            });
+            size_t count = entries.size();
+            for (const auto& e : entries) {
+                if (count <= kMaxImportFiles && totalBytes <= kMaxImportTotalBytes) break;
+                if (fs::remove(e.path, ec)) {
+                    --count;
+                    if (totalBytes >= e.size) totalBytes -= e.size;
+                }
+            }
+        }
+    }
     Relayout();
     RequestRepaint();
+}
+
+namespace {
+
+std::string MakeImportStamp() {
+    static unsigned long s_seq = 0;
+    std::time_t now = std::time(nullptr);
+    std::tm tmBuf{};
+#if defined(_WIN32)
+    localtime_s(&tmBuf, &now);
+#else
+    localtime_r(&now, &tmBuf);
+#endif
+    char buf[48]{};
+    std::strftime(buf, sizeof(buf), "%Y%m%d-%H%M%S", &tmBuf);
+    return std::string(buf) + "-" + std::to_string(++s_seq);
+}
+
+}  // namespace
+
+bool HarnessApp::StageImageFromPath(const std::filesystem::path& srcPath) {
+    if (!m_sess || m_sess->workspacePath.empty()) {
+        AddNoticeRow("[导入图片失败] 当前会话未绑定有效工作区", kErrorDark);
+        Relayout();
+        RequestRepaint();
+        return false;
+    }
+    if (m_promptBar && m_promptBar->GetImageAttachments().size() >= PromptBar::kMaxStagedImages) {
+        AddNoticeRow("[导入图片失败] 单条消息最多附带 4 张图片", kWarn);
+        Relayout();
+        RequestRepaint();
+        return false;
+    }
+    std::error_code ec;
+    if (!fs::exists(srcPath, ec) || !fs::is_regular_file(srcPath, ec)) {
+        AddNoticeRow("[导入图片失败] 指定的图片不存在或不是常规文件", kErrorDark);
+        Relayout();
+        RequestRepaint();
+        return false;
+    }
+    const auto sz = fs::file_size(srcPath, ec);
+    constexpr uintmax_t kMaxImportBytes = 10 * 1024 * 1024;
+    if (sz == 0 || sz > kMaxImportBytes) {
+        AddNoticeRow("[导入图片失败] 图片为空或超过 10MB 上限", kErrorDark);
+        Relayout();
+        RequestRepaint();
+        return false;
+    }
+
+    std::string errStr;
+    uint32_t probeW = 0, probeH = 0;
+    if (!harness::img::ProbeImageDimensions(srcPath, probeW, probeH, errStr) ||
+        static_cast<uint64_t>(probeW) * static_cast<uint64_t>(probeH) > harness::img::kMaxImagePixels) {
+        AddNoticeRow("[导入图片失败] " + (errStr.empty() ? "图片分辨率超过 40MP 上限" : errStr), kErrorDark);
+        Relayout();
+        RequestRepaint();
+        return false;
+    }
+
+    if (!SessionStore::EnsureEcdiDir(m_sess->workspacePath, errStr)) {
+        AddNoticeRow("[导入图片失败] 初始化 .ecdi 目录失败: " + errStr, kErrorDark);
+        Relayout();
+        RequestRepaint();
+        return false;
+    }
+    const fs::path importsDir = SessionStore::EcdiDir(m_sess->workspacePath) / "imports";
+    fs::create_directories(importsDir, ec);
+
+    const std::string stem = PathToUtf8(srcPath.stem());
+    std::string ext = PathToUtf8(srcPath.extension());
+    std::string lowerExt;
+    for (unsigned char c : ext) lowerExt.push_back(static_cast<char>(std::tolower(c)));
+
+    const std::string stamp = MakeImportStamp();
+    std::string destName;
+    fs::path destPath;
+    if (lowerExt == ".bmp") {
+        destName = stem + "-" + stamp + ".png";
+        destPath = importsDir / WideFromUtf8Path(destName);
+        if (!harness::img::ConvertImageFileToPng(srcPath, destPath, errStr)) {
+            AddNoticeRow("[导入图片失败] BMP 转 PNG 失败: " + errStr, kErrorDark);
+            Relayout();
+            RequestRepaint();
+            return false;
+        }
+    } else {
+        destName = stem + "-" + stamp + ext;
+        destPath = importsDir / WideFromUtf8Path(destName);
+        fs::copy_file(srcPath, destPath, fs::copy_options::overwrite_existing, ec);
+        if (ec) {
+            AddNoticeRow("[导入图片失败] 复制到工作区失败: " + ec.message(), kErrorDark);
+            Relayout();
+            RequestRepaint();
+            return false;
+        }
+    }
+
+    const ECDI::Image decoded = harness::img::DecodeImageFileSafe(
+        destPath, kMaxImportBytes, harness::img::kMaxImagePixels, errStr);
+    if (decoded.width <= 0 || decoded.height <= 0 || decoded.pixels.empty()) {
+        fs::remove(destPath, ec);
+        AddNoticeRow("[导入图片失败] " + (errStr.empty() ? "无法解码图片文件" : errStr), kErrorDark);
+        Relayout();
+        RequestRepaint();
+        return false;
+    }
+
+    const auto finalSz = fs::file_size(destPath, ec);
+    StagedImage si;
+    si.displayName = PathToUtf8(srcPath.filename());
+    si.relativePath = ".ecdi/imports/" + destName;
+    si.fileSizeBytes = static_cast<long long>(finalSz);
+    si.width = decoded.width;
+    si.height = decoded.height;
+    si.thumb = harness::img::DownscaleImageToFit(decoded, 96, 96);
+
+    if (m_promptBar && !m_promptBar->AddImageAttachment(std::move(si))) {
+        fs::remove(destPath, ec);
+        return false;
+    }
+    Relayout();
+    RequestRepaint();
+    return true;
+}
+
+bool HarnessApp::StageClipboardImageBgra(const uint8_t* bgra, int w, int h) {
+    if (!m_sess || m_sess->workspacePath.empty()) {
+        AddNoticeRow("[粘贴截图失败] 当前会话未绑定有效工作区", kErrorDark);
+        Relayout();
+        RequestRepaint();
+        return false;
+    }
+    if (m_promptBar && m_promptBar->GetImageAttachments().size() >= PromptBar::kMaxStagedImages) {
+        AddNoticeRow("[粘贴截图失败] 单条消息最多附带 4 张图片", kWarn);
+        Relayout();
+        RequestRepaint();
+        return false;
+    }
+    std::string errStr;
+    if (!SessionStore::EnsureEcdiDir(m_sess->workspacePath, errStr)) {
+        AddNoticeRow("[粘贴截图失败] 初始化 .ecdi 目录失败: " + errStr, kErrorDark);
+        Relayout();
+        RequestRepaint();
+        return false;
+    }
+    std::error_code ec;
+    const fs::path importsDir = SessionStore::EcdiDir(m_sess->workspacePath) / "imports";
+    fs::create_directories(importsDir, ec);
+
+    const std::string destName = "paste-" + MakeImportStamp() + ".png";
+    const fs::path destPath = importsDir / WideFromUtf8Path(destName);
+    if (!harness::img::EncodeBgraToPngFile(bgra, w, h, destPath, errStr)) {
+        AddNoticeRow("[粘贴截图失败] PNG 编码失败: " + errStr, kErrorDark);
+        Relayout();
+        RequestRepaint();
+        return false;
+    }
+    const auto sz = fs::file_size(destPath, ec);
+    constexpr uintmax_t kMaxImportBytes = 10 * 1024 * 1024;
+    if (sz == 0 || sz > kMaxImportBytes) {
+        fs::remove(destPath, ec);
+        AddNoticeRow("[粘贴截图失败] 截图体积超过 10MB 上限", kErrorDark);
+        Relayout();
+        RequestRepaint();
+        return false;
+    }
+
+    const ECDI::Image fullImg = harness::img::MakePremultipliedImageFromBgra(bgra, w, h);
+    StagedImage si;
+    si.displayName = destName;
+    si.relativePath = ".ecdi/imports/" + destName;
+    si.fileSizeBytes = static_cast<long long>(sz);
+    si.width = w;
+    si.height = h;
+    si.thumb = harness::img::DownscaleImageToFit(fullImg, 96, 96);
+
+    if (m_promptBar && !m_promptBar->AddImageAttachment(std::move(si))) {
+        fs::remove(destPath, ec);
+        return false;
+    }
+    Relayout();
+    RequestRepaint();
+    return true;
+}
+
+bool HarnessApp::HandleClipboardPaste() {
+    std::vector<uint8_t> bgra;
+    int w = 0;
+    int h = 0;
+    bool hasNonEmptyText = false;
+    std::vector<std::string> dropFiles;
+    if (!harness::img::ReadClipboardImageBgra(bgra, w, h, hasNonEmptyText, dropFiles)) {
+        return false;
+    }
+    if (hasNonEmptyText) {
+        return false;
+    }
+    if (!dropFiles.empty()) {
+        HandleDroppedFiles(dropFiles);
+        return true;
+    }
+    if (!bgra.empty() && w > 0 && h > 0) {
+        return StageClipboardImageBgra(bgra.data(), w, h);
+    }
+    return false;
+}
+
+void HarnessApp::HandleDroppedFiles(const std::vector<std::string>& paths) {
+    if (!m_sess || !m_promptBar || m_promptBar->IsReadOnlyMode()) return;
+    std::error_code ec;
+    for (const std::string& pUtf8 : paths) {
+        const fs::path p = WideFromUtf8Path(pUtf8);
+        if (!fs::exists(p, ec) || !fs::is_regular_file(p, ec)) continue;
+        if (harness::img::IsImageExtension(PathToUtf8(p.extension()))) {
+            StageImageFromPath(p);
+        } else {
+            m_probeState.importProbeFilePath = p;
+            HandleImportFile();
+            m_probeState.importProbeFilePath.clear();
+        }
+    }
 }
 
 // ── 文件导入探针（--import-probe）────────────────────────────

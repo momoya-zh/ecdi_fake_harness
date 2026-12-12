@@ -34,6 +34,13 @@ const (
 // unifiedDiff：行级 unified diff 的 **hunk 体**（不含 `---`/`+++` 头——路径由
 // 调用方拼）。两文本逐行相同 ⇒ 返回空串（调用方显示「内容无变化」）。
 func unifiedDiff(oldText, newText string) string {
+	body, _, _ := unifiedDiffWithStats(oldText, newText)
+	return body
+}
+
+// unifiedDiffWithStats：行级 unified diff 的 **hunk 体** + 精确增删行数统计。
+// 即使输出超过 diffMaxLines 被截断，added/removed 仍按全量差异统计。
+func unifiedDiffWithStats(oldText, newText string) (string, int, int) {
 	a, b := splitLines(oldText), splitLines(newText)
 
 	// 公共前/后缀**整表**修剪（O(n)）定位差异区；随后**收回 diffContext 行**
@@ -46,7 +53,7 @@ func unifiedDiff(oldText, newText string) string {
 		sfx++
 	}
 	if p == len(a) && p == len(b) {
-		return "" // 完全相同（含两侧皆空）
+		return "", 0, 0 // 完全相同（含两侧皆空）
 	}
 	pKeep := p - diffContext
 	if pKeep < 0 {
@@ -62,6 +69,7 @@ func unifiedDiff(oldText, newText string) string {
 	if len(am) > diffLCSWindow || len(bm) > diffLCSWindow {
 		// 差异区超窗：整文件重写一类的场景。不做行对齐（那是拿审批延迟换精度），
 		// 如实给出两侧头部——审阅者至少能看到「要变成什么样」。
+		addedCount, removedCount := len(bm), len(am)
 		out = append(out, fmt.Sprintf("@@ 差异区 %d → %d 行，超过 %d 行窗口，仅示头部",
 			len(am), len(bm), diffLCSWindow))
 		if len(am) > diffCoarseLines {
@@ -77,10 +85,19 @@ func unifiedDiff(oldText, newText string) string {
 			out = append(out, "+"+l)
 		}
 		out = append(out, "…（diff 截断）")
-		return strings.Join(out, "\n")
+		return strings.Join(out, "\n"), addedCount, removedCount
 	}
 
 	ops := diffOps(am, bm)
+	totalAdded, totalRemoved := 0, 0
+	for _, op := range ops {
+		switch op.kind {
+		case '+':
+			totalAdded++
+		case '-':
+			totalRemoved++
+		}
+	}
 
 	// 分组为 hunk：从每个改动点向后扩，相同行间隙 > 2×context 封组；
 	// 组两端再向外扩 context 行（保留的上下文行通常已够，此扩是余量）。
@@ -155,13 +172,13 @@ func unifiedDiff(oldText, newText string) string {
 		for _, l := range append([]string{head}, body...) {
 			if emitted >= diffMaxLines {
 				out = append(out, fmt.Sprintf("…（diff 截断：超过 %d 行）", diffMaxLines))
-				return strings.Join(out, "\n")
+				return strings.Join(out, "\n"), totalAdded, totalRemoved
 			}
 			out = append(out, l)
 			emitted++
 		}
 	}
-	return strings.Join(out, "\n")
+	return strings.Join(out, "\n"), totalAdded, totalRemoved
 }
 
 // splitLines：按 \n 切行，去掉末尾换行产生的空尾元素（"a\n" = 1 行，不是 2 行）。

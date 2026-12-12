@@ -10,6 +10,7 @@
 //   它当初只为一个转接函数（`ComposerBox::LineHeightNow` 调
 //   `Window::GetTextMeasurer()`）而引入；那个函数与手抄的行高规则一起拆掉了。
 //   多行 preferred 现在由 `TextBox::MultilinePreferred` 在框架内部算完。
+#include "ECDI/Application/Application.h"
 #include "ECDI/Theme/ButtonStyle.h"
 #include "ECDI/Theme/PanelStyle.h"
 #include "ECDI/Theme/TextBoxStyle.h"
@@ -55,6 +56,7 @@ constexpr int kImportW = 28;
 constexpr int kBtnH = 28;
 constexpr int kBtnGap = 6;
 constexpr int kChipAreaH = 30;       // 附件胶囊行（24 高 + 6 底距；只在暂存时占）
+constexpr int kImageStripH = 56;     // 图片缩略图条（48 高 + 8 底距；只在暂存图片时占）
 constexpr int kHintTextMaxW = 340;
 constexpr int kHintShortFloor = 210; // 可用宽低于它 ⇒ 用短文案
 constexpr int kHintHideFloor = 90;   // 可用宽低于它 ⇒ 整行隐藏
@@ -198,6 +200,12 @@ protected:
     void OnKeyDown(const ECDI::KeyDownEvent& event) override {
         if (IsReadOnly()) {
             return;
+        }
+        if (event.GetKeyCode() == ECDI::KeyCode::V &&
+            event.IsCtrlDown() && !event.IsAltDown() && !event.IsShiftDown()) {
+            if (m_enterSink && m_enterSink->TryPasteFromClipboard()) {
+                return;
+            }
         }
         // ★ 只拦 Enter（含小键盘 Enter），其余按键**原样**交给基类。
         //   绝不能"先自己处理再调基类"——那会把方向键/Backspace 等编辑键
@@ -447,6 +455,15 @@ PromptBar::PromptBar() {
 
     AddChild(std::move(chip));
 
+    auto imgStrip = std::make_unique<ECDI::Panel>();
+    m_imageStripPanel = imgStrip.get();
+    m_imageStripPanel->SetStyle(ECDI::PanelStyleOverride{
+        .background = ECDI::Color(0, 0, 0, 0),
+        .borderWidth = 0.0f,
+        .borderColor = ECDI::Color(0, 0, 0, 0)});
+    m_imageStripPanel->SetVisible(false);
+    AddChild(std::move(imgStrip));
+
     auto cont = std::make_unique<ECDI::Button>("继续");
     m_continue = cont.get();
     m_continue->SetTextColor(harness::kBtnPrimaryInk);
@@ -483,6 +500,86 @@ void PromptBar::ClearAttachment() {
     SyncInputHeight();
 }
 
+bool PromptBar::TryPasteFromClipboard() {
+    if (m_isReadOnly) return false;
+    if (m_onPasteImage) return m_onPasteImage();
+    return false;
+}
+
+bool PromptBar::AddImageAttachment(StagedImage img) {
+    if (m_images.size() >= kMaxStagedImages) return false;
+    m_images.push_back(std::move(img));
+    RebuildImageStrip();
+    SyncInputHeight();
+    return true;
+}
+
+void PromptBar::RemoveImageAttachment(size_t index) {
+    if (index >= m_images.size()) return;
+    m_images.erase(m_images.begin() + static_cast<std::ptrdiff_t>(index));
+    RebuildImageStrip();
+    SyncInputHeight();
+}
+
+void PromptBar::ClearImageAttachments() {
+    if (m_images.empty()) return;
+    m_images.clear();
+    RebuildImageStrip();
+    SyncInputHeight();
+}
+
+void PromptBar::RebuildImageStrip() {
+    if (!m_imageStripPanel) return;
+    while (m_imageStripPanel->GetChildCount() > 0) {
+        m_imageStripPanel->RemoveChild(m_imageStripPanel->GetChildAt(0));
+    }
+    if (m_images.empty() || m_isReadOnly) {
+        m_imageStripPanel->SetVisible(false);
+        return;
+    }
+    m_imageStripPanel->SetVisible(true);
+    constexpr int kThumbSize = 48;
+    constexpr int kThumbGap = 8;
+    for (size_t i = 0; i < m_images.size(); ++i) {
+        const StagedImage& si = m_images[i];
+        const int tx = static_cast<int>(i) * (kThumbSize + kThumbGap);
+        std::string tip = si.displayName;
+        if (si.width > 0 && si.height > 0) {
+            tip += " (" + std::to_string(si.width) + "×" + std::to_string(si.height) + ")";
+        }
+        auto thumb = std::make_unique<uikit::ImageThumbWidget>(
+            si.thumb, tip, m_onImportEnter, m_onImportLeave, 6.0f, 2.0f);
+        thumb->SetPosition(tx, 0);
+        thumb->SetSize(kThumbSize, kThumbSize);
+        m_imageStripPanel->AddChild(std::move(thumb));
+
+        auto rm = std::make_unique<ECDI::Button>("✕");
+        rm->SetTextColor(harness::kDarkInk);
+        rm->SetFont(harness::SansFont(10.0f));
+        rm->SetStyle(ECDI::ButtonStyleOverride{
+            .background = harness::kPanel2,
+            .border = harness::kLine,
+            .borderWidth = 1.0f,
+            .cornerRadius = 8.0f,
+            .hoverBackground = harness::kErrorDark});
+        rm->SetSize(16, 16);
+        rm->SetPosition(tx + kThumbSize - 16, 0);
+        const size_t removeIdx = i;
+        std::shared_ptr<bool> alive = m_alive;
+        rm->SetOnClick([this, removeIdx, alive] {
+            if (ECDI::Window* win = GetWindow()) {
+                win->GetApplication().PostToUi([this, removeIdx, alive] {
+                    if (!*alive) return;
+                    RemoveImageAttachment(removeIdx);
+                });
+            } else {
+                RemoveImageAttachment(removeIdx);
+            }
+        });
+        m_imageStripPanel->AddChild(std::move(rm));
+    }
+}
+
 void PromptBar::SetCardFocused(bool focused) {
     if (m_cardFocused != focused) {
         m_cardFocused = focused;
@@ -511,10 +608,11 @@ ECDI::Rect PromptBar::CardRect() const {
     const int cardW = (m_maxCardWidth > 0) ? std::min(avail, m_maxCardWidth) : avail;
     const int cardX = std::max(0, (GetWidth() - cardW) / 2);
 
-    // 纵向：胶囊区（仅暂存附件时）+ 内容行（输入框与按钮取高者）+ 上下内缩。
+    // 纵向：图片缩略图条 + 胶囊区（仅暂存时）+ 内容行（输入框与按钮取高者）+ 上下内缩。
+    const int imageAreaH = (!m_images.empty() && !m_isReadOnly) ? kImageStripH : 0;
     const int chipAreaH = (m_attachment.has_value() && !m_isReadOnly) ? kChipAreaH : 0;
     const int rowH = std::max(m_input ? m_input->GetHeight() : 0, kBtnH);
-    int cardH = chipAreaH + rowH + 2 * kCardPadY;
+    int cardH = imageAreaH + chipAreaH + rowH + 2 * kCardPadY;
     // 夹到本栏高：`SetSize` 只由 `SyncInputHeight` 写高，两者是同一条预算；
     //   这里夹一次是防「有人把 SetSize 高改小」时卡片画出栏外（探针会直接读 CardRect）。
     const int fixedBands = kBarTopGap + kHintGap + kHintH + kBarBottomPad;
@@ -581,20 +679,44 @@ void PromptBar::Submit() {
     }
 
     // ★ 富内容 §C：随文字一起发送附件；若用户没打字则生成引导 prompt
-    if (m_attachment.has_value()) {
+    std::vector<std::string> imagePaths;
+    if (!m_images.empty()) {
+        imagePaths.reserve(m_images.size());
+        for (const auto& si : m_images) {
+            imagePaths.push_back(si.relativePath);
+        }
+    }
+
+    if (m_attachment.has_value() || !imagePaths.empty()) {
         std::string finalPrompt;
         if (!hasContent) {
-            finalPrompt = "请查看已导入的文件：" + m_attachment->relativePath;
+            if (m_attachment.has_value()) {
+                finalPrompt = "请查看已导入的文件：" + m_attachment->relativePath;
+            } else {
+                finalPrompt = "请查看附带的图片";
+            }
         } else {
-            finalPrompt = text + "\n\n[附件: " + m_attachment->relativePath + "]";
+            finalPrompt = text;
+            if (m_attachment.has_value()) {
+                finalPrompt += "\n\n[附件: " + m_attachment->relativePath + "]";
+            }
         }
         ClearAttachment();
-        if (m_onSend) m_onSend(finalPrompt);
+        ClearImageAttachments();
+        if (m_onSendEx) {
+            m_onSendEx(finalPrompt, imagePaths);
+        } else if (m_onSend) {
+            m_onSend(finalPrompt);
+        }
         return;
     }
 
     if (!hasContent) return;
-    if (m_onSend) m_onSend(text);
+    if (m_onSendEx) {
+        m_onSendEx(text, {});
+    } else if (m_onSend) {
+        m_onSend(text);
+    }
 }
 
 // ── ★ REQ-04：state 驱动的使能与灰化 ─────────────────────────────
@@ -680,6 +802,7 @@ void PromptBar::SetReadOnlyMode(bool readOnly) {
     m_isReadOnly = readOnly;
     SyncActionVisibility();
     if (m_chipPanel) m_chipPanel->SetVisible(!readOnly && m_attachment.has_value());
+    if (m_imageStripPanel) m_imageStripPanel->SetVisible(!readOnly && !m_images.empty());
     if (m_input) {
         m_input->SetReadOnly(readOnly);
         m_input->SetEnabled(!readOnly);
@@ -754,11 +877,12 @@ int PromptBar::DesiredInputHeight() {
 bool PromptBar::SyncInputHeight() {
     if (!m_input) return false;
     const int want = DesiredInputHeight();
+    const int imageAreaH = (!m_images.empty() && !m_isReadOnly) ? kImageStripH : 0;
     const int chipAreaH = (m_attachment.has_value() && !m_isReadOnly) ? kChipAreaH : 0;
-    // ★ 竖向预算（单点）：栏高 = 上留白 + 卡片(胶囊区 + 内容行 + 上下内缩) + 提示行 + 栏底留白。
+    // ★ 竖向预算（单点）：栏高 = 上留白 + 卡片(图片条 + 胶囊区 + 内容行 + 上下内缩) + 提示行 + 栏底留白。
     //   ★ 内容行取 `max(输入框, 按钮)`：单行态按钮 28 < 输入框 33 ⇒ 恒等于输入框高，
     //     于是 barH = want + 52（与改前逐位相等，`--grow-probe` 的 barH 读数不动）。
-    const int cardH = chipAreaH + std::max(want, kBtnH) + 2 * kCardPadY;
+    const int cardH = imageAreaH + chipAreaH + std::max(want, kBtnH) + 2 * kCardPadY;
     const int expectedBarH = kBarTopGap + cardH + kHintGap + kHintH + kBarBottomPad;
 
     // ★ 同值守卫：输入框高与总高度均未变时防重排自激励
@@ -854,10 +978,12 @@ void PromptBar::LayoutChildren() {
     //     与正文最后一行齐平（原型 C 的 `align-items:flex-end` 也是这个语义）。
     //     单行态两者都贴卡片内底：33 高的输入框 vs 28 高的按钮 ⇒ 5px 差由它吸收。
     const ECDI::Rect card = CardRect();
+    const bool hasImages = (!m_images.empty() && !m_isReadOnly);
+    const int imageAreaH = hasImages ? kImageStripH : 0;
     const bool hasChip = (m_attachment.has_value() && !m_isReadOnly);
     const int chipAreaH = hasChip ? kChipAreaH : 0;
 
-    const int rowTop = static_cast<int>(card.y) + kCardPadY + chipAreaH;
+    const int rowTop = static_cast<int>(card.y) + kCardPadY + imageAreaH + chipAreaH;
     const int rowH = std::max(m_input->GetHeight(), kBtnH);
     const int btnY = rowTop + (rowH - kBtnH);   // 底对齐
     const int cardLeft = static_cast<int>(card.x);
@@ -868,12 +994,25 @@ void PromptBar::LayoutChildren() {
     const int actionX = cardRight - kCardPadX - actionW;
     const int importX = actionX - kBtnGap - kImportW;
 
+    // 图片缩略图条：卡片顶部第一行（仅暂存图片时出现；占高即 kImageStripH）
+    if (m_imageStripPanel) {
+        if (hasImages) {
+            m_imageStripPanel->SetVisible(true);
+            const int stripW = std::max(120, static_cast<int>(card.width) - 2 * kCardPadX - 20);
+            m_imageStripPanel->SetPosition(cardLeft + kInputPadX, static_cast<int>(card.y) + kCardPadY);
+            m_imageStripPanel->SetSize(stripW, 48);
+        } else {
+            m_imageStripPanel->SetVisible(false);
+            m_imageStripPanel->SetPosition(cardLeft + kInputPadX, btnY + kBtnH + 30);
+        }
+    }
+
     // 附件胶囊：卡片顶部一行（仅暂存时出现；占高即 kChipAreaH）
     if (m_chipPanel) {
         if (hasChip) {
             m_chipPanel->SetVisible(true);
             const int chipW = std::max(120, static_cast<int>(card.width) - 2 * kCardPadX - 20);
-            m_chipPanel->SetPosition(cardLeft + kInputPadX, static_cast<int>(card.y) + kCardPadY);
+            m_chipPanel->SetPosition(cardLeft + kInputPadX, static_cast<int>(card.y) + kCardPadY + imageAreaH);
             m_chipPanel->SetSize(chipW, 24);
             if (m_chipIcon) m_chipIcon->SetPosition(6, 3);
             if (m_chipRemoveBtn) m_chipRemoveBtn->SetPosition(chipW - 22, 3);

@@ -1,0 +1,10 @@
+{"t":"hello","seq":0,"ts":"2026-12-11T12:00:00Z","protocol":7,"core":"ecdi-core/0.7","caps":["tools","ask","workspace","permission"],"permission":"ask"}
+{"t":"state","seq":1,"ts":"2026-12-11T12:00:00Z","value":"running"}
+{"t":"block_start","seq":2,"ts":"2026-12-11T12:00:00Z","id":"b1","kind":"user","text":"请帮我看看这张截图","client_id":"p1","images":[".ecdi/imports/demo-shot.png"]}
+{"t":"block_end","seq":3,"ts":"2026-12-11T12:00:00Z","id":"b1","ok":true}
+{"t":"block_start","seq":4,"ts":"2026-12-11T12:00:01Z","id":"b2","kind":"assistant","text":""}
+{"t":"delta","seq":5,"ts":"2026-12-11T12:00:01Z","id":"b2","text":"已收到截图并完成查看。"}
+{"t":"block_end","seq":6,"ts":"2026-12-11T12:00:01Z","id":"b2","ok":true}
+{"t":"state","seq":7,"ts":"2026-12-11T12:00:01Z","value":"idle"}
+{"t":"usage","seq":8,"ts":"2026-12-11T12:00:01Z","turn":1,"input":1200,"output":24,"context":200000}
+{"t":"bye","seq":9,"ts":"2026-12-11T12:00:01Z","reason":"eof","code":0}

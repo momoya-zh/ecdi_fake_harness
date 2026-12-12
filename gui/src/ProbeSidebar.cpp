@@ -917,6 +917,58 @@ void HarnessApp::RunSidebarProbe() {
         RebuildSessionList();
         RebuildHistoryList();
 
+        if (m_sess && m_hud.workspaceCard) {
+            const bool savedDev = m_devMode;
+            const std::string savedWsPath = m_sess->workspacePath;
+            const std::string savedWsStatus = m_sess->workspaceStatus;
+
+            auto checkWsCardFit = [&](const char* tag) {
+                if (!m_hud.workspaceCard || !m_hud.workspaceCard->IsVisible()) return;
+                const int cardH = m_hud.workspaceCard->GetHeight();
+                for (size_t i = 0; i < m_hud.workspaceCard->GetChildCount(); ++i) {
+                    const ECDI::Widget* c = m_hud.workspaceCard->GetChildAt(i);
+                    if (!c || !c->IsVisible()) continue;
+                    if (c->GetY() < 0 || c->GetY() + c->GetHeight() > cardH) {
+                        if (!bad.empty()) bad += "; ";
+                        bad += std::string(tag) + ": child[" + std::to_string(i) + "] y=" +
+                               std::to_string(c->GetY()) + " h=" + std::to_string(c->GetHeight()) +
+                               " > cardH=" + std::to_string(cardH);
+                        break;
+                    }
+                }
+            };
+
+            m_devMode = false;
+            m_sess->workspacePath.clear();
+            m_sess->workspaceStatus = "等待 core 确认";
+            ApplyDevModeVisibility();
+            RefreshHud();
+            checkWsCardFit("wsCard-empty");
+
+            m_sess->workspacePath = "D:/xxt";
+            m_sess->workspaceStatus = "已由 core 确认";
+            RefreshHud();
+            if (!m_hud.workspaceStatus || !m_hud.workspaceStatus->IsVisible()) {
+                if (!bad.empty()) bad += "; ";
+                bad += "wsCard-acked-short: workspaceStatus remained hidden";
+            }
+            if (!m_hud.workspacePick || !m_hud.workspacePick->IsVisible()) {
+                if (!bad.empty()) bad += "; ";
+                bad += "wsCard-acked-short: workspacePick remained hidden";
+            }
+            checkWsCardFit("wsCard-acked-short");
+
+            m_sess->workspacePath = "D:/Project/ECDI_fake_harness";
+            RefreshHud();
+            checkWsCardFit("wsCard-acked-long");
+
+            m_devMode = savedDev;
+            m_sess->workspacePath = savedWsPath;
+            m_sess->workspaceStatus = savedWsStatus;
+            ApplyDevModeVisibility();
+            RefreshHud();
+        }
+
         g.sidebarGeomOk = bad.empty();
         g.sidebarGeomDetail = bad;
         g.sidebarGeomDone = true;

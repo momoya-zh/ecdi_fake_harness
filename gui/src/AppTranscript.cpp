@@ -17,9 +17,11 @@
 #include "App.h"
 #include "ECDI/Widget/ScrollBar.h"
 #include "AppInternal.h"
+#include "ImageUtil.h"
 #include "ThemeUsing.h"
 #include "Transcript.h"
 #include "UiKit.h"
+#include "ECDI/Decode/ImageDecoder.h"
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -67,6 +69,50 @@ using harness::internal::kListRowHeight;
 using harness::internal::kProbeBg;
 using harness::internal::kProbeInk;
 using harness::internal::kProposalLineH;
+
+const ECDI::Image* HarnessApp::LoadCachedThumb(const std::string& relOrAbsPath, int maxW, int maxH) {
+    if (!m_sess || m_sess->workspacePath.empty() || relOrAbsPath.empty()) return nullptr;
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path root = fs::weakly_canonical(harness::internal::WideFromUtf8Path(m_sess->workspacePath), ec);
+    if (ec) return nullptr;
+    fs::path target = harness::internal::WideFromUtf8Path(relOrAbsPath);
+    if (!target.is_absolute()) target = root / target;
+    const fs::path canon = fs::weakly_canonical(target, ec);
+    if (ec) return nullptr;
+
+    std::wstring rootStr = root.wstring();
+    while (!rootStr.empty() && (rootStr.back() == L'\\' || rootStr.back() == L'/')) {
+        rootStr.pop_back();
+    }
+    const std::wstring& canonStr = canon.wstring();
+    const bool inside =
+        canonStr == rootStr ||
+        (canonStr.rfind(rootStr, 0) == 0 &&
+         (canonStr[rootStr.size()] == L'\\' || canonStr[rootStr.size()] == L'/'));
+    if (!inside || !fs::exists(canon, ec) || !fs::is_regular_file(canon, ec)) {
+        return nullptr;
+    }
+
+    const std::string canonUtf8 = harness::internal::PathToUtf8(canon);
+    const std::string key = canonUtf8 + "|" + std::to_string(maxW) + "x" + std::to_string(maxH);
+    if (auto it = m_thumbCache.find(key); it != m_thumbCache.end()) {
+        return &it->second;
+    }
+
+    std::string imgErr;
+    const ECDI::Image decoded = harness::img::DecodeImageFileSafe(
+        canon, 20ULL * 1024 * 1024, harness::img::kMaxImagePixels, imgErr);
+    if (decoded.width <= 0 || decoded.height <= 0 || decoded.pixels.empty()) {
+        return nullptr;
+    }
+    if (m_thumbCache.size() >= 64) {
+        m_thumbCache.clear();
+    }
+    ECDI::Image scaled = harness::img::DownscaleImageToFit(decoded, maxW, maxH);
+    auto [it, _] = m_thumbCache.emplace(key, std::move(scaled));
+    return &it->second;
+}
 
 void HarnessApp::AddRow(std::unique_ptr<ECDI::Widget> row, const RowRec& rec,
                         const std::string& blockId, size_t timelineIdx) {
@@ -287,6 +333,22 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildBlockRow(const Block& block, RowR
         //   而侧栏/标题走雅黑 ⇒ **同一界面两种中文字形**（浅色下尤其割裂）。
         label->SetFont(harness::SansFont(harness::kFontBody, 400));
         panel->AddChild(std::move(label));
+        if (!block.images.empty()) {
+            const size_t limit = std::min<size_t>(block.images.size(), 4);
+            for (size_t i = 0; i < limit; ++i) {
+                const std::string imgPath = block.images[i];
+                const ECDI::Image* cached = LoadCachedThumb(imgPath, 320, 200);
+                auto thumb = std::make_unique<uikit::ImageThumbWidget>(
+                    cached ? *cached : ECDI::Image{},
+                    imgPath,
+                    [this](uikit::TipButton* tb) { ShowTooltipFor(tb, tb->tip()); },
+                    [this](uikit::TipButton*) { HideTooltip(); },
+                    6.0f, 2.0f);
+                thumb->SetOnClick([this, imgPath] { OpenPreview(imgPath); });
+                rec.userImageThumbs.push_back(thumb.get());
+                panel->AddChild(std::move(thumb));
+            }
+        }
         return panel;
     }
 
@@ -2562,6 +2624,22 @@ void HarnessApp::MaterializePendingPrompts() {
         label->SetTextColor(Pick(m_options.probeContrast, kDarkInk, kProbeInk));
         label->SetFont(harness::SansFont(harness::kFontBody, 400));
         panel->AddChild(std::move(label));
+        if (!pending.images.empty()) {
+            const size_t limit = std::min<size_t>(pending.images.size(), 4);
+            for (size_t i = 0; i < limit; ++i) {
+                const std::string imgPath = pending.images[i];
+                const ECDI::Image* cached = LoadCachedThumb(imgPath, 320, 200);
+                auto thumb = std::make_unique<uikit::ImageThumbWidget>(
+                    cached ? *cached : ECDI::Image{},
+                    imgPath,
+                    [this](uikit::TipButton* tb) { ShowTooltipFor(tb, tb->tip()); },
+                    [this](uikit::TipButton*) { HideTooltip(); },
+                    6.0f, 2.0f);
+                thumb->SetOnClick([this, imgPath] { OpenPreview(imgPath); });
+                row.userImageThumbs.push_back(thumb.get());
+                panel->AddChild(std::move(thumb));
+            }
+        }
         row.panel = panel.get();
         if (m_options.rowModeList) row.panel->SetSize(ContentWidth(m_scroll), kListRowHeight);
         m_content->AddChild(std::move(panel));

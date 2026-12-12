@@ -100,7 +100,7 @@ func (o *Out) Emit(payload map[string]any) {
 		//   教训同 REQ-03 的 M 系列：**"我列了三个必刷点"不等于"我列全了"**。
 		if t, ok := payload["t"].(string); ok {
 			switch t {
-			case "hello", "state", "workspace", "error", "ask", "bye":
+			case "hello", "state", "workspace", "error", "ask", "bye", "model", "mode", "checkpoint":
 				o.buf.Flush()
 			}
 		}

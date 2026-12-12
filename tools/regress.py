@@ -242,6 +242,8 @@ FIXTURES = [
     ("clarify-list", "protocol/fixtures/clarify/clarify-session.jsonl", (6, 3, 25)),
     ("webfetch-proposal", "protocol/fixtures/webfetch/webfetch-session.jsonl", (4, 2, 18)),
     ("plan-approve", "protocol/fixtures/plan/plan-approve-session.jsonl", (8, 4, 32)),
+    ("vision-images", "protocol/fixtures/vision/user-images-session.jsonl", (2, 1, 10)),
+    ("checkpoint-session", "protocol/fixtures/checkpoint/checkpoint-session.jsonl", (11, 5, 35)),
 ]
 
 PROBES = [
@@ -289,6 +291,8 @@ TODO = "protocol/fixtures/todo/todo-session.jsonl"
 CLARIFY = "protocol/fixtures/clarify/clarify-session.jsonl"
 WEBFETCH = "protocol/fixtures/webfetch/webfetch-session.jsonl"
 PLAN_APPROVE = "protocol/fixtures/plan/plan-approve-session.jsonl"
+VISION = "protocol/fixtures/vision/user-images-session.jsonl"
+CHECKPOINT = "protocol/fixtures/checkpoint/checkpoint-session.jsonl"
 
 # ============================================================
 # ★ 2026-10-26（P0 收口）：有实现、有判据、却从未进门的 11 个探针。
@@ -320,6 +324,8 @@ EXTRA_PROBES = [
     ("--todo-probe", "todoProbe", TODO, [], []),
     ("--clarify-probe", "clarifyProbe", CLARIFY, [], []),
     ("--plan-probe", "planProbe", PLAN_APPROVE, [], []),
+    ("--image-probe", "imageProbe", VISION, [], []),
+    ("--checkpoint-probe", "checkpointProbe", CHECKPOINT, [], []),
     ("--copy-probe", "copyProbe", REALISTIC, [], []),
     ("--empty-probe", "emptyProbe", DEMO, [], []),
     ("--key-probe", "keyProbe", DEMO, [], []),

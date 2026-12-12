@@ -12,6 +12,7 @@
 #include "Theme.h"
 
 #include "ECDI/Core/Color.h"
+#include "ECDI/Core/Image.h"
 #include "ECDI/Core/Font.h"
 #include "ECDI/Core/Logger.h"
 #include "ECDI/Core/String.h"
@@ -753,6 +754,90 @@ protected:
         line(-2.5f,  0.0f,  2.5f,  0.0f);
         line(-2.5f,  3.0f,  2.0f,  3.0f);
     }
+};
+
+// ── 图片缩略图按钮（基于 ECDI::DrawImage；无有效像素时绘制占位徽标）────────────
+class ImageThumbWidget : public TipButton {
+public:
+    ImageThumbWidget(const ECDI::Image& thumb,
+                     const std::string& tipText = "",
+                     std::function<void(TipButton*)> onEnter = nullptr,
+                     std::function<void(TipButton*)> onLeave = nullptr,
+                     float cornerRadius = 6.0f,
+                     float pad = 2.0f)
+        : TipButton("", tipText, std::move(onEnter), std::move(onLeave)),
+          m_thumb(thumb),
+          m_cornerRadius(cornerRadius),
+          m_pad(pad) {
+        SetStyle(ECDI::ButtonStyleOverride{
+            .background = ECDI::Color(0, 0, 0, 0),
+            .border = ECDI::Color(0, 0, 0, 0),
+            .borderWidth = 0.0f,
+            .cornerRadius = cornerRadius,
+            .pressedBackground = ECDI::Color(0, 0, 0, 0),
+            .hoverBackground = ECDI::Color(0, 0, 0, 0)});
+    }
+
+    void SetImage(const ECDI::Image& thumb) {
+        m_thumb = thumb;
+        Invalidate();
+    }
+    [[nodiscard]] const ECDI::Image& image() const { return m_thumb; }
+
+protected:
+    void OnMouseEnter() override {
+        m_hovered = true;
+        TipButton::OnMouseEnter();
+        Invalidate();
+    }
+    void OnMouseLeave() override {
+        m_hovered = false;
+        TipButton::OnMouseLeave();
+        Invalidate();
+    }
+    void OnPaint(ECDI::PaintContext& ctx, int x, int y) override {
+        const float w = static_cast<float>(GetWidth());
+        const float h = static_cast<float>(GetHeight());
+        if (w <= 0.0f || h <= 0.0f) return;
+
+        const ECDI::Color borderColor = m_hovered ? harness::kDarkAccent : harness::kLine;
+        ctx.DrawRoundedRect(ECDI::Rect{static_cast<float>(x), static_cast<float>(y), w, h},
+                            m_cornerRadius, borderColor);
+        const float innerR = std::max(0.0f, m_cornerRadius - 1.0f);
+        ctx.DrawRoundedRect(ECDI::Rect{static_cast<float>(x) + 1.0f, static_cast<float>(y) + 1.0f,
+                                       std::max(0.0f, w - 2.0f), std::max(0.0f, h - 2.0f)},
+                            innerR, harness::kPanel2);
+
+        const float availW = std::max(1.0f, w - 2.0f * (1.0f + m_pad));
+        const float availH = std::max(1.0f, h - 2.0f * (1.0f + m_pad));
+        if (m_thumb.width > 0 && m_thumb.height > 0 && !m_thumb.pixels.empty()) {
+            const float sx = availW / static_cast<float>(m_thumb.width);
+            const float sy = availH / static_cast<float>(m_thumb.height);
+            const float scale = std::min(sx, sy);
+            const float drawW = std::max(1.0f, static_cast<float>(m_thumb.width) * scale);
+            const float drawH = std::max(1.0f, static_cast<float>(m_thumb.height) * scale);
+            const float drawX = static_cast<float>(x) + (w - drawW) * 0.5f;
+            const float drawY = static_cast<float>(y) + (h - drawH) * 0.5f;
+            ctx.DrawImage(ECDI::Rect{drawX, drawY, drawW, drawH}, m_thumb);
+        } else {
+            const float cx = static_cast<float>(x) + w * 0.5f;
+            const float cy = static_cast<float>(y) + h * 0.5f;
+            const ECDI::Color ink = harness::kDarkMuted;
+            ctx.DrawLine(ECDI::Point{cx - 6.0f, cy - 5.0f}, ECDI::Point{cx + 6.0f, cy - 5.0f}, 1.0f, ink);
+            ctx.DrawLine(ECDI::Point{cx + 6.0f, cy - 5.0f}, ECDI::Point{cx + 6.0f, cy + 5.0f}, 1.0f, ink);
+            ctx.DrawLine(ECDI::Point{cx + 6.0f, cy + 5.0f}, ECDI::Point{cx - 6.0f, cy + 5.0f}, 1.0f, ink);
+            ctx.DrawLine(ECDI::Point{cx - 6.0f, cy + 5.0f}, ECDI::Point{cx - 6.0f, cy - 5.0f}, 1.0f, ink);
+            ctx.DrawLine(ECDI::Point{cx - 4.0f, cy + 3.0f}, ECDI::Point{cx - 1.0f, cy - 1.0f}, 1.0f, ink);
+            ctx.DrawLine(ECDI::Point{cx - 1.0f, cy - 1.0f}, ECDI::Point{cx + 2.0f, cy + 2.0f}, 1.0f, ink);
+            ctx.DrawLine(ECDI::Point{cx + 2.0f, cy + 2.0f}, ECDI::Point{cx + 4.0f, cy + 0.0f}, 1.0f, ink);
+        }
+    }
+
+private:
+    ECDI::Image m_thumb;
+    float m_cornerRadius = 6.0f;
+    float m_pad = 2.0f;
+    bool m_hovered = false;
 };
 
 } // namespace uikit

@@ -121,7 +121,7 @@ core 执行 `run_command` / 后台作业时，**负责把子进程输出转成 U
 | `protocol` | 协议**主版本**。GUI 的版本较低时必须拒绝并显示错误（§9） |
 | `core` | 核心版本，仅用于显示 |
 | `session` | 会话 id；`--resume` 时回放同一 id |
-| `caps` | 能力声明，GUI 据此决定是否显示对应交互。★ **v3**：支持工作区切换的 core **必须**声明 `"workspace"`；未声明的 core，GUI **不得**显示工作区选择器。★ **v5**：支持子代理的 core **必须**声明 `"agents"`；未声明 ⇒ GUI **不得**显示代理卡、`toolDefs` 也不该出现 `task`（§3.12）。★ **v6**：`"jobs"`（§3.13）与 **`"mcp"`**（2026-11-05 增补，MCP Host 已注册 ≥1 个外部工具；**纯信息性**——GUI 只在 `hello.mcp` 在场时显示 MCP 状态，未知 cap 必须忽略，不得据此拒连）。★ **v7**：`"permission"`——支持运行期权限模式切换的 core **必须**声明；未声明 ⇒ GUI **不得**显示档位控件、**不得**发 `mode` 请求（对它是未知消息，I5 忽略并记录） |
+| `caps` | 能力声明，GUI 据此决定是否显示对应交互。★ **v3**：支持工作区切换的 core **必须**声明 `"workspace"`；未声明的 core，GUI **不得**显示工作区选择器。★ **v5**：支持子代理的 core **必须**声明 `"agents"`；未声明 ⇒ GUI **不得**显示代理卡、`toolDefs` 也不该出现 `task`（§3.12）。★ **v6**：`"jobs"`（§3.13）与 **`"mcp"`**（2026-11-05 增补，MCP Host 已注册 ≥1 个外部工具；**纯信息性**——GUI 只在 `hello.mcp` 在场时显示 MCP 状态，未知 cap 必须忽略，不得据此拒连）。★ **v7**：`"permission"`——支持运行期权限模式切换的 core **必须**声明；未声明 ⇒ GUI **不得**显示档位控件、**不得**发 `mode` 请求（对它是未知消息，I5 忽略并记录）。★ **v7 增补（2026-12-12）**：`"checkpoints"`——支持回合级文件检查点与回退的 core **必须**声明；未声明 ⇒ GUI **不得**显示撤销按钮、**不得**发 `checkpoint` 请求（对它是未知消息，I5 忽略并记录；§3.16） |
 | `permission` | ★ **v7 新增（可选）**：当前权限模式，`"plan"` / `"ask"` / `"edit"` / `"auto"`。**只在声明了 `caps.permission` 时发**；缺 cap 时**不得**发（GUI 按 `ask` 处理并不显示控件）。切换走 §3.15 |
 | `context` | ★ **v2 新增（可选）**：上下文窗口容量（**token 数**）。= 「上下文占用百分比」的**分母** |
 | `mcp` | ★ **2026-11-06 增补（可选，仍属 v6，只增不改）**：MCP Host 的**启动期状态快照**（见下）。字段：`source`（`explicit` / `workspace` / `global`；空 = 未发现配置）、`config`（实际读取的路径；显式路径不存在时为用户给的那个路径）、`services`（`[{name, tools, transport}]`，**按服务名升序**；`tools` = 已注册进模型工具表的数量，撞名消解后仍被跳过的不计；`transport` 可选：`stdio` / `http` / `sse`，GUI 只对远程显示它）、`failed`（`[{name, error}]`，按服务名升序）、`disabled`（被 `"disabled": true` 跳过的服务数）、`problem`（配置层错误：解析失败 / 显式路径不存在）。`services` / `failed` **恒为数组**（可为空，不得为 `null`）。★ **在场规则**：只要发现或尝试过配置就发（全部失败 / 全部禁用也发）；完全没配置则**不发**。★ 与 `caps.mcp` **正交**：`caps.mcp` 只表示"已注册 ≥1 个外部工具"，校验失败时 GUI 必须靠 `hello.mcp.failed` 显示失败，**不得**用 `caps` 反推。★ 这是启动期快照，不是实时状态；服务运行期崩掉 / 自动重启走 `system` 块（hub 的死亡/重启通告），不在这里改写历史。运行期状态覆盖走 `t:"mcp"`（§3.14，2026-11-07 增补） |
@@ -161,7 +161,7 @@ core 执行 `run_command` / 后台作业时，**负责把子进程输出转成 U
 
 | `kind` | 用途 | 附带字段 |
 |---|---|---|
-| `user` | 用户输入；core 规范回显须带 `client_id`，GUI 按 id 确认临时气泡（§4） | `text`、`client_id`
+| `user` | 用户输入；core 规范回显须带 `client_id`，GUI 按 id 确认临时气泡（§4） | `text`、`client_id`、`images?`（可选，1–4 个非空工作区相对路径字符串组成的数组，无图时省略；超过 4 个违反 I9）
 | `assistant` | 模型输出（通常流式） | — |
 | `reasoning` | ★ **思维链**（开源推理模型在回答前流式吐出的推理过程） | `text`（流式走 `delta`） |
 | `tool_call` | 一次工具调用 | `name`、`args`（原样 JSON 对象） |
@@ -572,17 +572,57 @@ GUI 收到时可能处于任何 core 状态，处理它**不得**触碰转录块
   「自动」——判据是「该卡之前没有与之配对的 `ask`」，不是「当时档位等于 edit」，
   否则 `.git/` 那条仍会被错误地标成自动。
 
+### 3.16 `checkpoint`（★ v7 增补，2026-12-12）
+
+core→gui 的回合级文件检查点控制面消息，`phase` ∈ {`created`, `rollback`}。**cap：core 必须声明 `"checkpoints"`**（§3.1）。
+
+**`phase:"created"`**——一轮结束、`state` 回 `idle` 之前，若本轮至少有一次 `write_file` / `edit_file` 成功写入且被快照，core 发一条：
+
+```json
+{"t":"checkpoint","seq":17,"ts":"...","phase":"created","turn":1,"label":"请修改 app.cpp","files":[{"path":"src/app.cpp","status":"modified","added":2,"removed":1,"binary":false,"diff":"--- a/src/app.cpp\n+++ b/src/app.cpp\n..."}],"skipped":[{"path":"big.bin","reason":"原文件超过快照上限"}]}
+```
+
+| 字段 | 必填 | 说明 |
+|---|---|---|
+| `turn` | ✅ | 回合号，整数 `>= 1` |
+| `label` | 可选 | 该轮用户输入的截断摘要 |
+| `files` | ✅ | **非空**数组；每项 `path`（非空，工作区相对）、`status` ∈ {`modified`,`created`}、`added` / `removed`（整数）、`binary`（布尔）、`diff`（unified diff 文本） |
+| `skipped` | 可选 | `[{path, reason}]`：本轮写过、但**未能快照**的文件（原文件 >2MB、是目录、读失败）。★ **跳过必须说出来**：这些文件回退时**不会**被恢复 |
+
+**`phase:"rollback"`**——对 gui→core `checkpoint` 请求（§4）的确认：
+
+| 字段 | 必填 | 说明 |
+|---|---|---|
+| `id` | ✅ | 与请求 `id` 一致；一份流内互不相同 |
+| `ok` | ✅ | 布尔 |
+| `message` | `ok:false` 时必填 | 可直接显示的原因 |
+| `drifted` | 可选（`ok:false`） | 非空字符串数组：自检查点之后被**外部改动**过的文件。出现时 core **未改动磁盘**；GUI 须向用户明示「将覆盖当前内容」，用户确认后以 `force:true` 重发 |
+| `turn` | `ok:true` 时必填 | 请求的目标回合，`>= 1` |
+| `revertedTurns` | `ok:true` 时必填 | 非空整数数组（倒序：最新回合在前） |
+| `restored` / `deleted` | `ok:true` 时出现 | 字符串数组：被恢复 / 被删除（本轮新建）的文件 |
+| `skipped` | 可选（`ok:true`） | `[{path, reason}]`：被撤销回合中**未能快照**、因此**未被回退**的文件 |
+
+`ok:true` 只能在 `idle` 态发出（回退会改工作区文件）。
+
+★ **范围与边界（必须在 UI / 文档里说清）**：
+
+- **只覆盖 `write_file` / `edit_file`** 的工作区内变更（不含 `.ecdi/checkpoints/`、`.ecdi/sessions/`）。`run_command` 的副作用（`gofmt`、构建产物、脚本生成文件）与 MCP 工具**不在范围内**——「撤销该轮及之后所有文件变更」仅指上述快照范围。
+- **同回合多次写同一文件**只保留首写前快照（回退到本轮之前）。
+- **工作区生命周期**：`workspace` 确认 `ok:true` 且路径**与当前不同**时，core 与 GUI **同时清空**检查点列表；确认到同一路径（含 `--resume` 的初始同步）则保留。
+- **漂移检测与不可重做**：回退前 core 把磁盘当前内容的 SHA-256 与该轮写后哈希比对；有差异且请求未带 `force:true` ⇒ 拒绝（`ok:false` + `drifted`），不改磁盘。已回退的回合标记 `reverted`，**粘性、不可重做**。
+
 ## 4. gui → core 消息
 
 | `t` | 载荷 | 何时发 |
 |---|---|---|
 | `hello` | `protocol`、`gui` | 收到 core 的 `hello` 之后，`seq` 0 |
-| `prompt` | `client_id`、`text` | 用户提交输入（仅 `idle` 时合法）；GUI 立即显示临时气泡，core 接受后用同 id 回显 |
+| `prompt` | `client_id`、`text`、`images?` | 用户提交输入（仅 `idle` 时合法）；`images` 为可选工作区相对路径数组（最多 4 张，无图省略）。GUI 立即显示临时气泡，core 校验并加载图片后用同 `client_id` 回显（加载失败则通过带 `client_id` 的 `error` 拒绝） |
 | `cancel` | — | 用户点停止（`running` 时合法；`waiting` 时应改发 `answer`） |
 | `answer` | `id`、`choice`、`choices?`、`text?` | 回答一个未决 `ask`（`clarify` 多选/自定义时可附 `choices` 字符串数组与 `text` 补充文本） |
 | `workspace` | `request_id`、`path` | 请求切换工作区（仅 `idle` 时合法） |
 | `model` | `id`、`provider`、`model?`、`context?`、`maxOutput?`、`thinkingStyle?`、`thinkingEffort?` | ★ **v4**：请求切换提供商/模型（仅 `idle` 时合法；GUI 在 running/waiting 时**排队**，`idle` 后才发——「等上一个完整输出完」在 GUI 侧兑现）。`provider` = 提供商 id；`model`/`context`/`maxOutput` 可选。★ 2026-11-21：`thinkingStyle`/`thinkingEffort` 可选，**空串 = 清零**（见 §3.11「三态」）。**cap：core 必须声明 `"model"`**，未声明的 core 收到此消息按 I5 忽略并记录 |
 | `mode` | `id`、`mode` | ★ **v7**：请求切换权限模式（仅 `idle` 时合法；GUI 排队，规则同 `model`）。`mode` ∈ `plan` / `ask` / `edit` / `auto`；未知值或前置条件不满足（如 `auto` 缺 L1 沙盒）由 core 回 `ok:false`（§3.15），**不是**拒连。**cap：core 必须声明 `"permission"`**，未声明的 core 收到此消息按 I5 忽略并记录 |
+| `checkpoint` | `id`、`action`、`turn`、`force?` | ★ **v7 增补**：请求回合级文件回退（仅 `idle` 时合法）。`action:"rollback"`，`turn` 为目标回合号（`>= 1`），按栈序倒序撤销第 `turn` 轮及之后所有未撤销回合的 `write_file` / `edit_file` 文件变更（**不含** `run_command` / MCP 副作用，§3.16）。`force:true` 可选：跳过漂移检测、覆盖被外部改动过的文件（仅在用户看过 `drifted` 提示并确认后发）。**cap：core 必须声明 `"checkpoints"`**，未声明的 core 收到此消息按 I5 忽略并记录 |
 | `bye` | — | GUI 即将关闭，请 core 退出 |
 
 ```json
@@ -621,7 +661,7 @@ GUI 收到时可能处于任何 core 状态，处理它**不得**触碰转录块
 | **I6** | `block_end` 之后该块**只读** | 重放与实时两条路径行为不一致 |
 | **I7** | `tool_result` 必须带 `for`，指向一个已存在的 `tool_call` id | 结果卡片挂不上调用卡片 |
 | **I8** | 未知 `kind`（含**缺失** `kind`）必须**中性渲染 + 显式提示**：① 不得伪装成有语义的形态（工具卡 / 权限门）；② 正文**不得丢弃**；③ 必须计入读数。★ `reasoning` **不在**本条管辖内——它是 §3.3 的已知值，有专门的渲染形态（§7） | 思维链被当成「正在等的工具结果」，或未知内容被静默吞掉 |
-| **I9** | ★ **v3**：`kind:"user"` 的 `block_start` 必须带**非空 `client_id`**，且一份流内所有 `client_id` **互不相同**（GUI 临时气泡按它原位确认；重复 ⇒ 气泡归属歧义） | 气泡重复插入 / 确认错位 |
+| **I9** | ★ **v3**：`kind:"user"` 的 `block_start` 必须带**非空 `client_id`**，且一份流内所有 `client_id` **互不相同**（GUI 临时气泡按它原位确认；重复 ⇒ 气泡归属歧义）；若带 `images`，必须是**非空字符串数组且至多 4 项** | 气泡重复插入 / 确认错位 |
 | **I10** | ★ **v3**：`workspace` 响应必须带 **`request_id`**、布尔 `ok`、`path`；`ok:false` 时必须带 **`message`**；一份流内 `request_id` 必须**互不相同**（一次一个未决，§3.9） | 失败切换被误当成成功 / 响应与请求错位 |
 
 | **I11** | ★ **v4**：`model` 请求（gui→core）与确认（core→gui）的 `id` 一份流内**互不相同**；请求**仅 `idle` 合法**（GUI 排队兑现「等上一个完整输出完」）；确认 `ok:false` 必带 `message`；成功确认的 `provider`/`model`/`context`/`maxOutput` 是 core **实际采用**的值（不是请求原文的回显）；★ 2026-11-21：`thinkingStyle`/`thinkingEffort` 出现时**必须是字符串**（可缺席 = 当前没有要发的思考参数，缺席 ≠ 空串：空串在**请求**侧是「清零」，在**确认**侧只会被省掉） | 切换错位 / 悄悄换错模型 / 半途掐断正在输出的轮 |
@@ -629,8 +669,9 @@ GUI 收到时可能处于任何 core 状态，处理它**不得**触碰转录块
 | **I13** | ★ **v5**：带 `parent` 的块**必须同时带 `agent`**，且 `parent` 必须指向一个**已存在的 `tool_call` 块**、且该块**属于父代理**（深度固定 1 ⇒ 子代理的父一定是根代理 ⇒ 那个 `tool_call` 不得带 `agent`） | 子代理的行挂到错误的委派下面 / 归属竖线画到别人的调用上 |
 | **I14** | ★ **v6**：`job` 的 `id` 一份流内**唯一**；首条必须是 `phase:"start"`；`output`/`end` 只能在 start 之后；`end` **恰好一次**，之后不得再有该 id 的任何消息；`phase` ∈ {`start`,`output`,`end`}；`start` 必须带 `command`/`cwd`，且 `call` 指向一个**已 `block_start` 的 `tool_call`** | 作业输出挂到不存在的作业上 / 作业结束后还在吐内容（界面上是永不结束的后台卡） |
 | **I15** | ★ **v7**：`mode` 请求（gui→core）与确认（core→gui）的 `id` 一份流内**互不相同**；常规请求**仅 `idle` 合法**（GUI 排队兑现「等上一个完整输出完」）；若带 `askId`（方案一键批准推送），仅可在 `running` 态紧随对应 `kind:"plan"` 的 `ask` 之后发出且每个 `askId` 至多一次；`mode` ∈ {`plan`,`ask`,`edit`,`auto`}，未知值 ⇒ 确认 `ok:false`（不得断流、不得拒连）；确认 `ok` 必须是布尔，`ok:false` 必带非空 `message`；成功确认的 `mode` 是 core **实际采用**的档 | 档位错位（界面显示 edit/auto、实际仍是 ask）或反之——后者意味着**未确认就自动写盘或执行**，是本协议里唯一会让「一次点击」改写文件而不留问句的路径 |
+| **I16** | ★ **v7 增补**：**core→gui** 的 `checkpoint` 消息（gui→core 请求带 `action:"rollback"` + `turn`、不带 `phase`，不在本条管辖内）`phase` ∈ {`created`, `rollback`}。`phase:"created"` 必带 `turn >= 1` 与非空 `files` 数组（每项含非空 `path` 与 `status` ∈ {`modified`,`created`}），可选 `skipped` 必须是 `[{path, reason}]`（均为非空字符串）；`phase:"rollback"` 必带流内唯一非空 `id` 与布尔 `ok`，`ok:false` 必带非空 `message`，`ok:true` 仅可在 `idle` 态发出且必带 `turn >= 1` 与非空整数数组 `revertedTurns` | 检查点与实际磁盘状态脱节、或非 idle 时修改工作区文件 |
 
-> ★ **I9 / I10 / I12 / I13 / I14 / I15 的适用范围**：按 `hello.protocol` 分流——I9/I10 只约束 `>= 3`，I12/I13 只约束 `>= 5`，I14 只约束 `>= 6`，I15 只约束 `>= 7`。v1/v2/v3/v4 夹具**早于**
+> ★ **I9 / I10 / I12 / I13 / I14 / I15 / I16 的适用范围**：按 `hello.protocol` 分流——I9/I10 只约束 `>= 3`，I12/I13 只约束 `>= 5`，I14 只约束 `>= 6`，I15/I16 只约束 `>= 7`。v1/v2/v3/v4 夹具**早于**
 > `client_id` / `workspace` / `agent` / `job` / `mode` 存在，对它们施加这些义务就是把历史记录判成违规。`validate.py` 按 `hello.protocol` 分流，不是按文件名或目录名。
 
 > **I4 是本项目的核心评估钩子**：`Application::PostToUi` 的乱序/丢失只有靠它才看得见。
@@ -894,9 +935,13 @@ face ⇒ 字重与基线与旁边文字对不上，**比原样更难看**。⇒ 
 | `fixtures/proposal/write-edit-run-asks.jsonl` | ★ **v5/v6 提案卡正向基线**（`protocol:6`）：四个 `ask` 各带 `detail`——`write_file`（新文件 = 全 `+` 行 diff）/ `edit_file`（替换片段 diff）/ `run_command`（完整命令 + cwd + 超时）/ **`mcp`**（服务 + 真实工具名 + argsKv，2026-11-06 增补）。每个 `ask` 严格配对 `state=waiting → state=running`。用途：提案卡展开体与 `--proposal-probe` 的读数基线；同批负对照 = 既有 demo 夹具（无 `detail` ⇒ 零 diff 行） |
 | `fixtures/todo/todo-session.jsonl` | ★ **v7 待办清单正向基线**（`protocol:7`，**协议零改动**）：`todo_write` 三次整表覆盖——前两次合法（三项态各一次）、第三次 `status:"yolo"` 非法且其 `block_end ok:false`。用途：`--todo-probe` 的读数基线（合并只留最后一条 / 标题进度 / 非法不顶掉有效清单 / 重建稳定）；★ 它同时是「工具名不是协议面」的实证：GUI 按 `name` 自主解读，协议未增一字 |
 | `fixtures/clarify/clarify-session.jsonl` | ★ **v7 结构化澄清卡正向基线**（`protocol:7`）：`ask_user` 两次调用（单选 + 多选，均带 `kind:"clarify"`、`options[].description`、`allowCustom:true`），各自配对 `state=waiting → state=running`（I3）与 `tool_result`。用途：`--clarify-probe` 的读数基线 |
+| `fixtures/vision/user-images-session.jsonl` | ★ **v7 多模态用户附图正向基线**（`protocol:7`）：`kind:"user"` 携带 `images:[".ecdi/imports/demo-shot.png"]` 并回显。用途：用户气泡缩略图与 `--image-probe` 的读数基线 |
 | `fixtures/permission/mode-switch.jsonl` | ★ **v7 权限模式正向基线**（`protocol:7`）：`hello.caps` 含 `"permission"`、`hello.permission:"ask"`；一次写工具调用（无 `ask`，示意 edit 档）+ 一条 `mode ok:true mode:"edit"` 确认 + 一条 `mode ok:false`（未知值，带 message）。用途：`--perm-probe` 的读数基线（cap 门控 / 确认→文案 / 失败不改档）；负对照 = demo 夹具（无 cap ⇒ 控件必须不出现） |
 | `fixtures/hostile/mode-bad-ack.jsonl` | ★ **v7 / I15 负向**：`mode` 确认 `ok:true` 但 `mode:"yolo"` + `ok` 为字符串 `"yes"` + `ok:false` 缺 `message` + id 重复 + `ok:true` 出现在 `running` —— 合起来覆盖 I15 的五条义务 |
 | `fixtures/mcp/status.jsonl` | ★ **2026-11-06 MCP 状态可见性正向基线**（`protocol:6`）：`hello.mcp` 带 3 个正常服务（fs 3 工具 / remote 4 工具（`transport:"http"`）/ smoke 2 工具）、1 个失败服务 `broken`、1 个禁用；`hello` 之后跟一条 `[MCP] 服务 broken 启动失败` 的 `system` 块。用途：会话头副标、检视栏 MCP 卡、远程传输标识、失败行与 `--mcp-probe` 的读数基线；负对照 = demo 夹具（无 `mcp` 字段 ⇒ 整段缺席） |
+| `fixtures/checkpoint/checkpoint-session.jsonl` | ★ **v7 检查点正向基线**（`protocol:7`，`caps` 含 `checkpoints`）：两轮写文件各一条 `checkpoint created`（含 diff）+ 一条 `rollback ok:true`。用途：Diff 审阅抽屉与 `--checkpoint-probe` 的读数基线 |
+| `fixtures/hostile/checkpoint-bad-ack.jsonl` | ★ **v7 / I16 负向**：`rollback ok:true` 出现在 `running` 态 + `id` 重复 + `ok` 为字符串 + `ok:false` 缺 `message` |
+| `fixtures/hostile/user-images-too-many.jsonl` | ★ **v7 / I9 负向**：`kind:"user"` 的 `images` 有 5 项，超过「最多 4 张」 |
 
 **否定型断言必须配正对照**：先用 `demo-session.jsonl` 证明路径通，再用 hostile 目录证明失败被**显式**暴露。
 
@@ -927,7 +972,7 @@ python protocol/validate.py            # 退出码 = 未通过预期的夹具数
 
 ## 9. 版本与兼容
 
-**当前版本 = `6`**。`hello.protocol` 是 core 声明的版本；本仓库 GUI 支持**上限 = 6**（`kProtocolMaxSupported`，`gui/src/AppInternal.h`——改这里必须与本节表格同步）。
+**当前版本 = `7`**。`hello.protocol` 是 core 声明的版本；本仓库 GUI 支持**上限 = 7**（`kProtocolMaxSupported`，`gui/src/AppInternal.h`——改这里必须与本节表格同步）。
 
 - `protocol` 是**主版本**。core 的 `protocol` > GUI 支持的上限 ⇒ **GUI 拒绝连接并显示原因**，不做降级猜测。
   ★ **`hello` 不携带 `protocol` 字段时按 v1 处理**（v1 时代该字段是必填，但宽容比拒连更安全——
@@ -937,7 +982,7 @@ python protocol/validate.py            # 退出码 = 未通过预期的夹具数
 
 | 版本 | 日期 | 变更 | 旧 GUI 的表现 |
 |---|---|---|---|
-| **7** | 2026-12-05（12-06 扩档） | §3.1 `caps` 增 `"permission"` + 可选 `hello.permission`（`plan`/`ask`/`edit`/`auto`）· §3.15 新增 core→gui `mode` 确认 · §4 新增 gui→core `mode` 请求（cap 门控，idle-only）· §5 新增 **I15** · §3.15 增四档语义表（含 `plan` 只读裁表硬拒、`auto` 强制 L1 沙盒+工作区监禁+破坏性命令回 ask）与「自动」徽标判据（由「该卡前有没有 `ask`」推导，不新增消息） | v6 GUI 拒连（上限规则）。★ 这正是要的：`edit`/`auto` 档让写文件或常规命令不再弹窗，而 v6 GUI 不认识 `hello.permission` ⇒ 会**静默自动执行**；升主版本把它变成显式拒连，而不是静默降级 |
+| **7** | 2026-12-05（12-06 扩档；12-12 增补检查点） | §3.1 `caps` 增 `"permission"` + 可选 `hello.permission`（`plan`/`ask`/`edit`/`auto`）· §3.15 新增 core→gui `mode` 确认 · §4 新增 gui→core `mode` 请求（cap 门控，idle-only）· §5 新增 **I15** · §3.15 增四档语义表（含 `plan` 只读裁表硬拒、`auto` 强制 L1 沙盒+工作区监禁+破坏性命令回 ask）与「自动」徽标判据（由「该卡前有没有 `ask`」推导，不新增消息）· **2026-12-12 增补（仍属 v7，只增不改）**：§3.1 `caps` 增 `"checkpoints"` · §3.16 / §4 新增 `checkpoint` 控制面消息（`phase:"created"` / `phase:"rollback"`）· §5 新增 **I16** | v6 GUI 拒连（上限规则）。★ 这正是要的：`edit`/`auto` 档让写文件或常规命令不再弹窗，而 v6 GUI 不认识 `hello.permission` ⇒ 会**静默自动执行**；升主版本把它变成显式拒连，而不是静默降级 |
 | **6** | 2026-11-05 | §3.13 新增 `job`（后台作业生命周期：`start`/`output`/`end`；**不进 `state`、不进 `usage`**）· §3.1 `caps` 增 `"jobs"` · §3.6 `detail` 增可选 `background` · §5 新增 **I14** · §7 增后台作业卡渲染规格（挂在发起它的 run_command 卡）· §1.3 子进程输出统一转 UTF-8（GBK 控制台）· **2026-11-06 增补（仍属 v6，只增不改）**：§3.6 `detail.tool` 枚举增 `"mcp"` 判别值（`server`/`toolName`/`argsKv` 三字段），§7 增 mcp 提案卡键值行规格——MCP 工具的 ask 自此带 detail（此前刻意不带，一版复合名事故后回落问句） · **2026-11-06 增补（三）**：§3.1 增可选 `hello.mcp`（MCP 启动期状态：`source`/`config`/`services`/`failed`/`disabled`/`problem`；`caps.mcp` 语义不变），§7 增会话头副标/检视栏 MCP 卡/失败 `system` 行——产品面可见性（此前配了 `mcp.json` 界面无任何确认）；**同日增补（四）**：`hello.mcp.services[].transport`（`stdio`/`http`/`sse`，远程传输标识；MCP 传输本身不新增协议消息） | v5 GUI 把 `job` 按 I5 **忽略并计数**（`unknownTypes` +1）⇒ 后台作业不可见，但**不崩、不丢转录**；对 `tool:"mcp"` 落一行「（提案类型 mcp）」中性说明（回落义务），不崩不空卡。★ 声明 `protocol:6` 的 core 会被 v5 GUI **拒绝连接**（§9 上限规则）⇒ core 升 6 必须同步升级 GUI |
 | **5** | 2026-11-04 | §3.12 新增 `agent`（子代理生命周期：`start`/`end`、独立轮数与 token 用量；**不进 `state`、不进 `usage`**）· §3.3 增可选 `agent` / `parent`（归属正交维度，**不新增 `kind`**）· §3.1 `caps` 增 `"agents"` · §5 新增 **I12 / I13** · §7 增子代理缩进与归属竖线的渲染规格 · **2026-11-05 增补（仍属 v5，只增不改）**：§3.6 `ask` 增可选 `detail`（提案卡：write/edit 带 `diff`、run/task 带结构化字段；渲染数据**非不变量对象**，validate 不查），§7 增 `ask` 提案卡渲染规格 | v4 GUI 把 `agent` 按 I5 **忽略并计数**（`unknownTypes` +1），`agent`/`parent` 是未知字段也按 I5 忽略 ⇒ 子代理的行**全部平铺在根层级**、代理卡不存在，但**不崩、不丢内容**；`detail` 同为未知字段被忽略 ⇒ 问句照显、无提案体。★ 声明 `protocol:5` 的 core 会被 v4 GUI **拒绝连接**（§9 上限规则）⇒ core 升 5 时必须连同 `caps` 声明 `agents` |
 | **4** | 2026-10-25 | §4 新增 gui→core `model`（提供商/模型热切换，cap `"model"`；仅 `idle` 合法，排队语义在 GUI）· §3.11 新增 core→gui `model` 确认（I10 同族）· §5 新增 **I11** · §3.7 `usage` 增可选 `context`（分母按轮覆盖，§3.1 的未定项定案）· **2026-10-27 增补**：§4 `model` 请求增可选 `model`（同一端点下换模型；省略 = 沿用注册表），§3.11 明确「取不到模型名必须回 `ok:false`」 | v3 GUI 把 `model` 消息按 I5 忽略并计数（`unknownTypes` +1），不能热切换但一切照旧；声明 `protocol:4` 的 core 会被 v3 GUI **拒绝连接**（§9 上限规则），故 core 升 4 时必须连同 caps 声明 `model` |

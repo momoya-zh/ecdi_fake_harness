@@ -856,20 +856,50 @@ void HarnessApp::Relayout() {
                         }
                         r.label->AutoSize();   // 稳定期命中 wrap 布局缓存，不逐帧重建
                     }
-                    r.label->SetPosition(kRowPadX, 8);
-                }
-                if (r.copyBtn && r.copyBtn->IsVisible()) {
-                    r.copyBtn->SetSize(64, 22);
-                    r.copyBtn->SetPosition(kRowPadX, r.label ? r.label->GetHeight() + 10 : 8);
-                    rowH = (r.label ? r.label->GetHeight() + 10 : 0) + 22 + 8;
-                } else {
-                    rowH = r.label ? r.label->GetHeight() + 16 : 0;
-                }
-                if (r.label) {
+                    int thumbAreaH = 0;
+                    int thumbGridW = 0;
+                    if (!r.userImageThumbs.empty()) {
+                        constexpr int kThumbW = 88;
+                        constexpr int kThumbH = 64;
+                        constexpr int kThumbGap = 6;
+                        int tx = kRowPadX;
+                        int ty = 8;
+                        int maxRowRight = kRowPadX;
+                        for (size_t ti = 0; ti < r.userImageThumbs.size(); ++ti) {
+                            ECDI::Widget* th = r.userImageThumbs[ti];
+                            if (!th) continue;
+                            if (ti > 0 && tx + kThumbW > kRowPadX + maxTextW) {
+                                tx = kRowPadX;
+                                ty += kThumbH + kThumbGap;
+                            }
+                            th->SetPosition(tx, ty);
+                            th->SetSize(kThumbW, kThumbH);
+                            maxRowRight = std::max(maxRowRight, tx + kThumbW);
+                            tx += kThumbW + kThumbGap;
+                        }
+                        thumbAreaH = (ty + kThumbH) - 8 + 6;
+                        thumbGridW = maxRowRight - kRowPadX;
+                    }
+                    r.label->SetPosition(kRowPadX, 8 + thumbAreaH);
+                    if (r.copyBtn && r.copyBtn->IsVisible()) {
+                        r.copyBtn->SetSize(64, 22);
+                        r.copyBtn->SetPosition(kRowPadX, r.label->GetHeight() + 10 + thumbAreaH);
+                        rowH = r.label->GetHeight() + 10 + thumbAreaH + 22 + 8;
+                    } else {
+                        rowH = r.label->GetHeight() + 16 + thumbAreaH;
+                    }
                     bubbleW = r.wrapped
                                   ? maxBubbleW
                                   : std::min(maxBubbleW,
-                                             r.label->GetWidth() + 2 * kRowPadX + 2);
+                                             std::max(r.label->GetWidth(), thumbGridW) + 2 * kRowPadX + 2);
+                } else {
+                    if (r.copyBtn && r.copyBtn->IsVisible()) {
+                        r.copyBtn->SetSize(64, 22);
+                        r.copyBtn->SetPosition(kRowPadX, 8);
+                        rowH = 22 + 8;
+                    } else {
+                        rowH = 0;
+                    }
                 }
                 if (r.copyBtn && r.copyBtn->IsVisible()) {
                     bubbleW = std::max(bubbleW, 48 + 2 * kRowPadX);
@@ -1036,6 +1066,31 @@ std::vector<HarnessApp::FileChangeSummary> HarnessApp::CollectSessionFileChanges
     std::vector<FileChangeSummary> out;
     if (!m_sess) return out;
 
+    if (!m_sess->checkpoints.empty()) {
+        for (const auto& cp : m_sess->checkpoints) {
+            if (cp.reverted) continue;
+            for (const auto& fd : cp.files) {
+                size_t idx = out.size();
+                for (size_t i = 0; i < out.size(); ++i) {
+                    if (out[i].path == fd.path) {
+                        idx = i;
+                        break;
+                    }
+                }
+                if (idx == out.size()) {
+                    out.push_back(FileChangeSummary{fd.path, fd.added, fd.removed, 1, cp.turn, fd.status});
+                } else {
+                    out[idx].added += fd.added;
+                    out[idx].removed += fd.removed;
+                    out[idx].edits += 1;
+                    out[idx].latestTurn = std::max(out[idx].latestTurn, cp.turn);
+                    if (!fd.status.empty()) out[idx].status = fd.status;
+                }
+            }
+        }
+        return out;
+    }
+
     auto countLines = [](const std::string& s) -> int {
         if (s.empty()) return 0;
         int n = 1;
@@ -1117,13 +1172,50 @@ void HarnessApp::BuildChangesCard(ECDI::Widget& insp, int rowH) {
         .borderWidth = 1.0f,
         .borderColor = kCardBorder});
     card->SetLayout(std::make_unique<ECDI::VerticalLayout>(8, true, 12));
-    card->AddChild(uikit::Label("变更文件", 176, 14, kDarkMuted, harness::kFontMicro));
+    {
+        auto hdr = std::make_unique<ECDI::Panel>();
+        hdr->SetSize(176, 18);
+        hdr->SetLayout(std::make_unique<ECDI::HorizontalLayout>(4, true, 0));
+        auto titleLbl = uikit::Label("变更文件", 120, 16, kDarkMuted, harness::kFontMicro);
+        titleLbl->SetStretch(1);
+        hdr->AddChild(std::move(titleLbl));
+        auto revBtn = std::make_unique<ECDI::Button>("审阅");
+        m_hud.changesReviewBtn = revBtn.get();
+        revBtn->SetSize(44, 18);
+        revBtn->SetFont(harness::SansFont(11.0f));
+        revBtn->SetTextColor(kAccentInk);
+        revBtn->SetStyle(ECDI::ButtonStyleOverride{
+            .background = kPanel2,
+            .border = kLine,
+            .borderWidth = 1.0f,
+            .cornerRadius = 4.0f,
+            .pressedBackground = kAccentBorder,
+            .hoverBackground = kAccentSoft});
+        revBtn->SetOnClick([this] { OpenDiffPreview(""); });
+        hdr->AddChild(std::move(revBtn));
+        card->AddChild(std::move(hdr));
+    }
 
     auto list = std::make_unique<ECDI::Panel>();
     m_hud.changesList = list.get();
     list->SetSize(176, rowH);
     list->SetLayout(std::make_unique<ECDI::VerticalLayout>(4, true, 0));
     card->AddChild(std::move(list));
+
+    auto rbBtn = std::make_unique<ECDI::Button>("↩ 撤销本轮");
+    m_hud.changesRollbackBtn = rbBtn.get();
+    rbBtn->SetVisible(false);
+    rbBtn->SetSize(176, 22);
+    rbBtn->SetFont(harness::SansFont(11.5f));
+    rbBtn->SetTextColor(kErrorDark);
+    rbBtn->SetStyle(ECDI::ButtonStyleOverride{
+        .background = kErrSoft,
+        .border = kErrBorder,
+        .borderWidth = 1.0f,
+        .cornerRadius = 5.0f,
+        .pressedBackground = kErrBorder,
+        .hoverBackground = kErrSoft});
+    card->AddChild(std::move(rbBtn));
 
     insp.AddChild(std::move(card));
 }
@@ -1211,7 +1303,8 @@ void HarnessApp::RebuildChangesCard() {
             .hoverBackground = kAccentSoft,
             .textAlignment = ECDI::TextAlignment::Left});
         const std::string targetPath = ch.path;
-        btn->SetOnClick([this, targetPath] { OpenPreview(targetPath); });
+        const int targetTurn = ch.latestTurn;
+        btn->SetOnClick([this, targetPath, targetTurn] { OpenDiffPreview(targetPath, targetTurn); });
         m_hud.changesList->AddChild(std::move(btn));
     }
 
@@ -1225,7 +1318,50 @@ void HarnessApp::RebuildChangesCard() {
     const int listH = static_cast<int>(rows) * kChangeRowH +
                       static_cast<int>(rows > 0 ? rows - 1 : 0) * kChangeRowGap;
     m_hud.changesList->SetSize(176, listH);
-    m_hud.inspChangesCard->SetSize(200, 49 + listH);
+
+    int activeLatestTurn = 0;
+    if (m_sess) {
+        for (const auto& cp : m_sess->checkpoints) {
+            if (!cp.reverted && cp.turn > activeLatestTurn) {
+                activeLatestTurn = cp.turn;
+            }
+        }
+    }
+    const bool showRollback = (activeLatestTurn > 0 && m_sess && m_sess->hasCheckpointsCap &&
+                               m_sess->writer != nullptr);
+    int extraH = 0;
+    if (m_hud.changesRollbackBtn) {
+        m_hud.changesRollbackBtn->SetVisible(showRollback);
+        if (showRollback) {
+            const bool forcing = (m_pendingForceRollbackTurn == activeLatestTurn);
+            const bool confirming = (!forcing && m_pendingRollbackConfirmTurn == activeLatestTurn);
+            std::string btnText = "↩ 撤销第 " + std::to_string(activeLatestTurn) + " 轮";
+            if (forcing) {
+                btnText = "强制覆盖第 " + std::to_string(activeLatestTurn) + " 轮";
+            } else if (confirming) {
+                btnText = "确认覆盖第 " + std::to_string(activeLatestTurn) + " 轮？";
+            }
+            m_hud.changesRollbackBtn->SetText(btnText);
+            m_hud.changesRollbackBtn->SetOnClick([this, activeLatestTurn] {
+                if (m_pendingForceRollbackTurn == activeLatestTurn) {
+                    m_pendingForceRollbackTurn = 0;
+                    m_pendingRollbackConfirmTurn = 0;
+                    RequestCheckpointRollback(activeLatestTurn, true);
+                    return;
+                }
+                if (m_pendingRollbackConfirmTurn != activeLatestTurn) {
+                    m_pendingRollbackConfirmTurn = activeLatestTurn;
+                    m_changesCardDirty = true;
+                    return;
+                }
+                m_pendingRollbackConfirmTurn = 0;
+                RequestCheckpointRollback(activeLatestTurn, false);
+            });
+            extraH = 22 + 8;
+        }
+    }
+
+    m_hud.inspChangesCard->SetSize(200, 53 + listH + extraH);
     SyncInspectorLayout();
 }
 
@@ -1493,6 +1629,73 @@ void HarnessApp::CacheEvalMetrics() {
 //
 //   ★ 开销：默认 `m_probeState.hudAudit == false` ⇒ `HudTouch` 只做一次 bool 判断就返回，
 //     不分配、不记录。只有探针打开它之后才登记。
+namespace {
+
+bool SyncWorkspaceCardLayout(ECDI::Panel* sidebar,
+                             ECDI::Panel* card,
+                             ECDI::Label* pathLabel,
+                             bool compactVert,
+                             bool forceCardArrange = false,
+                             bool arrangeSidebar = true) {
+    if (!card) return false;
+    const int cardPad = compactVert ? 6 : 8;
+    const int cardGap = compactVert ? 3 : 4;
+    bool cardDirty = forceCardArrange;
+    bool sidebarDirty = false;
+
+    if (pathLabel && pathLabel->IsVisible()) {
+        int estPx = 0;
+        for (unsigned char ch : pathLabel->GetText()) {
+            if (ch < 0x80) {
+                estPx += 8;
+            } else if ((ch & 0xC0) != 0x80) {
+                estPx += 14;
+            }
+        }
+        const int cardW = std::max(kSidebarListW, card->GetWidth());
+        const int wrapW = std::max(64, cardW - 2 * cardPad - 12);
+        const int maxLines = compactVert ? 2 : 3;
+        const int estLines = std::clamp(std::max(1, (estPx + wrapW - 1) / wrapW), 1, maxLines);
+        const int lineH = uikit::LineBox(harness::kFontMicro);
+        const int wantPathH = (estLines == 1) ? (lineH + 3) : (estLines * lineH);
+        if (pathLabel->GetHeight() != wantPathH) {
+            pathLabel->SetSize(pathLabel->GetWidth(), wantPathH);
+            cardDirty = true;
+        }
+    }
+
+    int visibleCount = 0;
+    int childrenH = 0;
+    for (size_t i = 0; i < card->GetChildCount(); ++i) {
+        const ECDI::Widget* c = card->GetChildAt(i);
+        if (!c || !c->IsVisible()) continue;
+        childrenH += c->GetHeight();
+        ++visibleCount;
+    }
+
+    const bool wantCardVis = (visibleCount > 0);
+    if (card->IsVisible() != wantCardVis) {
+        card->SetVisible(wantCardVis);
+        sidebarDirty = true;
+    }
+    const int wantCardH = wantCardVis ? (2 * cardPad + childrenH + (visibleCount - 1) * cardGap) : 0;
+    if (wantCardVis && card->GetHeight() != wantCardH) {
+        card->SetSize(card->GetWidth(), wantCardH);
+        cardDirty = true;
+        sidebarDirty = true;
+    }
+
+    if (cardDirty && card->IsVisible()) {
+        card->Arrange();
+    }
+    if (sidebarDirty && arrangeSidebar && sidebar) {
+        sidebar->Arrange();
+    }
+    return sidebarDirty;
+}
+
+}  // namespace
+
 void HarnessApp::ApplyDevModeVisibility() {
     auto setVis = [](ECDI::Widget* w, bool vis, bool& parentDirty) {
         if (!w) return;
@@ -1531,14 +1734,12 @@ void HarnessApp::ApplyDevModeVisibility() {
     setVis(m_hud.historyList, m_devMode, sideDirty);
     setVis(m_hud.historyCount, m_devMode, sideDirty);
     const bool showWsStatus = m_devMode || (m_sess && !m_sess->workspacePath.empty());
-    setVis(m_hud.workspaceStatus, showWsStatus, sideDirty);
-    if (m_hud.workspaceCard) {
-        const int wantWsH = showWsStatus ? 92 : 72;
-        if (m_hud.workspaceCard->GetHeight() != wantWsH) {
-            m_hud.workspaceCard->SetSize(m_hud.workspaceCard->GetWidth(), wantWsH);
-            m_hud.workspaceCard->Arrange();
-            sideDirty = true;
-        }
+    bool wsVisChanged = false;
+    setVis(m_hud.workspaceStatus, showWsStatus, wsVisChanged);
+    if (wsVisChanged) sideDirty = true;
+    if (SyncWorkspaceCardLayout(m_hud.sidebar, m_hud.workspaceCard, m_hud.workspacePath,
+                                m_sidebarCompactVert, wsVisChanged, /*arrangeSidebar=*/false)) {
+        sideDirty = true;
     }
     if (sideDirty && m_hud.sidebar) {
         m_hud.sidebar->Arrange();
@@ -1736,13 +1937,19 @@ void HarnessApp::SyncResponsiveColumns(bool allowListRebuild) {
 
     // 3) 短窗口（rootH < 540，如 880×460）收紧侧栏竖向间距与内边距，恢复 ≥540 后还原。
     const bool wantCompactVert = (rootH < 540);
+    bool compactChanged = false;
     if (m_hud.sidebar && m_sidebarCompactVert != wantCompactVert) {
         m_sidebarCompactVert = wantCompactVert;
+        compactChanged = true;
         if (wantCompactVert) {
             m_hud.sidebar->SetLayout(std::make_unique<ECDI::VerticalLayout>(2, true, 6));
         } else {
             m_hud.sidebar->SetLayout(std::make_unique<ECDI::VerticalLayout>(
                 harness::kRowGapSide, true, harness::kSidebarPad));
+        }
+        if (m_hud.workspaceCard) {
+            m_hud.workspaceCard->SetLayout(std::make_unique<ECDI::VerticalLayout>(
+                wantCompactVert ? 3 : 4, true, wantCompactVert ? 6 : 8));
         }
         m_hud.sidebar->Arrange();
         sideLayoutDirty = true;
@@ -1754,6 +1961,9 @@ void HarnessApp::SyncResponsiveColumns(bool allowListRebuild) {
             main->Arrange();
         }
     }
+    SyncWorkspaceCardLayout(m_hud.sidebar, m_hud.workspaceCard, m_hud.workspacePath,
+                            m_sidebarCompactVert, compactChanged || sideLayoutDirty,
+                            /*arrangeSidebar=*/true);
     if (inspDirty) {
         SyncInspectorLayout();
     }
@@ -2063,12 +2273,6 @@ void HarnessApp::RefreshHud() {
     };
     applyWorkspaceVis(m_hud.workspacePath);
     applyWorkspaceVis(m_hud.workspacePick);
-    if (workspaceVisChanged) {
-        if (ECDI::Widget* p = m_hud.workspaceStatus ? m_hud.workspaceStatus->GetParent()
-                                                    : nullptr) {
-            p->Arrange();
-        }
-    }
     if (HudTouch("workspacePath"), m_hud.workspacePath) {
         const int wantDev = m_devMode ? 1 : 0;
         if (m_hudCachedWsFontDev != wantDev) {
@@ -2094,12 +2298,16 @@ void HarnessApp::RefreshHud() {
     if (HudTouch("workspaceStatus"), m_hud.workspaceStatus) {
         std::string wantStatus;
         if (m_devMode) {
+            if (!m_hud.workspaceStatus->IsVisible()) {
+                m_hud.workspaceStatus->SetVisible(true);
+                workspaceVisChanged = true;
+            }
             wantStatus = m_sess->workspaceStatus;
         } else {
             const bool hasPath = !m_sess->workspacePath.empty();
             if (m_hud.workspaceStatus->IsVisible() != hasPath) {
                 m_hud.workspaceStatus->SetVisible(hasPath);
-                if (m_hud.sidebar) m_hud.sidebar->Arrange();
+                workspaceVisChanged = true;
             }
             const bool synced = hasPath && m_sess->workspaceStatus.find("已确认") == 0;
             wantStatus = synced ? "已就绪" : m_sess->workspaceStatus;
@@ -2109,6 +2317,8 @@ void HarnessApp::RefreshHud() {
             m_hud.workspaceStatus->SetText(wantStatus);
         }
     }
+    SyncWorkspaceCardLayout(m_hud.sidebar, m_hud.workspaceCard, m_hud.workspacePath,
+                            m_sidebarCompactVert, workspaceVisChanged, /*arrangeSidebar=*/true);
     if (HudTouch("workspacePick"), m_hud.workspacePick) {
         const int wantPick = pickerEnabled ? 1 : 0;
         if (m_hudCachedWsPickEnabled != wantPick) {

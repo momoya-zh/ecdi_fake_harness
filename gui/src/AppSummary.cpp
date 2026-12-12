@@ -255,6 +255,9 @@ void HarnessApp::WriteSummary() {
     if (m_options.importProbe && !m_probeState.importProbeLog.empty()) {
         AppendImportProbeSummary(json);
     }
+    if (m_options.imageProbe && !m_probeState.imageProbeLog.empty()) {
+        AppendImageProbeSummary(json);
+    }
     if (m_options.selectProbe && !m_probeState.selectProbeLog.empty()) {
         AppendSelectProbeSummary(json);
     }
@@ -270,6 +273,9 @@ void HarnessApp::WriteSummary() {
     //   有 notice · too-large / line-cap 双闸 · close-esc 关闭。
     if (m_options.previewProbe && !m_probeState.previewProbeLog.empty()) {
         AppendPreviewProbeSummary(json);
+    }
+    if (m_options.checkpointProbe && !m_probeState.checkpointProbeLog.empty()) {
+        AppendCheckpointProbeSummary(json);
     }
     // ★★ L1~L4 会话持久化与启动恢复（--persist-probe）
     if (m_options.persistProbe && !m_probeState.persistProbeLog.empty()) {

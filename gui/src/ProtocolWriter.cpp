@@ -56,7 +56,8 @@ bool ProtocolWriter::Hello(const std::string& guiVersion) {
     return SendWith(std::move(msg));
 }
 
-bool ProtocolWriter::Prompt(const std::string& text, const std::string& clientId) {
+bool ProtocolWriter::Prompt(const std::string& text, const std::string& clientId,
+                            const std::vector<std::string>& images) {
     json::Value msg;
     msg.type = json::Value::Type::Object;
     json::Value t;   t.type = json::Value::Type::String;  t.text = "prompt";
@@ -65,6 +66,17 @@ bool ProtocolWriter::Prompt(const std::string& text, const std::string& clientId
     json::Value client; client.type = json::Value::Type::String; client.text = clientId;
     msg.object["text"] = txt;
     msg.object["client_id"] = client;
+    if (!images.empty()) {
+        json::Value arr;
+        arr.type = json::Value::Type::Array;
+        for (const std::string& p : images) {
+            json::Value item;
+            item.type = json::Value::Type::String;
+            item.text = p;
+            arr.array.push_back(std::move(item));
+        }
+        msg.object["images"] = std::move(arr);
+    }
     return SendWith(std::move(msg));
 }
 
@@ -136,6 +148,24 @@ bool ProtocolWriter::Mode(const std::string& requestId, const std::string& mode)
     msg.object["t"] = t;
     msg.object["id"] = id;
     msg.object["mode"] = m;
+    return SendWith(std::move(msg));
+}
+
+bool ProtocolWriter::CheckpointRollback(const std::string& requestId, int turn, bool force) {
+    json::Value msg;
+    msg.type = json::Value::Type::Object;
+    json::Value t; t.type = json::Value::Type::String; t.text = "checkpoint";
+    json::Value id; id.type = json::Value::Type::String; id.text = requestId;
+    json::Value act; act.type = json::Value::Type::String; act.text = "rollback";
+    json::Value trn; trn.type = json::Value::Type::Number; trn.number = static_cast<double>(turn);
+    msg.object["t"] = t;
+    msg.object["id"] = id;
+    msg.object["action"] = act;
+    msg.object["turn"] = trn;
+    if (force) {
+        json::Value f; f.type = json::Value::Type::Bool; f.boolean = true;
+        msg.object["force"] = f;
+    }
     return SendWith(std::move(msg));
 }
 

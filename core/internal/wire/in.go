@@ -19,6 +19,7 @@ type GuiMsg struct {
 	T         string
 	Seq       int64
 	Text      string
+	Images    []string
 	ID        string
 	Choice    string
 	Choices   []string
@@ -32,6 +33,10 @@ type GuiMsg struct {
 	Model     string
 	// ★ v7（协议 §4）：mode 请求的载荷（`"mode":"ask"` / `"edit"`）。
 	Mode string
+	// ★ v7 增补（协议 §3.16）：checkpoint 请求的载荷（`"action":"rollback"`, `"turn":N`, `"force":bool`）。
+	Action string
+	Turn   int
+	Force  bool
 	// ★★ 2026-10-27（v4 第三步）：`Context`/`MaxOutput` 改**指针**——为了区分
 	//   「字段省略」与「显式写了 0」。
 	//   为什么必须区分：v4 起两个参数**跟着模型走**（同一个提供商下 M1=200K、
@@ -54,7 +59,8 @@ func ParseGui(line string) GuiMsg {
 	var raw struct {
 		T         string `json:"t"`
 		Seq       int64  `json:"seq"`
-		Text      string `json:"text"`
+		Text      string   `json:"text"`
+		Images    []string `json:"images"`
 		ID        string   `json:"id"`
 		Choice    string   `json:"choice"`
 		Choices   []string `json:"choices"`
@@ -64,6 +70,9 @@ func ParseGui(line string) GuiMsg {
 		Provider  string `json:"provider"`
 		Model     string `json:"model"`
 		Mode      string `json:"mode"`
+		Action    string   `json:"action"`
+		Turn      int      `json:"turn"`
+		Force     bool     `json:"force"`
 		Context        *int64  `json:"context"`
 		MaxOutput      *int64  `json:"maxOutput"`
 		ThinkingStyle  *string `json:"thinkingStyle"`
@@ -72,9 +81,10 @@ func ParseGui(line string) GuiMsg {
 	if err := json.Unmarshal([]byte(line), &raw); err != nil {
 		return GuiMsg{T: "", Raw: line}
 	}
-	return GuiMsg{T: raw.T, Seq: raw.Seq, Text: raw.Text, ID: raw.ID, Choice: raw.Choice,
+	return GuiMsg{T: raw.T, Seq: raw.Seq, Text: raw.Text, Images: raw.Images, ID: raw.ID, Choice: raw.Choice,
 		Choices: raw.Choices, ClientID: raw.ClientID, RequestID: raw.RequestID, Path: raw.Path,
 		Provider: raw.Provider, Model: raw.Model, Mode: raw.Mode,
+		Action: raw.Action, Turn: raw.Turn, Force: raw.Force,
 		Context: raw.Context, MaxOutput: raw.MaxOutput,
 		ThinkingStyle: raw.ThinkingStyle, ThinkingEffort: raw.ThinkingEffort}
 }

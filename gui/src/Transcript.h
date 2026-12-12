@@ -24,6 +24,7 @@ struct Block {
     std::string argsPretty;   // tool_call 的 args 美化文本
     std::string forId;        // tool_result 引用的 tool_call id（I7）
     std::string text;         // block_start.text + 顺序拼接的全部 delta
+    std::vector<std::string> images; // 协议 v7 user 块可选附带图片相对路径列表
     bool ok = false;          // block_end.ok
     std::string summary;      // block_end.summary
     // ★★ 协议 v2 §3.5（2026-10-14）：该块的 token 数（**可选**——`block_end.tokens`）。

@@ -15,7 +15,8 @@ public:
     explicit ProtocolWriter(MessageSource& sink) : m_sink(sink) {}
 
     bool Hello(const std::string& guiVersion);                     // seq 0（收到 core hello 后）
-    bool Prompt(const std::string& text, const std::string& clientId); // 仅 idle
+    bool Prompt(const std::string& text, const std::string& clientId,
+                const std::vector<std::string>& images = {}); // 仅 idle
     bool Workspace(const std::string& requestId, const std::string& path); // 仅 idle
     // ★ v4（P3.6）：model 切换请求（仅 idle；排队语义在 App）。context/maxOutput
     //   为 0 时省略字段（core 维持现值，§4）。
@@ -23,6 +24,8 @@ public:
     //   模型名）。空 ⇒ 不写字段，core 沿用已登记的名字（与旧行为一致）。
     // ★ v7（协议 §4 / §3.15）：权限模式切换请求（仅 idle；排队语义在 App）。
     bool Mode(const std::string& requestId, const std::string& mode);
+    // ★ v7 增补（协议 §3.16）：回合级检查点撤销请求（仅 idle）。
+    bool CheckpointRollback(const std::string& requestId, int turn, bool force = false);
 
     bool Model(const std::string& requestId, const std::string& provider,
                const std::string& model, int context, int maxOutput,

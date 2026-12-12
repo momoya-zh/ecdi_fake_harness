@@ -773,6 +773,19 @@ void HarnessApp::RunResizeProbe() {
                     }
                 }
             }
+            if (m_hud.workspaceCard && m_hud.workspaceCard->IsVisible()) {
+                for (size_t i = 0; i < m_hud.workspaceCard->GetChildCount(); ++i) {
+                    const ECDI::Widget* c = m_hud.workspaceCard->GetChildAt(i);
+                    if (c && c->IsVisible() &&
+                        (c->GetY() < 0 ||
+                         c->GetY() + c->GetHeight() > m_hud.workspaceCard->GetHeight())) {
+                        add("workspaceCard child overflow at 460: bottom=" +
+                            std::to_string(c->GetY() + c->GetHeight()) + " > cardH=" +
+                            std::to_string(m_hud.workspaceCard->GetHeight()));
+                        break;
+                    }
+                }
+            }
             rec.matched = bad.empty();
             rec.firstDivergence = bad;
         }
@@ -864,6 +877,17 @@ void HarnessApp::RunResizeProbe() {
                         if (c && c->IsVisible() &&
                             c->GetY() + c->GetHeight() > m_hud.sidebar->GetHeight()) {
                             add("clamped sidebar vertical overflow at 460");
+                            break;
+                        }
+                    }
+                }
+                if (m_hud.workspaceCard && m_hud.workspaceCard->IsVisible()) {
+                    for (size_t i = 0; i < m_hud.workspaceCard->GetChildCount(); ++i) {
+                        const ECDI::Widget* c = m_hud.workspaceCard->GetChildAt(i);
+                        if (c && c->IsVisible() &&
+                            (c->GetY() < 0 ||
+                             c->GetY() + c->GetHeight() > m_hud.workspaceCard->GetHeight())) {
+                            add("clamped workspaceCard vertical overflow at 460");
                             break;
                         }
                     }

@@ -286,7 +286,7 @@ void HarnessApp::BuildSidebar(ECDI::Panel& main) {
     {
         auto wsCard = std::make_unique<ECDI::Panel>();
         m_hud.workspaceCard = wsCard.get();
-        wsCard->SetSize(172, 92);
+        wsCard->SetSize(172, 87);
         wsCard->SetStyle(ECDI::PanelStyleOverride{
             .background = kCardBg,
             .cornerRadius = 8.0f,
@@ -299,10 +299,10 @@ void HarnessApp::BuildSidebar(ECDI::Panel& main) {
         path->SetTextColor(kDarkInk);
         path->SetFont(harness::MonoFont(12.0f));
         path->SetWordWrap(true);
-        path->SetSize(156, 28);
+        path->SetSize(156, 20);
         wsCard->AddChild(std::move(path));
 
-        auto status = uikit::Label("未连接", 156, 16, kDarkMuted, harness::kFontMicro);
+        auto status = uikit::Label("未连接", 156, 17, kDarkMuted, harness::kFontMicro);
         m_hud.workspaceStatus = status.get();
         wsCard->AddChild(std::move(status));
 
@@ -321,7 +321,7 @@ void HarnessApp::BuildSidebar(ECDI::Panel& main) {
             .cornerRadius = kRadiusBtn,
             .hoverBackground = kToolHeaderHover,
             .textAlignment = ECDI::TextAlignment::Center});
-        pick->SetSize(156, 24);
+        pick->SetSize(156, 26);
         pick->SetOnClick([this] { ChooseWorkspaceFolder(); });
         wsCard->AddChild(std::move(pick));
 
@@ -515,7 +515,7 @@ void HarnessApp::BuildConversationHead() {
         head->AddChild(std::move(grow));
 
         auto diffChip = std::make_unique<uikit::TipButton>(
-            "", "查看本次会话变更文件（切换右栏）",
+            "", "审阅本次会话变更 Diff 与回合检查点",
             [this](uikit::TipButton* tb) { ShowTooltipFor(tb, tb->tip()); },
             [this](uikit::TipButton*) { HideTooltip(); });
         m_hud.convDiffChip = diffChip.get();
@@ -530,7 +530,7 @@ void HarnessApp::BuildConversationHead() {
             .pressedBackground = kAccentBorder,
             .hoverBackground = kAccentSoft});
         diffChip->SetOnClick([this] {
-            ToggleInspector();
+            OpenDiffPreview("");
             if (m_window && m_promptBar) {
                 m_window->SetFocusedWidget(m_promptBar->input());
             }
@@ -1649,15 +1649,15 @@ void HarnessApp::BuildComposer() {
     //   第二行——而那是「输入框又高又笨、贴死在窗口底边」的直接来源。
     //   用户要的是单行卡片 ⇒ 二选一，chip 让位。见 BuildTopBar 里的落点与
     //   `RepositionModelPopup()` 的「向下展开」改写。
-    composer->SetOnSend([this](const std::string& text) {
-        if (!SendPrompt(text)) return;
+    composer->SetOnSendEx([this](const std::string& text, const std::vector<std::string>& images) {
+        if (!SendPrompt(text, images)) return;
         if (m_promptBar && m_promptBar->input()) {
             m_promptBar->input()->SetText("");   // 已发出/记录，输入框清空（聊天惯例）
-            // ★★ 2026-10-21：清空是 `SetText` 路径 ⇒ 自动长高不会自己知道。
-            //   不同步的症状很难看：发出一条 3 行的消息后，框里已经空了，
-            //   但它仍占 3 行高、提示行与按钮被推到下面 —— 看起来像"卡住了"。
             m_promptBar->SyncInputHeight();
         }
+    });
+    composer->SetOnPasteImage([this] {
+        return HandleClipboardPaste();
     });
     composer->SetOnStop([this](const std::string&) {
         if (m_sess->writer) {

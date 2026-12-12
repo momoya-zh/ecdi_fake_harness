@@ -221,6 +221,13 @@ void HarnessApplication::OnKeyDown(const ECDI::KeyDownEvent& event) {
     }
 }
 
+void HarnessApplication::OnDropFiles(const ECDI::DropFilesEvent& event) {
+    ECDI::Application::OnDropFiles(event);
+    if (m_owner) {
+        m_owner->HandleDroppedFiles(event.GetPaths());
+    }
+}
+
 // ── 构造 / 运行 ────────────────────────────────────────────────
 
 HarnessApp::HarnessApp(CliOptions options)
@@ -731,6 +738,7 @@ int HarnessApp::Run() {
         m_sess->writer->Hello("0.0.1");
     }
     win.Show();
+    win.SetFileDropEnabled(true);
     m_windowShown = true;
     UpdateModelChip();
     UpdateThinkingChip();

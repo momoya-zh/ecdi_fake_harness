@@ -364,7 +364,9 @@ struct CliOptions {
     bool todoProbe = false;             // --todo-probe：待办清单（todo_write）：合并可见性 + 标题 + 重建
     bool clarifyProbe = false;          // --clarify-probe：结构化澄清卡（ask_user）：渲染 / 单选 / 多选+自定义 / 重建
     bool planProbe = false;             // --plan-probe：方案确认卡（propose_plan）：渲染 / 退回修改 / 一键批准 / 重建
+    bool checkpointProbe = false;       // --checkpoint-probe：变更文件 Diff 审阅抽屉 + 回合级检查点/撤销判据
     bool importProbe = false;           // --import-probe：文件导入（富内容 §C）判据
+    bool imageProbe = false;            // --image-probe：多模态截图粘贴/拖拽/缩略图判据
     std::filesystem::path importProbeFile; // --import-probe-file <path>：探针注入的文件路径
     bool anyProbeSeen = false;          // 命令行解析时任意探针命中（闭合手抄 flag 易遗漏的债务）
 
@@ -377,8 +379,8 @@ struct CliOptions {
                sidebarProbe || answerProbe || themeProbe || historyProbe ||
                workspaceProbe || menuProbe || overlayProbe || resizeProbe || enterProbe ||
                growProbe || valignProbe || hudProbe || legacyPoll || asyncProbe || tableProbe || mdProbe || copyProbe ||
-               agentProbe || proposalProbe || jobProbe || mcpProbe || foldProbe || importProbe ||
-               permProbe || todoProbe || clarifyProbe || planProbe;
+               agentProbe || proposalProbe || jobProbe || mcpProbe || foldProbe || importProbe || imageProbe ||
+               permProbe || todoProbe || clarifyProbe || planProbe || checkpointProbe;
     }
 };
 

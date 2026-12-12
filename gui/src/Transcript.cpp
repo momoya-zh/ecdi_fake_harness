@@ -76,6 +76,18 @@ bool Transcript::OnLine(const std::string& jsonLine, std::string& error) {
         block.name = m_last.GetString("name");
         block.forId = m_last.GetString("for");
         block.text = m_last.GetString("text");
+        if (const json::Value* imgs = m_last.Find("images"); imgs && imgs->type == json::Value::Type::Array) {
+            for (const json::Value& item : imgs->array) {
+                if (item.type == json::Value::Type::String && !item.text.empty()) {
+                    block.images.push_back(item.text);
+                }
+            }
+            if (block.kind == "user" && block.images.size() > 4) {
+                ++m_violations;
+                error = "[I9] kind:\"user\" block_start 'images' exceeds max 4 items (" +
+                        std::to_string(block.images.size()) + "), displaying first 4";
+            }
+        }
         // ★★ v5 §3.3：子代理归属（可选字段，缺省即根代理）。
         block.agentId = m_last.GetString("agent");
         block.parentId = m_last.GetString("parent");
@@ -210,7 +222,7 @@ bool Transcript::OnLine(const std::string& jsonLine, std::string& error) {
     //   被计成 unknownTypes（那会在 I5 通知里把正常 v6 流报成"未知类型"）。
     static const char* kKnown[] = {"hello", "state", "block_start", "delta", "block_end",
                                    "ask", "usage", "error", "workspace", "bye", "model", "agent",
-                                   "job", "mode"};
+                                   "job", "mode", "checkpoint"};
     bool known = false;
     for (const char* k : kKnown) known = known || (t == k);
     if (!known) {

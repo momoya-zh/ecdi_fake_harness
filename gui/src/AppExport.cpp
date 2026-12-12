@@ -323,6 +323,8 @@ void HarnessApp::ExpireCopiedButtons() {
         if (now - it->second < std::chrono::milliseconds(1500)) { ++it; continue; }
         if (m_hud.previewCopyBtn && m_hud.previewCopyBtn == it->first) {
             m_hud.previewCopyBtn->SetText("复制路径");
+        } else if (m_hud.previewCopyDiffBtn && m_hud.previewCopyDiffBtn == it->first) {
+            m_hud.previewCopyDiffBtn->SetText("复制 Diff");
         } else if (m_sess) {
             bool found = false;
             for (RowRec& r : m_sess->rows) {

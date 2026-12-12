@@ -16,6 +16,8 @@
 
 #include "ECDI/Application/Application.h"
 #include "ECDI/Core/Color.h"
+#include "ECDI/Core/Image.h"
+#include "ECDI/EventSystem/Window/DropFilesEvent.h"
 // ★★ 2026-10-21：`OnWindowResized` 的 override 签名需要完整类型。
 //   `Application.h` 里只有前置声明（`class WindowResizedEvent;`）——
 //   前置声明够写引用形参，但 override 检查要在派生类里比对基类签名，
@@ -97,6 +99,7 @@ protected:
     //   不再派给焦点控件；未命中原样转基类再做 Phase A 的导航键刷新。
     void OnMouseWheel(const ECDI::MouseWheelEvent& event) override;
     void OnKeyDown(const ECDI::KeyDownEvent& event) override;
+    void OnDropFiles(const ECDI::DropFilesEvent& event) override;
 
 private:
     HarnessApp* m_owner = nullptr;
@@ -125,7 +128,8 @@ public:
     //   ★ 不做 `RebuildTranscriptView`：尺寸变化不动模型，重建是白花的测量成本，
     //     而且会把滚动位置和展开态再跑一遍（`Relayout` 已足够）。
     void OnWindowResized(int width, int height);
-    bool SendPrompt(const std::string& text);     // P1.5：发送路径（按钮与自动发共用）
+    bool SendPrompt(const std::string& text, const std::vector<std::string>& images = {}); // P1.5：发送路径（按钮与自动发共用）
+    void HandleDroppedFiles(const std::vector<std::string>& paths);
     // ★★ P4 Phase A（2026-10-25）：「跳到最新」按钮刷新（HarnessApplication 的
     //   滚轮/键盘 override 在基类派发完之后调）。全部只读查询 + 同值守卫的
     //   SetVisible（M9：同值不 Invalidate）⇒ 高频调用零重绘代价。
@@ -238,9 +242,17 @@ private:
         ECDI::Button* previewMask = nullptr;     // 遮罩（点击吞掉；关闭走 Esc/×）
         ECDI::Panel* previewPanel = nullptr;     // 预览 sheet
         ECDI::ScrollView* previewSv = nullptr;   // 预览体滚动区
+        ECDI::Label* previewBadge = nullptr;     // 预览头徽标（[只读] / [Diff]）
         ECDI::Label* previewTitle = nullptr;     // 文件名行
+        ECDI::Panel* previewDiffBar = nullptr;   // Diff 模式顶部回合/文件条
+        ECDI::Panel* previewDiffTurns = nullptr; // Diff 模式回合胶囊行
+        ECDI::Panel* previewDiffFiles = nullptr; // Diff 模式文件胶囊行
+        ECDI::Button* previewRollbackBtn = nullptr; // Diff 模式一键撤销钮
         ECDI::Widget* previewBody = nullptr;     // 行容器（GetContentView，OpenPreview 后重建）
+        ECDI::Button* previewRawBtn = nullptr;   // 预览底栏：「查看原文」
+        ECDI::Button* previewRevealBtn = nullptr;// 预览底栏：「在资源管理器中显示」
         ECDI::Button* previewCopyBtn = nullptr;  // 预览底栏：「复制路径」按钮（1.5s 复位用）
+        ECDI::Button* previewCopyDiffBtn = nullptr; // 预览底栏：「复制 Diff」按钮（1.5s 复位用）
         // ★★ §9.5（2026-10-27）：识别名 / 显示名两个字段（原来只有 BaseURL 派生）。
         ECDI::TextBox* settingsProviderId = nullptr;    // 识别名（机器键，唯一）
         ECDI::TextBox* settingsProviderName = nullptr;  // 显示名（可重复，空 ⇒ 回落 id）
@@ -281,6 +293,8 @@ private:
         ECDI::Panel* mcpList = nullptr;
         ECDI::Panel* inspChangesCard = nullptr;
         ECDI::Panel* changesList = nullptr;
+        ECDI::Button* changesReviewBtn = nullptr;
+        ECDI::Button* changesRollbackBtn = nullptr;
         ECDI::Button* convDiffChip = nullptr;
         // ★★ P4 Phase H（2026-10-25）：顶栏模型 chip + 下拉浮窗。
         ECDI::Button* modelChip = nullptr;       // 顶栏：`提供商 › 模型 · N% ▾`
@@ -653,6 +667,7 @@ private:
         ECDI::Button* clarifyDismissBtn = nullptr;
         ECDI::ScrollView* planBodySv = nullptr;
         ECDI::Label* planBodyLabel = nullptr;
+        std::vector<ECDI::Widget*> userImageThumbs;
         ECDI::Button* copyBtn = nullptr;          // 智能体回答末尾的轮次复制按钮，非拥有
         // ★★ P4 Phase D：已答结论行（● 已允许/已拒绝 · 时刻）。BuildAskRow 预建
         //   （隐藏），ApplyAnsweredLook 填文本/色并显示——首答与重建同一函数 ⇒ 同形。
@@ -828,6 +843,7 @@ private:
     struct PendingPrompt {
         std::string clientId;
         std::string text;
+        std::vector<std::string> images;
         std::string status = "sending";  // sending / failed；确认后转入规范时间线并移除
         std::string failure;
     };
@@ -1023,6 +1039,30 @@ private:
         std::string permissionMode = "ask";
         std::string pendingModeId;    // 已发出未确认的切换请求 id（I15 在途）
         std::string queuedMode;       // running/waiting 时排队；state 回 idle 后发出
+
+        struct CheckpointFileDiff {
+            std::string path;
+            std::string status; // "modified" | "created"
+            std::string diff;
+            int added = 0;
+            int removed = 0;
+            bool binary = false;
+        };
+        struct CheckpointSkippedFile {
+            std::string path;
+            std::string reason;
+        };
+        struct TurnCheckpoint {
+            int turn = 0;
+            std::string label;
+            bool reverted = false;
+            std::vector<CheckpointFileDiff> files;
+            std::vector<CheckpointSkippedFile> skipped;
+        };
+        bool hasCheckpointsCap = false;
+        std::vector<TurnCheckpoint> checkpoints;
+        std::string pendingRollbackId;
+        int pendingRollbackTurn = 0;
         std::string liveStepFold = "b1";   // 次级折叠模式：b1（当前步展开）/ b2（连当前步也收起）
         bool todoBarExpanded = false;      // T2：浮动待办条是否展开完整清单
         bool todoBarDismissed = false;     // T2：用户手动收起/关闭当前清单，新清单到达时复位
@@ -1114,7 +1154,8 @@ private:
     void CreateAskRow(const json::Value& msg);
     void MarkAnswered(RowRec& rec, const std::string& choice);
     void AddNoticeRow(const std::string& text, const ECDI::Color& color);
-    std::string PostPrompt(const std::string& text, bool allowBusyForProbe = false);
+    std::string PostPrompt(const std::string& text, bool allowBusyForProbe = false,
+                           const std::vector<std::string>& images = {});
     bool RequestWorkspace(const std::string& path, bool initialSync = false);
     void ChooseWorkspaceFolder();
     void MaybeStartWorkspaceSync();
@@ -1874,10 +1915,25 @@ private:
     //   同一条纪律——只活在控件上的显隐会被任何重建丢掉）。内容（lines/error）
     //   也在模型侧：OpenPreview 时读一次盘，重建按它重新投影，**重建不读盘**。
     bool m_previewOpen = false;
+    enum class PreviewMode { File, Diff };
+    PreviewMode m_previewMode = PreviewMode::File;
+    int m_previewDiffTurn = 0;                    // Diff 模式当前选中回合（0 = 全部/最新活跃）
+    std::string m_previewDiffPath;                // Diff 模式当前选中文件相对路径
+    std::string m_previewDiffRawText;             // Diff 模式当前展示的原始 Unified Diff
+    int m_pendingRollbackConfirmTurn = 0;         // 二次确认撤销的目标回合（0 = 未待确认）
+    int m_pendingForceRollbackTurn = 0;           // 漂移后待强制覆盖的目标回合（0 = 无）
+    bool m_changesCardDirty = false;              // tick 延迟重建变更文件卡（防派发栈 UAF）
+    bool m_previewDiffRebuildDirty = false;       // tick 延迟重建 Diff 抽屉（防派发栈 UAF）
     std::string m_previewPath;                    // 打开时解析过的绝对路径（显示/复制用）
     std::vector<std::string> m_previewLines;      // 打开时一次读入的行（≤512KB 上限内）
     bool m_previewTruncated = false;              // 超 512KB ⇒ true（体内截断 notice）
     std::string m_previewError;                   // 非空 = 体内显示错误 notice（面板仍开）
+    bool m_previewIsImage = false;
+    ECDI::Image m_previewImage;
+    int m_previewImageOrigW = 0;
+    int m_previewImageOrigH = 0;
+    std::unordered_map<std::string, ECDI::Image> m_thumbCache;
+    const ECDI::Image* LoadCachedThumb(const std::string& relOrAbsPath, int maxW, int maxH);
     // ★★ 2026-10-30（浮层迁移，docs/overlay-migration-plan.md §3）：模态浮层的**所有权**
     //   归 harness，挂载点 = `Window::GetOverlayRoot()`（ECDI Phase 42）。
     //   ★ 为什么模态**不**走 `Window::ShowOverlay`：它移交所有权、`HideOverlay` 帧末销毁
@@ -2295,8 +2351,13 @@ private:
     void RunCopyProbe();
     // ★★ 2026-11-10（富内容 §C）：文件导入与探针（实现全在 AppImport.cpp）。
     void HandleImportFile();
+    bool StageImageFromPath(const std::filesystem::path& srcPath);
+    bool StageClipboardImageBgra(const uint8_t* bgra, int w, int h);
+    bool HandleClipboardPaste();
     void RunImportProbe();
     void AppendImportProbeSummary(std::string& json);
+    void RunImageProbe();
+    void AppendImageProbeSummary(std::string& json);
     // ★★ 协议 v5（2026-11-04）：右栏「代理」卡（实现全在 `AppAgents.cpp`）。
     //   `BuildAgentCard` 由 `BuildInspector` 末尾一行调用；`RebuildAgentList`
     //   在每次 `agent` 生命周期消息到达时重建列表（代理数是动态的）。
@@ -2321,10 +2382,25 @@ private:
         int added = 0;
         int removed = 0;
         int edits = 0;
+        int latestTurn = 0;
+        std::string status;
     };
     std::vector<FileChangeSummary> CollectSessionFileChanges() const;
     void BuildChangesCard(ECDI::Widget& insp, int rowH);
     void RebuildChangesCard();
+    bool OpenDiffPreview(const std::string& targetPath = "", int targetTurn = 0);
+    void RequestCheckpointRollback(int turn, bool force = false);
+    void HandleCheckpointMessage(const json::Value& msg);
+    std::string SynthesizeFallbackDiff(const std::string& targetPath) const;
+    static std::string LangFromFilePath(const std::string& path);
+    static std::vector<ECDI::TextSpan> BuildDiffLineSpans(
+        const std::string& displayPrefix, const std::string& rawDiffLine,
+        const std::string& lang, const CodeSyntaxPalette& pal,
+        const ECDI::Color& plusCol, const ECDI::Color& minusCol,
+        const ECDI::Color& hunkCol, const ECDI::Color& mutedCol,
+        bool probeContrast);
+    void RunCheckpointProbe();
+    void AppendCheckpointProbeSummary(std::string& json);
     // ★ 2026-11-07（§3.14）：把承载 MCP 状态字段的对象（hello 的 `mcp` 子对象，
     //   或 t:"mcp" 消息本体）解析进 `m_sess->mcp`（has=true）。字段集与 §3.1 一致。
     void ApplyMcpStatusObject(const json::Value& m);

@@ -1,0 +1,5 @@
+{"t":"hello","seq":0,"ts":"2026-12-12T10:00:00.000Z","protocol":7,"core":"0.7.0","session":"s-img-too-many","caps":["tools","ask","workspace"]}
+{"t":"state","seq":1,"ts":"2026-12-12T10:00:00.100Z","value":"running"}
+{"t":"block_start","seq":2,"ts":"2026-12-12T10:00:00.200Z","id":"b1","kind":"user","client_id":"p1","text":"too many images","images":[".ecdi/imports/a.png",".ecdi/imports/b.png",".ecdi/imports/c.png",".ecdi/imports/d.png",".ecdi/imports/e.png"]}
+{"t":"block_end","seq":3,"ts":"2026-12-12T10:00:00.210Z","id":"b1","ok":true}
+{"t":"state","seq":4,"ts":"2026-12-12T10:00:00.300Z","value":"idle"}

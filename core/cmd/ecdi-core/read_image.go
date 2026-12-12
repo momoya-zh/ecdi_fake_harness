@@ -33,6 +33,7 @@ const (
 	readImageDefaultMaxDim   = 1568
 	readImageMinMaxDim       = 256
 	readImageMaxMaxDim       = 2048
+	maxPromptImages          = 4
 )
 
 // chatImage = 挂在消息上的内存态图片载荷（json:"-"，不进 .context.jsonl）。
@@ -372,6 +373,120 @@ func encodeResizedImage(src image.Image, origMIME string, maxDim int) (outBytes 
 	return nil, "", 0, 0, fmt.Errorf("图片压缩后仍超过 %s 传输上限", formatHumanBytes(readImageMaxEncodedBytes))
 }
 
+func loadWorkspaceImage(root, p string, maxDim int, detail string) (chatImage, int64, error) {
+	if maxDim <= 0 {
+		maxDim = readImageDefaultMaxDim
+	}
+	abs, err := resolveInWorkspace(root, p)
+	if err != nil {
+		return chatImage{}, 0, err
+	}
+	st, err := os.Stat(abs)
+	if err != nil {
+		return chatImage{}, 0, fmt.Errorf("文件不可访问：%v", err)
+	}
+	if st.IsDir() {
+		return chatImage{}, 0, fmt.Errorf("path 是目录，read_image 只读图片文件（列目录用 list_dir）")
+	}
+	if st.Size() == 0 {
+		return chatImage{}, 0, fmt.Errorf("图片文件为空（0 字节）")
+	}
+	if st.Size() > readImageMaxFileBytes {
+		return chatImage{}, 0, fmt.Errorf("图片文件过大（%s，上限 %s）",
+			formatHumanBytes(st.Size()), formatHumanBytes(readImageMaxFileBytes))
+	}
+
+	f, err := os.Open(abs)
+	if err != nil {
+		return chatImage{}, 0, fmt.Errorf("打开失败：%v", err)
+	}
+	defer f.Close()
+
+	raw, err := io.ReadAll(io.LimitReader(f, readImageMaxFileBytes+1))
+	if err != nil {
+		return chatImage{}, 0, fmt.Errorf("读取失败：%v", err)
+	}
+	if len(raw) > readImageMaxFileBytes {
+		return chatImage{}, 0, fmt.Errorf("图片文件过大（超过 %s 上限）",
+			formatHumanBytes(readImageMaxFileBytes))
+	}
+
+	origMIME := detectImageMIME(raw)
+	if origMIME == "" {
+		if looksLikeSVG(raw, abs) {
+			return chatImage{}, 0, fmt.Errorf("SVG 是文本矢量文件，请改用 read_file 工具读取")
+		}
+		return chatImage{}, 0, fmt.Errorf("不支持的图片格式或文件不是有效图片（支持 PNG / JPEG / GIF / WebP）")
+	}
+
+	relPath := filepath.ToSlash(p)
+	if rel, rerr := filepath.Rel(filepath.Clean(root), abs); rerr == nil && rel != "" {
+		relPath = filepath.ToSlash(rel)
+	}
+
+	var sendBytes []byte
+	sendMIME := origMIME
+	var sendW, sendH, origW, origH int
+	resized := false
+
+	if origMIME == "image/webp" {
+		if w, h, ok := parseWebPDimensions(raw); ok {
+			origW, origH = w, h
+			sendW, sendH = w, h
+		}
+		if len(raw) > readImageMaxEncodedBytes {
+			return chatImage{}, 0, fmt.Errorf("WebP 图片过大（%s，超过 %s 传输上限且暂不支持自动缩放）",
+				formatHumanBytes(int64(len(raw))), formatHumanBytes(readImageMaxEncodedBytes))
+		}
+		sendBytes = raw
+	} else {
+		cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
+		if err != nil {
+			return chatImage{}, 0, fmt.Errorf("图片头损坏或无法解析：%v", err)
+		}
+		if cfg.Width <= 0 || cfg.Height <= 0 {
+			return chatImage{}, 0, fmt.Errorf("图片尺寸无效")
+		}
+		if int64(cfg.Width)*int64(cfg.Height) > readImageMaxPixels {
+			return chatImage{}, 0, fmt.Errorf("图片像素过高（%dx%d，超过 %d 像素安全上限）",
+				cfg.Width, cfg.Height, readImageMaxPixels)
+		}
+		origW, origH = cfg.Width, cfg.Height
+		if origW <= maxDim && origH <= maxDim && len(raw) <= readImageMaxEncodedBytes {
+			sendBytes = raw
+			sendW, sendH = origW, origH
+		} else {
+			img, _, err := image.Decode(bytes.NewReader(raw))
+			if err != nil {
+				return chatImage{}, 0, fmt.Errorf("图片解码失败：%v", err)
+			}
+			outB, outM, ow, oh, err := encodeResizedImage(img, origMIME, maxDim)
+			if err != nil {
+				return chatImage{}, 0, err
+			}
+			sendBytes = outB
+			sendMIME = outM
+			sendW, sendH = ow, oh
+			resized = true
+		}
+	}
+
+	b64 := base64.StdEncoding.EncodeToString(sendBytes)
+	ci := chatImage{
+		MIMEType:   sendMIME,
+		Base64Data: b64,
+		Path:       relPath,
+		Width:      sendW,
+		Height:     sendH,
+		OrigWidth:  origW,
+		OrigHeight: origH,
+		RawBytes:   len(sendBytes),
+		Resized:    resized,
+		Detail:     detail,
+	}
+	return ci, int64(len(raw)), nil
+}
+
 func toolReadImage(args map[string]any, root string) toolResult {
 	p, _ := args["path"].(string)
 	if strings.TrimSpace(p) == "" {
@@ -407,125 +522,22 @@ func toolReadImage(args map[string]any, root string) toolResult {
 		}
 	}
 
-	abs, err := resolveInWorkspace(root, p)
+	ci, origBytes, err := loadWorkspaceImage(root, p, maxDim, detail)
 	if err != nil {
 		return toolResult{OK: false, Output: err.Error()}
 	}
-	st, err := os.Stat(abs)
-	if err != nil {
-		return toolResult{OK: false, Output: fmt.Sprintf("文件不可访问：%v", err)}
-	}
-	if st.IsDir() {
-		return toolResult{OK: false, Output: "path 是目录，read_image 只读图片文件（列目录用 list_dir）"}
-	}
-	if st.Size() == 0 {
-		return toolResult{OK: false, Output: "图片文件为空（0 字节）"}
-	}
-	if st.Size() > readImageMaxFileBytes {
-		return toolResult{OK: false, Output: fmt.Sprintf("图片文件过大（%s，上限 %s）",
-			formatHumanBytes(st.Size()), formatHumanBytes(readImageMaxFileBytes))}
-	}
-
-	f, err := os.Open(abs)
-	if err != nil {
-		return toolResult{OK: false, Output: fmt.Sprintf("打开失败：%v", err)}
-	}
-	defer f.Close()
-
-	raw, err := io.ReadAll(io.LimitReader(f, readImageMaxFileBytes+1))
-	if err != nil {
-		return toolResult{OK: false, Output: fmt.Sprintf("读取失败：%v", err)}
-	}
-	if len(raw) > readImageMaxFileBytes {
-		return toolResult{OK: false, Output: fmt.Sprintf("图片文件过大（超过 %s 上限）",
-			formatHumanBytes(readImageMaxFileBytes))}
-	}
-
-	origMIME := detectImageMIME(raw)
-	if origMIME == "" {
-		if looksLikeSVG(raw, abs) {
-			return toolResult{OK: false, Output: "SVG 是文本矢量文件，请改用 read_file 工具读取"}
-		}
-		return toolResult{OK: false, Output: "不支持的图片格式或文件不是有效图片（支持 PNG / JPEG / GIF / WebP）"}
-	}
-
-	relPath := filepath.ToSlash(p)
-	if rel, rerr := filepath.Rel(filepath.Clean(root), abs); rerr == nil && rel != "" {
-		relPath = filepath.ToSlash(rel)
-	}
-
-	var sendBytes []byte
-	sendMIME := origMIME
-	var sendW, sendH, origW, origH int
-	resized := false
-
-	if origMIME == "image/webp" {
-		if w, h, ok := parseWebPDimensions(raw); ok {
-			origW, origH = w, h
-			sendW, sendH = w, h
-		}
-		if len(raw) > readImageMaxEncodedBytes {
-			return toolResult{OK: false, Output: fmt.Sprintf("WebP 图片过大（%s，超过 %s 传输上限且暂不支持自动缩放）",
-				formatHumanBytes(int64(len(raw))), formatHumanBytes(readImageMaxEncodedBytes))}
-		}
-		sendBytes = raw
-	} else {
-		cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
-		if err != nil {
-			return toolResult{OK: false, Output: fmt.Sprintf("图片头损坏或无法解析：%v", err)}
-		}
-		if cfg.Width <= 0 || cfg.Height <= 0 {
-			return toolResult{OK: false, Output: "图片尺寸无效"}
-		}
-		if int64(cfg.Width)*int64(cfg.Height) > readImageMaxPixels {
-			return toolResult{OK: false, Output: fmt.Sprintf("图片像素过高（%dx%d，超过 %d 像素安全上限）",
-				cfg.Width, cfg.Height, readImageMaxPixels)}
-		}
-		origW, origH = cfg.Width, cfg.Height
-		if origW <= maxDim && origH <= maxDim && len(raw) <= readImageMaxEncodedBytes {
-			sendBytes = raw
-			sendW, sendH = origW, origH
-		} else {
-			img, _, err := image.Decode(bytes.NewReader(raw))
-			if err != nil {
-				return toolResult{OK: false, Output: fmt.Sprintf("图片解码失败：%v", err)}
-			}
-			outB, outM, ow, oh, err := encodeResizedImage(img, origMIME, maxDim)
-			if err != nil {
-				return toolResult{OK: false, Output: err.Error()}
-			}
-			sendBytes = outB
-			sendMIME = outM
-			sendW, sendH = ow, oh
-			resized = true
-		}
-	}
-
-	b64 := base64.StdEncoding.EncodeToString(sendBytes)
-	ci := chatImage{
-		MIMEType:   sendMIME,
-		Base64Data: b64,
-		Path:       relPath,
-		Width:      sendW,
-		Height:     sendH,
-		OrigWidth:  origW,
-		OrigHeight: origH,
-		RawBytes:   len(sendBytes),
-		Resized:    resized,
-		Detail:     detail,
-	}
 
 	var outText string
-	if resized {
+	if ci.Resized {
 		outText = fmt.Sprintf("[已读取图片] path=%s | 格式=%s | 发送尺寸=%dx%d（原图 %dx%d，已等比缩放） | 大小=%s（原文件 %s）",
-			relPath, sendMIME, sendW, sendH, origW, origH,
-			formatHumanBytes(int64(len(sendBytes))), formatHumanBytes(int64(len(raw))))
-	} else if sendW > 0 && sendH > 0 {
+			ci.Path, ci.MIMEType, ci.Width, ci.Height, ci.OrigWidth, ci.OrigHeight,
+			formatHumanBytes(int64(ci.RawBytes)), formatHumanBytes(origBytes))
+	} else if ci.Width > 0 && ci.Height > 0 {
 		outText = fmt.Sprintf("[已读取图片] path=%s | 格式=%s | 尺寸=%dx%d | 大小=%s",
-			relPath, sendMIME, sendW, sendH, formatHumanBytes(int64(len(sendBytes))))
+			ci.Path, ci.MIMEType, ci.Width, ci.Height, formatHumanBytes(int64(ci.RawBytes)))
 	} else {
 		outText = fmt.Sprintf("[已读取图片] path=%s | 格式=%s | 大小=%s",
-			relPath, sendMIME, formatHumanBytes(int64(len(sendBytes))))
+			ci.Path, ci.MIMEType, formatHumanBytes(int64(ci.RawBytes)))
 	}
 
 	return toolResult{

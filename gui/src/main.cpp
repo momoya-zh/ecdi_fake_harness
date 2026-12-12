@@ -138,6 +138,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
             options.delProvProbe = true;    // ★ P4：删除所选不崩判据
         } else if (arg == L"--preview-probe") {
             options.previewProbe = true;    // ★ P4 Phase I：路径可点 + 只读预览判据
+        } else if (arg == L"--checkpoint-probe") {
+            options.checkpointProbe = true; // ★ v7 增补：Diff 审阅抽屉 + 检查点判据
         } else if (arg == L"--persist-probe") {
             options.persistProbe = true;    // ★ 会话持久化与启动恢复判据
         } else if (arg == L"--table-probe") {
@@ -146,6 +148,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
             options.mdProbe = true;         // ★ 富内容 B+：块级全套解析判据
         } else if (arg == L"--import-probe") {
             options.importProbe = true;     // ★ 富内容 §C：文件导入与胶囊判据
+        } else if (arg == L"--image-probe") {
+            options.imageProbe = true;      // 多模态截图粘贴/拖拽/缩略图判据
         } else if (arg == L"--import-probe-file") {
             options.importProbeFile = next();
         } else if (arg == L"--copy-probe") {

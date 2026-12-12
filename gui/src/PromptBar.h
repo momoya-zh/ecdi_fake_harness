@@ -12,6 +12,7 @@
 // 子控件所有权归 Widget 树（AddChild 转移），成员只存非拥有指针。
 
 #include "ECDI/Core/Font.h"
+#include "ECDI/Core/Image.h"
 #include "ECDI/Render/PaintContext.h"
 #include "ECDI/Widget/Button.h"
 #include "ECDI/Widget/Label.h"
@@ -22,12 +23,23 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 /// 暂存附件信息（富内容 §C：文件导入）
 struct StagedAttachment {
     std::string displayName;      // 原始文件名，如 "data.csv"
     std::string relativePath;     // 工作区相对路径，如 ".ecdi/imports/data-20261110-160129.csv"
     long long   fileSizeBytes = 0;
+};
+
+/// 暂存图片附件信息（多模态截图/图片输入）
+struct StagedImage {
+    std::string displayName;
+    std::string relativePath;
+    long long   fileSizeBytes = 0;
+    int         width = 0;
+    int         height = 0;
+    ECDI::Image thumb;            // 已缩放至 <=96x96 的 32bpp premultiplied BGRA 缩略图
 };
 
 namespace uikit {
@@ -37,13 +49,20 @@ class TipButton;
 class PromptBar : public ECDI::Panel {
 public:
     using Action = std::function<void(const std::string&)>;
+    using SendExAction = std::function<void(const std::string&, const std::vector<std::string>&)>;
+    using PasteImageAction = std::function<bool()>;
     using ContinueAction = std::function<void()>;
     using ImportAction = std::function<void()>;
     using ImportTipFn = std::function<void(uikit::TipButton*)>;
 
-    PromptBar();
+    static constexpr size_t kMaxStagedImages = 4;
 
-    void SetOnSend(Action action) { m_onSend = std::move(action); }
+    PromptBar();
+    ~PromptBar() override { *m_alive = false; }
+
+    void SetOnSend(Action action) { m_onSend = std::move(action); m_onSendEx = nullptr; }
+    void SetOnSendEx(SendExAction action) { m_onSendEx = std::move(action); }
+    void SetOnPasteImage(PasteImageAction action) { m_onPasteImage = std::move(action); }
     void SetOnStop(Action action) { m_onStop = std::move(action); }
     void SetOnContinue(ContinueAction action) { m_onContinue = std::move(action); }
     void SetOnImport(ImportAction action) { m_onImport = std::move(action); }
@@ -66,12 +85,21 @@ public:
     ECDI::Button* importButton() const { return m_import; }
     ECDI::Panel* chipPanel() const { return m_chipPanel; }
     ECDI::Button* chipRemoveButton() const { return m_chipRemoveBtn; }
+    ECDI::Panel* imageStripPanel() const { return m_imageStripPanel; }
 
     // ── 附件胶囊接口（富内容 §C）────────────────────────────────
     void SetAttachment(const std::string& displayName, const std::string& relativePath, long long sizeBytes);
     void ClearAttachment();
     [[nodiscard]] bool HasAttachment() const { return m_attachment.has_value(); }
     [[nodiscard]] const std::optional<StagedAttachment>& GetAttachment() const { return m_attachment; }
+
+    // ── 图片缩略图条接口（多模态输入）────────────────────────────
+    bool AddImageAttachment(StagedImage img);
+    void RemoveImageAttachment(size_t index);
+    void ClearImageAttachments();
+    [[nodiscard]] bool HasImageAttachments() const { return !m_images.empty(); }
+    [[nodiscard]] const std::vector<StagedImage>& GetImageAttachments() const { return m_images; }
+    bool TryPasteFromClipboard();
 
     // ★★ 2026-12-02（用户反馈「输入框撑满中栏难看」）：卡片宽度上限 = **转录版心宽**。
     //   为什么要有这一条：转录正文有分级 max-width 模型（`TranscriptLayoutWidth()`：
@@ -190,6 +218,7 @@ private:
     void ApplyStopStyle(bool enabled);
     void ApplyImportStyle(bool enabled);
     void SyncActionVisibility();
+    void RebuildImageStrip();
 
     ECDI::TextBox* m_input = nullptr;   // 非拥有——树所有
     ECDI::Label* m_hint = nullptr;      // 非拥有——"Enter 发送 · Shift+Enter 换行"
@@ -210,7 +239,10 @@ private:
     ECDI::Widget* m_chipIcon = nullptr; // 非拥有——矢量文档徽标
     ECDI::Label* m_chipLabel = nullptr; // 非拥有——文件名与大小
     ECDI::Button* m_chipRemoveBtn = nullptr; // 非拥有——移除按钮 "✕"
+    ECDI::Panel* m_imageStripPanel = nullptr; // 非拥有——图片缩略图条
     Action m_onSend;
+    SendExAction m_onSendEx;
+    PasteImageAction m_onPasteImage;
     Action m_onStop;
     ContinueAction m_onContinue;
     ImportAction m_onImport;
@@ -223,6 +255,8 @@ private:
     bool m_lastStopEnabled = false;
     bool m_readOnlyInit = false;
     std::optional<StagedAttachment> m_attachment;
+    std::vector<StagedImage> m_images;
     bool m_isReadOnly = false;
     bool m_cardFocused = false;
+    std::shared_ptr<bool> m_alive = std::make_shared<bool>(true);
 };

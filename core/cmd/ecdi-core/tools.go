@@ -635,8 +635,14 @@ func toolFindFiles(args map[string]any, root string) toolResult {
 			}
 		}
 		if werr != nil || d.IsDir() {
-			if d != nil && d.IsDir() && d.Name() == ".git" {
-				return filepath.SkipDir
+			if d != nil && d.IsDir() {
+				if d.Name() == ".git" {
+					return filepath.SkipDir
+				}
+				if relDir, rerr := filepath.Rel(rootAbs, cur); rerr == nil &&
+					strings.EqualFold(filepath.ToSlash(relDir), ".ecdi/checkpoints") {
+					return filepath.SkipDir
+				}
 			}
 			return nil
 		}
@@ -706,8 +712,14 @@ func toolGrep(args map[string]any, root string) toolResult {
 			}
 		}
 		if werr != nil || d.IsDir() {
-			if d != nil && d.IsDir() && d.Name() == ".git" {
-				return filepath.SkipDir
+			if d != nil && d.IsDir() {
+				if d.Name() == ".git" {
+					return filepath.SkipDir
+				}
+				if relDir, rerr := filepath.Rel(rootAbs, path); rerr == nil &&
+					strings.EqualFold(filepath.ToSlash(relDir), ".ecdi/checkpoints") {
+					return filepath.SkipDir
+				}
 			}
 			return nil
 		}

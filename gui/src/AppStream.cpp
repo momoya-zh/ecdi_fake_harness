@@ -249,6 +249,19 @@ void HarnessApp::OnReplayTick() {
         RebuildSettingsProviderList();
         RebuildSettingsModelList();
     }
+    if (m_changesCardDirty) {
+        m_changesCardDirty = false;
+        RebuildChangesCard();
+        RequestRepaint();
+    }
+    if (m_previewDiffRebuildDirty) {
+        m_previewDiffRebuildDirty = false;
+        if (m_previewOpen && m_previewMode == PreviewMode::Diff) {
+            RebuildPreviewContent();
+            LayoutPreviewOverlay();
+            RequestRepaint();
+        }
+    }
     // ★★ Step 5：打开历史会话（延迟到此：派发栈已退，拆树/抽干都安全）。
     if (!m_historyOpenPending.empty()) {
         const std::filesystem::path file = m_historyOpenPending;
@@ -420,6 +433,7 @@ void HarnessApp::OnReplayTick() {
                 //   不依赖窗口/帧，跑完即判。
                 {&CliOptions::mdProbe, &ProbeState::mdProbeDone, &HarnessApp::RunMdProbe},
                 {&CliOptions::importProbe, &ProbeState::importProbeDone, &HarnessApp::RunImportProbe},
+                {&CliOptions::imageProbe, &ProbeState::imageProbeDone, &HarnessApp::RunImageProbe},
                 {&CliOptions::copyProbe, &ProbeState::copyProbeDone, &HarnessApp::RunCopyProbe},
                 // ★ 协议 v5（2026-11-04）：子代理缩进。同步组——判据全在跑完后的
                 //   行几何与生命周期表上，不需要等下一帧。
@@ -450,6 +464,7 @@ void HarnessApp::OnReplayTick() {
                 {&CliOptions::todoProbe, &ProbeState::todoProbeDone, &HarnessApp::RunTodoProbe},
                 {&CliOptions::clarifyProbe, &ProbeState::clarifyProbeDone, &HarnessApp::RunClarifyProbe},
                 {&CliOptions::planProbe, &ProbeState::planProbeDone, &HarnessApp::RunPlanProbe},
+                {&CliOptions::checkpointProbe, &ProbeState::checkpointProbeDone, &HarnessApp::RunCheckpointProbe},
             };
             for (const ProbeStep& step : kSettleSteps) {
                 if (m_options.*step.enabled && !(m_probeState.*step.done)) (this->*step.run)();
@@ -851,6 +866,10 @@ void HarnessApp::RouteLastMessage() {
         m_liveUiDirty = true;
         return;
     }
+    if (t == "checkpoint") {
+        HandleCheckpointMessage(msg);
+        return;
+    }
     if (t == "error") {
         const std::string clientId = msg.GetString("client_id");
         const std::string message = msg.GetString("message", "core error");
@@ -902,17 +921,23 @@ void HarnessApp::RouteLastMessage() {
         bool hasModelCap = false;
         bool hasAgentsCap = false;
         bool hasPermissionCap = false;   // ★ v7
+        bool hasCheckpointsCap = false;  // ★ v7 增补
         if (capsValid) {
             for (const auto& cap : caps->array) {
                 if (cap.text == "model") hasModelCap = true;
                 if (cap.text == "agents") hasAgentsCap = true;
                 if (cap.text == "permission") hasPermissionCap = true;
+                if (cap.text == "checkpoints") hasCheckpointsCap = true;
             }
         }
         m_sess->capsStr = capsValid ? joined : std::string();
         m_sess->workspaceCap = capsValid && hasWorkspace;
         m_sess->hasModelCap = capsValid && hasModelCap;
         m_sess->hasAgentsCap = capsValid && hasAgentsCap;   // ★ v5：§3.1 的代理卡门控
+        m_sess->hasCheckpointsCap = capsValid && hasCheckpointsCap;
+        m_sess->checkpoints.clear();
+        m_sess->pendingRollbackId.clear();
+        m_sess->pendingRollbackTurn = 0;
         // ★★ v7（2026-12-05，协议 §3.1 / §3.15）：**cap 门控**的权限模式。
         //   ① 没声明 `permission` ⇒ 控件不显示、不发 `mode`（对它是未知消息，I5）；
         //   ② 声明了但字段缺失/非法 ⇒ 按 ask 处理（不猜更宽松的档）。
@@ -1094,7 +1119,21 @@ void HarnessApp::RouteLastMessage() {
             if (!path || !path->IsString() || path->text.empty()) {
                 m_sess->workspaceStatus = "工作区确认无效：缺少实际路径";
             } else {
+                const std::string prevWs = m_sess->workspacePath;
                 m_sess->workspacePath = path->text;
+                if (!prevWs.empty() && prevWs != path->text) {
+                    m_sess->checkpoints.clear();
+                    m_sess->pendingRollbackId.clear();
+                    m_sess->pendingRollbackTurn = 0;
+                    m_pendingRollbackConfirmTurn = 0;
+                    m_pendingForceRollbackTurn = 0;
+                    m_changesCardDirty = true;
+                    if (m_previewOpen && m_previewMode == PreviewMode::Diff) {
+                        m_previewDiffTurn = 0;
+                        m_previewDiffPath.clear();
+                        m_previewDiffRebuildDirty = true;
+                    }
+                }
                 m_sess->workspaceSyncComplete = true;
                 m_sess->workspaceStatus = "已由 core 确认";
                 if (!m_sess->temporary && !m_sess->journalPromoted && !m_sess->firstPromptText.empty()) {

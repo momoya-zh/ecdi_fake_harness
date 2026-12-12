@@ -1,0 +1,35 @@
+{"t":"hello","seq":0,"ts":"2026-12-12T10:00:00.000Z","protocol":7,"core":"0.7.0","session":"s-cp-1","caps":["tools","ask","workspace","permission","checkpoints"],"permission":"edit"}
+{"t":"state","seq":1,"ts":"2026-12-12T10:00:00.100Z","value":"running"}
+{"t":"block_start","seq":2,"ts":"2026-12-12T10:00:00.200Z","id":"b1","kind":"user","client_id":"p1","text":"请修改 app.cpp 并新增 helper.h"}
+{"t":"block_end","seq":3,"ts":"2026-12-12T10:00:00.210Z","id":"b1","ok":true}
+{"t":"block_start","seq":4,"ts":"2026-12-12T10:00:00.300Z","id":"b2","kind":"tool_call","name":"edit_file","args":{"path":"src/app.cpp","old_string":"int x = 1;\nint y = 2;","new_string":"int x = 10;\nint y = 2;\nint z = 3;"}}
+{"t":"block_start","seq":5,"ts":"2026-12-12T10:00:00.350Z","id":"b3","kind":"tool_result","for":"b2"}
+{"t":"delta","seq":6,"ts":"2026-12-12T10:00:00.360Z","id":"b3","text":"已修改 src/app.cpp：替换 1 处"}
+{"t":"block_end","seq":7,"ts":"2026-12-12T10:00:00.370Z","id":"b3","ok":true}
+{"t":"block_end","seq":8,"ts":"2026-12-12T10:00:00.380Z","id":"b2","ok":true,"summary":"已执行"}
+{"t":"block_start","seq":9,"ts":"2026-12-12T10:00:00.400Z","id":"b4","kind":"tool_call","name":"write_file","args":{"path":"src/helper.h","content":"#pragma once\ninline int Helper() { return 42; }\n"}}
+{"t":"block_start","seq":10,"ts":"2026-12-12T10:00:00.450Z","id":"b5","kind":"tool_result","for":"b4"}
+{"t":"delta","seq":11,"ts":"2026-12-12T10:00:00.460Z","id":"b5","text":"已新建 src/helper.h（49 字节，2 行）"}
+{"t":"block_end","seq":12,"ts":"2026-12-12T10:00:00.470Z","id":"b5","ok":true}
+{"t":"block_end","seq":13,"ts":"2026-12-12T10:00:00.480Z","id":"b4","ok":true,"summary":"已执行"}
+{"t":"block_start","seq":14,"ts":"2026-12-12T10:00:00.500Z","id":"b6","kind":"assistant","text":""}
+{"t":"delta","seq":15,"ts":"2026-12-12T10:00:00.550Z","id":"b6","text":"已完成第 1 轮修改。"}
+{"t":"block_end","seq":16,"ts":"2026-12-12T10:00:00.600Z","id":"b6","ok":true}
+{"t":"checkpoint","seq":17,"ts":"2026-12-12T10:00:00.650Z","phase":"created","turn":1,"label":"请修改 app.cpp 并新增 helper.h","files":[{"path":"src/app.cpp","status":"modified","added":2,"removed":1,"binary":false,"diff":"--- a/src/app.cpp\n+++ b/src/app.cpp\n@@ -1,2 +1,3 @@\n-int x = 1;\n+int x = 10;\n int y = 2;\n+int z = 3;"},{"path":"src/helper.h","status":"created","added":2,"removed":0,"binary":false,"diff":"--- /dev/null\n+++ b/src/helper.h\n@@ -0,0 +1,2 @@\n+#pragma once\n+inline int Helper() { return 42; }"}]}
+{"t":"state","seq":18,"ts":"2026-12-12T10:00:00.700Z","value":"idle"}
+{"t":"state","seq":19,"ts":"2026-12-12T10:00:01.000Z","value":"running"}
+{"t":"block_start","seq":20,"ts":"2026-12-12T10:00:01.100Z","id":"b7","kind":"user","client_id":"p2","text":"再改一次 app.cpp"}
+{"t":"block_end","seq":21,"ts":"2026-12-12T10:00:01.110Z","id":"b7","ok":true}
+{"t":"block_start","seq":22,"ts":"2026-12-12T10:00:01.200Z","id":"b8","kind":"tool_call","name":"edit_file","args":{"path":"src/app.cpp","old_string":"int y = 2;","new_string":"int y = 200;"}}
+{"t":"block_start","seq":23,"ts":"2026-12-12T10:00:01.250Z","id":"b9","kind":"tool_result","for":"b8"}
+{"t":"delta","seq":24,"ts":"2026-12-12T10:00:01.260Z","id":"b9","text":"已修改 src/app.cpp：替换 1 处"}
+{"t":"block_end","seq":25,"ts":"2026-12-12T10:00:01.270Z","id":"b9","ok":true}
+{"t":"block_end","seq":26,"ts":"2026-12-12T10:00:01.280Z","id":"b8","ok":true,"summary":"已执行"}
+{"t":"block_start","seq":27,"ts":"2026-12-12T10:00:01.300Z","id":"b10","kind":"assistant","text":""}
+{"t":"delta","seq":28,"ts":"2026-12-12T10:00:01.350Z","id":"b10","text":"已更新 y = 200。"}
+{"t":"block_end","seq":29,"ts":"2026-12-12T10:00:01.400Z","id":"b10","ok":true}
+{"t":"checkpoint","seq":30,"ts":"2026-12-12T10:00:01.450Z","phase":"created","turn":2,"label":"再改一次 app.cpp","files":[{"path":"src/app.cpp","status":"modified","added":1,"removed":1,"binary":false,"diff":"--- a/src/app.cpp\n+++ b/src/app.cpp\n@@ -1,3 +1,3 @@\n int x = 10;\n-int y = 2;\n+int y = 200;\n int z = 3;"}]}
+{"t":"state","seq":31,"ts":"2026-12-12T10:00:01.500Z","value":"idle"}
+{"t":"checkpoint","seq":32,"ts":"2026-12-12T10:00:02.000Z","phase":"rollback","id":"cp1","ok":true,"turn":2,"revertedTurns":[2],"restored":["src/app.cpp"],"deleted":[]}
+{"t":"block_start","seq":33,"ts":"2026-12-12T10:00:02.010Z","id":"b11","kind":"system","text":"[检查点] 已回退第 2 轮文件变更（恢复 1 个文件：src/app.cpp）"}
+{"t":"block_end","seq":34,"ts":"2026-12-12T10:00:02.020Z","id":"b11","ok":true}

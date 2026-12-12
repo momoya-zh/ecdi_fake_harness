@@ -536,6 +536,8 @@ bool HarnessApp::ResumeSession(Session& s) {
     s.pendingModelId.clear();
     s.pendingModeId.clear();
     s.queuedMode.clear();
+    s.pendingRollbackId.clear();
+    s.pendingRollbackTurn = 0;
     s.liveStepFold = m_appConfig.liveStepFold;
     s.nextClientId = std::max(s.nextClientId, s.transcript.MaxClientIdIndex() + 1);
     if (!s.workspacePath.empty()) {
@@ -636,6 +638,11 @@ void HarnessApp::SwitchToSession(size_t index) {
     //   （本函数可能从行点击的回调里进来，那时拆列表 = 拆掉正在执行回调的那个 Button）。
     m_focusedAgentId.clear();
     m_focusedAgentPulse = 0;
+    m_pendingRollbackConfirmTurn = 0;
+    m_pendingForceRollbackTurn = 0;
+    if (m_previewOpen && m_previewMode == PreviewMode::Diff) {
+        SetPreviewVisible(false);
+    }
     m_sidebarDirty = true;
     m_hudDirty = true;
     RefreshHud();

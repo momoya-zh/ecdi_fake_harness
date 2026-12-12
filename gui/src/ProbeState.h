@@ -38,6 +38,8 @@ struct ProbeState {
     std::filesystem::path importProbeFilePath; // ★ 富内容 §C：探针注入的文件路径（绕过 Win32 对话框）
     std::vector<MdProbeRec> importProbeLog;    // --import-probe 记录
     bool importProbeDone = false;
+    std::vector<MdProbeRec> imageProbeLog;     // --image-probe 记录
+    bool imageProbeDone = false;
 
     std::vector<StateProbeRec> stateProbeLog;
     bool stateProbeLastValid = false;            // 是否已有「上次」可比
@@ -134,6 +136,9 @@ struct ProbeState {
 
     std::vector<PreviewProbeRec> previewProbeLog;
     bool previewProbeDone = false;
+
+    std::vector<MdProbeRec> checkpointProbeLog;
+    bool checkpointProbeDone = false;
 
     std::vector<PersistProbeRec> persistProbeLog;
     bool persistProbeDone = false;

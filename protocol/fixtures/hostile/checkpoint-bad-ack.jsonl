@@ -1,0 +1,6 @@
+{"t":"hello","seq":0,"ts":"2026-12-12T10:00:00.000Z","protocol":7,"core":"0.7.0","session":"s-cp-bad","caps":["tools","ask","workspace","permission","checkpoints"],"permission":"ask"}
+{"t":"state","seq":1,"ts":"2026-12-12T10:00:00.100Z","value":"running"}
+{"t":"checkpoint","seq":2,"ts":"2026-12-12T10:00:00.200Z","phase":"rollback","id":"cp1","ok":true,"turn":1,"revertedTurns":[1]}
+{"t":"checkpoint","seq":3,"ts":"2026-12-12T10:00:00.300Z","phase":"rollback","id":"cp1","ok":"yes"}
+{"t":"checkpoint","seq":4,"ts":"2026-12-12T10:00:00.400Z","phase":"rollback","id":"cp2","ok":false}
+{"t":"state","seq":5,"ts":"2026-12-12T10:00:00.500Z","value":"idle"}

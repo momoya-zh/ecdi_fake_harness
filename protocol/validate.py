@@ -38,9 +38,10 @@ KNOWN_TYPES = {
     "job",                                # v6: core -> gui background job lifecycle (control plane)
     "mcp",                                # v6: core -> gui MCP status update (§3.14, 2026-11-07)
     "mode",                               # v7: gui -> core request; also core -> gui ack (§3.15)
+    "checkpoint",                         # v7: core -> gui snapshot created / rollback ack; gui -> core rollback (§3.16)
 }
 CORE_TYPES = {"hello", "state", "block_start", "delta", "block_end", "ask",
-              "usage", "error", "bye", "agent", "job", "mcp", "mode"}
+              "usage", "error", "bye", "agent", "job", "mcp", "mode", "checkpoint"}
 
 # PROTOCOL 3.3 block kinds.  Kept here so the validator and the GUI agree on one
 # list: Transcript::IsKnownKind in gui/src/Transcript.cpp is the C++ twin, and a
@@ -305,6 +306,14 @@ def check_stream(parsed, findings, is_resume=False, last_seq=None):
                              "duplicate client_id %r across user blocks" % cid)
             else:
                 seen_client_ids.add(cid)
+            if "images" in m:
+                imgs = m.get("images")
+                if not isinstance(imgs, list) or any(not isinstance(x, str) or not x for x in imgs):
+                    findings.hit("I9", i,
+                                 "kind:\"user\" block_start 'images' must be a list of non-empty strings")
+                elif len(imgs) > 4:
+                    findings.hit("I9", i,
+                                 "kind:\"user\" block_start 'images' exceeds max 4 items (got %d)" % len(imgs))
 
         seen_request_ids = set()
         for i, m in parsed:
@@ -473,6 +482,92 @@ def check_stream(parsed, findings, is_resume=False, last_seq=None):
                     findings.hit("I15", i,
                                  "mode ok:true with unknown 'mode' %r"
                                  % (mode_val,))
+
+    # ---- PROTOCOL 7 (v7, 2026-12-12): I16 core->gui checkpoint lifecycle ---
+    # Fixtures are core->gui streams (PROTOCOL 8.1); gui->core checkpoint
+    # requests carry `action:"rollback"` + `turn` without `phase` and are not
+    # governed by I16.
+    if v7_stream:
+        seen_cp_ids = set()
+        cur_state = "idle"
+        for i, m in parsed:
+            if m is None:
+                continue
+            if m["t"] == "state" and isinstance(m.get("value"), str):
+                cur_state = m["value"]
+                continue
+            if m["t"] != "checkpoint":
+                continue
+            phase = m.get("phase")
+            if phase == "created":
+                turn_val = m.get("turn")
+                if not isinstance(turn_val, int) or isinstance(turn_val, bool) or turn_val < 1:
+                    findings.hit("I16", i, "checkpoint created without valid 'turn' >= 1")
+                files_val = m.get("files")
+                if not isinstance(files_val, list) or not files_val:
+                    findings.hit("I16", i, "checkpoint created without non-empty 'files' list")
+                else:
+                    for fi, fitem in enumerate(files_val):
+                        if not isinstance(fitem, dict):
+                            findings.hit("I16", i, "checkpoint files[%d] is not an object" % fi)
+                            continue
+                        fpath = fitem.get("path")
+                        fstatus = fitem.get("status")
+                        if not isinstance(fpath, str) or not fpath:
+                            findings.hit("I16", i, "checkpoint files[%d] missing 'path'" % fi)
+                        if fstatus not in ("modified", "created"):
+                            findings.hit("I16", i, "checkpoint files[%d] has invalid status %r" % (fi, fstatus))
+                if "skipped" in m:
+                    sk_val = m.get("skipped")
+                    if not isinstance(sk_val, list):
+                        findings.hit("I16", i, "checkpoint created 'skipped' must be a list")
+                    else:
+                        for si, sitem in enumerate(sk_val):
+                            if (not isinstance(sitem, dict) or
+                                    not isinstance(sitem.get("path"), str) or not sitem.get("path") or
+                                    not isinstance(sitem.get("reason"), str) or not sitem.get("reason")):
+                                findings.hit("I16", i, "checkpoint skipped[%d] must have non-empty 'path' and 'reason'" % si)
+            elif phase == "rollback":
+                cid = m.get("id")
+                if not isinstance(cid, str) or not cid:
+                    findings.hit("I16", i, "checkpoint rollback without non-empty 'id'")
+                    cid = None
+                if cid is not None and cid in seen_cp_ids:
+                    findings.hit("I16", i, "duplicate id %r across checkpoint rollback responses" % cid)
+                elif cid is not None:
+                    seen_cp_ids.add(cid)
+                ok_val = m.get("ok")
+                if not isinstance(ok_val, bool):
+                    findings.hit("I16", i, "checkpoint rollback missing boolean 'ok'")
+                elif ok_val is False:
+                    if not isinstance(m.get("message"), str) or not m.get("message"):
+                        findings.hit("I16", i, "checkpoint rollback ok:false without non-empty 'message'")
+                    if "drifted" in m:
+                        dr_val = m.get("drifted")
+                        if not isinstance(dr_val, list) or any(not isinstance(x, str) or not x for x in dr_val):
+                            findings.hit("I16", i, "checkpoint rollback 'drifted' must be a list of non-empty strings")
+                else:
+                    if cur_state != "idle":
+                        findings.hit("I16", i, "checkpoint rollback ok:true while state is %r (must be 'idle')" % cur_state)
+                    turn_val = m.get("turn")
+                    if not isinstance(turn_val, int) or isinstance(turn_val, bool) or turn_val < 1:
+                        findings.hit("I16", i, "checkpoint rollback ok:true without valid 'turn' >= 1")
+                    rev = m.get("revertedTurns")
+                    if (not isinstance(rev, list) or not rev or
+                            any(not isinstance(x, int) or isinstance(x, bool) for x in rev)):
+                        findings.hit("I16", i, "checkpoint rollback ok:true without non-empty int list 'revertedTurns'")
+                    if "skipped" in m:
+                        sk_val = m.get("skipped")
+                        if not isinstance(sk_val, list):
+                            findings.hit("I16", i, "checkpoint rollback 'skipped' must be a list")
+                        else:
+                            for si, sitem in enumerate(sk_val):
+                                if (not isinstance(sitem, dict) or
+                                        not isinstance(sitem.get("path"), str) or not sitem.get("path") or
+                                        not isinstance(sitem.get("reason"), str) or not sitem.get("reason")):
+                                    findings.hit("I16", i, "checkpoint rollback skipped[%d] must have non-empty 'path' and 'reason'" % si)
+            else:
+                findings.hit("I16", i, "core->gui checkpoint has invalid phase %r (must be created/rollback)" % (phase,))
 
     # ---- PROTOCOL 5 (v5, 2026-11-04): I12 agent lifecycle, I13 delegation ----
     # I12: an `agent` id is unique in one stream; start/end each exactly once;

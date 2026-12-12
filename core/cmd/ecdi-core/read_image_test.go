@@ -278,3 +278,115 @@ func TestReadImage_SessionE2E(t *testing.T) {
 		}
 	}
 }
+
+
+func TestPromptWithImages_EndToEnd(t *testing.T) {
+	ws := t.TempDir()
+	impDir := filepath.Join(ws, ".ecdi", "imports")
+	if err := os.MkdirAll(impDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	imgPath := filepath.Join(impDir, "shot.png")
+	if err := os.WriteFile(imgPath, makeTestPNG(t, 40, 30, 255), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var seenImages bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(body), "data:image/png;base64,") {
+			seenImages = true
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintf(w, "data: %s\n\n", deltaChunk("收到截图", "", ""))
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	t.Cleanup(srv.Close)
+
+	s, out, _, _ := newTestSession(t, srv.URL, "read_file,read_image", ws)
+	defer func() {
+		if s.ctxWriter != nil {
+			_ = s.ctxWriter.Close()
+		}
+	}()
+
+	s.handlePromptWithImages("帮我看看", "p1", []string{".ecdi/imports/shot.png"})
+
+	if !seenImages {
+		t.Fatalf("expected LLM request to carry base64 image data")
+	}
+	outStr := strings.Join(out.lines, "\n")
+	if !strings.Contains(outStr, `".ecdi/imports/shot.png"`) {
+		t.Fatalf("expected block_start to echo images, got:\n%s", outStr)
+	}
+	ctxPath := filepath.Join(ws, ".ecdi", "sessions", s.sessionID+".context.jsonl")
+	if rawCtx, err := os.ReadFile(ctxPath); err == nil {
+		if strings.Contains(string(rawCtx), "data:image/png;base64,") {
+			t.Fatalf(".context.jsonl must not contain base64 image data")
+		}
+		if !strings.Contains(string(rawCtx), "[附带图片: .ecdi/imports/shot.png]") {
+			t.Fatalf(".context.jsonl should record image path note, got:\n%s", string(rawCtx))
+		}
+	}
+}
+
+func TestPromptWithImages_RejectsEscapeMissingAndLimit(t *testing.T) {
+	ws := t.TempDir()
+	impDir := filepath.Join(ws, ".ecdi", "imports")
+	if err := os.MkdirAll(impDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(impDir, "a.png"), makeTestPNG(t, 16, 16, 255), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	s, out, _, _ := newTestSession(t, "http://127.0.0.1:1", "read_file", ws)
+
+	s.handlePromptWithImages("escape", "p1", []string{"../outside.png"})
+	s.handlePromptWithImages("missing", "p2", []string{".ecdi/imports/nope.png"})
+	s.handlePromptWithImages("too many", "p3", []string{
+		".ecdi/imports/a.png", ".ecdi/imports/a.png",
+		".ecdi/imports/a.png", ".ecdi/imports/a.png", ".ecdi/imports/a.png",
+	})
+
+	outStr := strings.Join(out.lines, "\n")
+	for _, cid := range []string{`"client_id":"p1"`, `"client_id":"p2"`, `"client_id":"p3"`} {
+		if !strings.Contains(outStr, cid) {
+			t.Fatalf("expected error with %s, got:\n%s", cid, outStr)
+		}
+	}
+	if s.st() != wire.StateIdle {
+		t.Fatalf("expected session state to remain idle, got %s", s.st())
+	}
+}
+
+func TestMaskHistory_FoldsOldUserImages(t *testing.T) {
+	mkImg := func(p string) chatImage {
+		return chatImage{
+			MIMEType:   "image/png",
+			Base64Data: strings.Repeat("A", 4096),
+			Path:       p,
+		}
+	}
+	hist := []chatMessage{
+		{Role: "user", Content: "turn 1", Images: []chatImage{mkImg(".ecdi/imports/1.png")}},
+		{Role: "assistant", Content: "ok 1"},
+		{Role: "user", Content: "turn 2", Images: []chatImage{mkImg(".ecdi/imports/2.png")}},
+		{Role: "assistant", Content: "ok 2"},
+		{Role: "user", Content: "turn 3", Images: []chatImage{mkImg(".ecdi/imports/3.png")}},
+		{Role: "assistant", Content: "ok 3"},
+	}
+	out, stats := maskHistory(hist, 2)
+	if len(out[0].Images) != 0 {
+		t.Fatalf("expected oldest user image turn to be folded, got %d images", len(out[0].Images))
+	}
+	if !strings.Contains(out[0].Content, ".ecdi/imports/1.png") {
+		t.Fatalf("expected folded user message to keep path note, got %q", out[0].Content)
+	}
+	if len(out[2].Images) != 1 || len(out[4].Images) != 1 {
+		t.Fatalf("expected last 2 user image turns to retain Images")
+	}
+	if stats.BytesSaved != 4096 {
+		t.Fatalf("expected BytesSaved=4096, got %d", stats.BytesSaved)
+	}
+}

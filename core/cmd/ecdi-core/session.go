@@ -14,10 +14,12 @@
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -133,6 +135,10 @@ type session struct {
 	mcpConfigPath    string
 	mcpTimeout       time.Duration
 	mcpAutoDiscovery bool // script 无显式 MCP 配置时保持离线、无外部副作用
+
+	// ── 回合级检查点（.ecdi/checkpoints/<session>/t<turn>/）──────
+	checkpoints   *checkpointStore
+	rollbackNotes []string
 }
 
 // pendingWorkspace = 一个已受理、尚未应答的工作区请求（与假 core 同构）。
@@ -281,6 +287,11 @@ func newSession(cfg llmConfig, allowTools []string, providerEnv map[string]llmCo
 		s.ensureCtxWriter()
 	}
 
+	s.checkpoints = newCheckpointStore(s.cwd, s.sessionID)
+	if s.resumeID != "" {
+		s.checkpoints.loadFromDisk()
+	}
+
 	if s.globalMemoryDir == "" {
 		s.globalMemoryDir = memory.DefaultGlobalDir()
 	}
@@ -291,7 +302,7 @@ func newSession(cfg llmConfig, allowTools []string, providerEnv map[string]llmCo
 	// ★ v6（2026-11-05）：protocol 6（新增控制面消息 t:"job"）。版本号回答
 	//   「有哪些消息类型」，caps 回答「这一份 core 实际提供哪几组能力」——
 	//   两者并存，不互相替代。"jobs" 随后台任务实现恒声明。
-	caps := []string{"tools", "ask", "workspace", "permission"}
+	caps := []string{"tools", "ask", "workspace", "permission", "checkpoints"}
 	if strings.ToLower(strings.TrimSpace(cfg.Driver)) != llmDriverScript {
 		caps = append(caps, "model") // script 没有真实模型列表，不向 GUI 虚声明可切换
 	}
@@ -492,13 +503,15 @@ func (s *session) processLine(sl wire.StampedLine) bool {
 			s.rejectPrompt(msg, fmt.Sprintf("prompt 到达时状态是 %s，只接受 idle 时的 prompt", arrived))
 			return false
 		}
-		s.handlePrompt(msg.Text, msg.ClientID)
+		s.handlePromptWithImages(msg.Text, msg.ClientID, msg.Images)
 	case "workspace":
 		s.handleWorkspace(msg, arrived)
 	case "model":
 		s.handleModelSwitch(msg, arrived)
 	case "mode":
 		s.handleModeSwitch(msg, arrived)
+	case "checkpoint":
+		s.handleCheckpoint(msg, arrived)
 	case "cancel":
 		s.log("cancel received between turns (state=%s) — ignored", s.st())
 	case "answer":
@@ -522,7 +535,30 @@ func (s *session) processLine(sl wire.StampedLine) bool {
 // ── 一轮交互：agent loop ────────────────────────────────────────
 
 func (s *session) handlePrompt(text, clientID string) {
+	s.handlePromptWithImages(text, clientID, nil)
+}
+
+func (s *session) handlePromptWithImages(text, clientID string, imagePaths []string) {
+	if len(imagePaths) > maxPromptImages {
+		s.rejectPrompt(wire.GuiMsg{ClientID: clientID},
+			fmt.Sprintf("单条消息最多附带 %d 张图片（收到 %d 张）", maxPromptImages, len(imagePaths)))
+		return
+	}
+	var imgs []chatImage
+	var echoImages []string
+	for _, p := range imagePaths {
+		ci, _, err := loadWorkspaceImage(s.cwd, p, readImageDefaultMaxDim, "")
+		if err != nil {
+			s.rejectPrompt(wire.GuiMsg{ClientID: clientID},
+				fmt.Sprintf("加载附带图片失败（%s）：%v", p, err))
+			return
+		}
+		imgs = append(imgs, ci)
+		echoImages = append(echoImages, ci.Path)
+	}
+
 	s.turn++
+	s.checkpoints.beginTurn(s.turn, clipRunes(strings.TrimSpace(text), 80))
 	s.setState(wire.StateRunning)
 	s.ensureCtxWriter()
 
@@ -531,6 +567,9 @@ func (s *session) handlePrompt(text, clientID string) {
 	// lastUsage，不含新消息），并在压缩成功后用**重算的估算**再判一次——
 	// 旧代码拿压缩前的 occupancy 判 100%，会出现“压完还是拒”。
 	extra := contextlog.MessageOverheadTokens + contextlog.EstimateStringTokens(text)
+	for _, img := range imgs {
+		extra += estimateImageTokens(img)
+	}
 	if _, ok := s.ensureContextBudget(extra); !ok {
 		s.setState(wire.StateIdle)
 		return
@@ -544,8 +583,12 @@ func (s *session) handlePrompt(text, clientID string) {
 		s.log("WARNING: prompt without client_id — echoing synthesised id %q", echoID)
 	}
 	userID := s.nextBlockID()
-	s.emit(map[string]any{"t": "block_start", "id": userID,
-		"kind": "user", "text": text, "client_id": echoID})
+	startEv := map[string]any{"t": "block_start", "id": userID,
+		"kind": "user", "text": text, "client_id": echoID}
+	if len(echoImages) > 0 {
+		startEv["images"] = echoImages
+	}
+	s.emit(startEv)
 	s.emit(map[string]any{"t": "block_end", "id": userID, "ok": true})
 
 	// ② 历史追加用户消息（多轮累积；系统消息不进历史，见 buildRequestMessages）
@@ -555,9 +598,22 @@ func (s *session) handlePrompt(text, clientID string) {
 		s.history[i].ReasoningSignature = ""
 		s.history[i].RedactedThinking = nil
 	}
-	s.history = append(s.history, chatMessage{Role: "user", Content: text})
+	llmContent := text
+	if strings.TrimSpace(llmContent) == "" && len(imgs) > 0 {
+		llmContent = "请查看附带的图片。"
+	}
+	s.history = append(s.history, chatMessage{Role: "user", Content: llmContent, Images: imgs})
 	if s.ctxWriter != nil {
-		_ = s.ctxWriter.AppendMsg(contextlog.Message{Role: "user", Content: text})
+		ctxText := text
+		if len(echoImages) > 0 {
+			note := "[附带图片: " + strings.Join(echoImages, ", ") + "]"
+			if strings.TrimSpace(ctxText) == "" {
+				ctxText = note
+			} else {
+				ctxText += "\n" + note
+			}
+		}
+		_ = s.ctxWriter.AppendMsg(contextlog.Message{Role: "user", Content: ctxText})
 	}
 
 	// ③ 整轮期间的输入监听：cancel 打断 HTTP 流（A6）、answer 喂给 ask 门、
@@ -598,6 +654,9 @@ func (s *session) handlePrompt(text, clientID string) {
 		}
 		s.emit(u)
 	}
+
+	// ④b 回合检查点：本轮有成功写入的文件才落盘并通知 GUI
+	s.commitTurnCheckpoint()
 
 	// ⑤ 状态收尾（cancel 路径与假 core 同形：cancelled → idle）
 	if canceled {
@@ -1278,8 +1337,17 @@ func (s *session) runToolCall(turnCtx context.Context, c aggregatedCall, answerC
 	case denied:
 		res = toolResult{OK: false, Output: "用户拒绝了该操作。"}
 	default:
+		var preSnap *stagedSnapshot
+		if c.Name == "write_file" || c.Name == "edit_file" {
+			if p, _ := argsMap["path"].(string); p != "" {
+				preSnap = s.checkpoints.preparePreWrite(p)
+			}
+		}
 		res = s.execTool(turnCtx, c.Name, argsMap, callID)
 		s.log("tool %s executed: ok=%v len=%d", c.Name, res.OK, len(res.Output))
+		if res.OK && preSnap != nil {
+			s.checkpoints.recordPreWrite(preSnap)
+		}
 		if p, _ := argsMap["path"].(string); res.OK && (c.Name == "write_file" || c.Name == "edit_file") && s.isWorkspaceMemoryPath(p) {
 			s.loadMemories()
 			s.invalidateUsageBase()
@@ -1571,6 +1639,10 @@ func historyToolPayloadBytes(history []chatMessage) int {
 			for _, img := range m.Images {
 				total += len(img.Base64Data)
 			}
+		} else if m.Role == "user" {
+			for _, img := range m.Images {
+				total += len(img.Base64Data)
+			}
 		}
 		for _, tc := range m.ToolCalls {
 			total += len(tc.Function.Arguments)
@@ -1615,6 +1687,14 @@ func maskHistory(history []chatMessage, keepRecent int) ([]chatMessage, maskStat
 			break
 		}
 	}
+	keepUserImg := map[int]bool{}
+	keptUserImgs := 0
+	for i := len(history) - 1; i >= 0 && keptUserImgs < 2; i-- {
+		if history[i].Role == "user" && len(history[i].Images) > 0 {
+			keepUserImg[i] = true
+			keptUserImgs++
+		}
+	}
 	names := map[string]string{}
 	for _, m := range history {
 		for _, tc := range m.ToolCalls {
@@ -1625,6 +1705,26 @@ func maskHistory(history []chatMessage, keepRecent int) ([]chatMessage, maskStat
 	for i, m := range history {
 		out[i] = m
 		switch m.Role {
+		case "user":
+			if len(m.Images) > 0 && !keepUserImg[i] {
+				imgBytes := 0
+				paths := make([]string, 0, len(m.Images))
+				for _, img := range m.Images {
+					imgBytes += len(img.Base64Data)
+					if img.Path != "" {
+						paths = append(paths, img.Path)
+					}
+				}
+				out[i].Images = nil
+				note := fmt.Sprintf("[已折叠较早的用户附带图片（%d 张：%s），如需再次查看请调用 read_image]",
+					len(m.Images), strings.Join(paths, ", "))
+				if strings.TrimSpace(out[i].Content) == "" {
+					out[i].Content = note
+				} else {
+					out[i].Content += "\n" + note
+				}
+				stats.BytesSaved += imgBytes
+			}
 		case "tool":
 			if keep[m.ToolCallID] {
 				continue
@@ -2216,6 +2316,9 @@ func (s *session) renderRequest() ([]chatMessage, maskStats) {
 	if s.memResult != nil && s.memResult.PromptText != "" {
 		sys += s.memResult.PromptText
 	}
+	if len(s.rollbackNotes) > 0 {
+		sys += "\n[用户已撤销的文件变更] " + strings.Join(s.rollbackNotes, "；")
+	}
 	hist := s.history
 	var stats maskStats
 	if s.maskOn && s.maskKeep > 0 {
@@ -2428,6 +2531,29 @@ func (s *session) rejectPrompt(msg wire.GuiMsg, reason string) {
 	s.emit(payload)
 }
 
+func sameWorkspacePath(a, b string) bool {
+	ca := filepath.Clean(strings.TrimSpace(a))
+	cb := filepath.Clean(strings.TrimSpace(b))
+	if ca == "" || cb == "" {
+		return ca == cb
+	}
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(ca, cb)
+	}
+	return ca == cb
+}
+
+func formatSkippedCheckpoints(skipped []checkpointSkippedFile) string {
+	if len(skipped) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(skipped))
+	for _, sk := range skipped {
+		parts = append(parts, fmt.Sprintf("%s（%s）", sk.Path, sk.Reason))
+	}
+	return strings.Join(parts, "、")
+}
+
 func (s *session) handleWorkspace(msg wire.GuiMsg, arrived wire.State) {
 	s.log("workspace request: id=%q path=%q (arrived=%s, pending=%v)",
 		msg.RequestID, msg.Path, arrived, s.pendingWs != nil)
@@ -2455,7 +2581,12 @@ func (s *session) handleWorkspace(msg wire.GuiMsg, arrived wire.State) {
 		s.nackWorkspace(msg.RequestID, msg.Path, fmt.Sprintf("切换失败：%v", err))
 		return
 	}
+	changed := !sameWorkspacePath(s.cwd, resolved)
 	s.cwd = resolved
+	if changed || s.checkpoints == nil {
+		s.checkpoints = newCheckpointStore(s.cwd, s.sessionID)
+		s.rollbackNotes = nil
+	}
 	if s.ctxWriter != nil {
 		_ = s.ctxWriter.Close()
 		s.ctxWriter = nil
@@ -2475,4 +2606,105 @@ func (s *session) nackWorkspace(requestID, rawPath, reason string) {
 	s.log("REJECT workspace %s: %s", requestID, reason)
 	s.emit(map[string]any{"t": "workspace", "request_id": requestID,
 		"ok": false, "path": rawPath, "message": reason})
+}
+
+func (s *session) commitTurnCheckpoint() {
+	if s.checkpoints == nil {
+		return
+	}
+	cp, skipped, err := s.checkpoints.commitTurn()
+	if err != nil {
+		s.log("checkpoint commit failed (turn=%d): %v", s.turn, err)
+		return
+	}
+	if cp == nil {
+		if len(skipped) > 0 {
+			s.emitNotice(fmt.Sprintf("[检查点] 第 %d 轮写入未生成检查点（回退不可覆盖）：%s",
+				s.turn, formatSkippedCheckpoints(skipped)), true)
+		}
+		return
+	}
+	ev := map[string]any{
+		"t":     "checkpoint",
+		"phase": "created",
+		"turn":  cp.Turn,
+		"label": cp.Label,
+		"files": cp.Diffs,
+	}
+	if len(cp.Skipped) > 0 {
+		ev["skipped"] = cp.Skipped
+	}
+	s.emit(ev)
+	if len(cp.Skipped) > 0 {
+		s.emitNotice(fmt.Sprintf("[检查点] 第 %d 轮有 %d 个文件未纳入快照（回退将跳过）：%s",
+			cp.Turn, len(cp.Skipped), formatSkippedCheckpoints(cp.Skipped)), true)
+	}
+}
+
+func (s *session) handleCheckpoint(msg wire.GuiMsg, arrived wire.State) {
+	s.log("checkpoint request: id=%q action=%q turn=%d (arrived=%s)",
+		msg.ID, msg.Action, msg.Turn, arrived)
+	ack := map[string]any{
+		"t":     "checkpoint",
+		"phase": "rollback",
+		"id":    msg.ID,
+		"ok":    false,
+	}
+	switch {
+	case msg.ID == "":
+		ack["message"] = "checkpoint 缺少 id（I16）"
+	case arrived != wire.StateIdle:
+		ack["message"] = fmt.Sprintf("请求到达时状态是 %s，检查点撤销只在 idle 受理", arrived)
+	case s.pendingWs != nil:
+		ack["message"] = "工作区请求未决，暂不可撤销检查点"
+	case msg.Action != "rollback":
+		ack["message"] = fmt.Sprintf("未知 checkpoint action %q（仅支持 rollback）", msg.Action)
+	case msg.Turn < 1:
+		ack["message"] = fmt.Sprintf("无效回合号 %d（必须 >= 1）", msg.Turn)
+	default:
+		res, err := s.checkpoints.rollbackToTurn(msg.Turn, msg.Force)
+		if err != nil {
+			if errors.Is(err, errCheckpointDrift) {
+				ack["drifted"] = res.Drifted
+				ack["message"] = fmt.Sprintf("检测到外部修改（%s），回退将覆盖当前磁盘内容；确认覆盖请再次点击强制撤销",
+					strings.Join(res.Drifted, "、"))
+				break
+			}
+			ack["message"] = err.Error()
+			break
+		}
+		memoryTouched := false
+		for _, p := range append(append([]string(nil), res.Restored...), res.Deleted...) {
+			if s.isWorkspaceMemoryPath(p) {
+				memoryTouched = true
+				break
+			}
+		}
+		if memoryTouched {
+			s.loadMemories()
+			s.invalidateUsageBase()
+		}
+		note := fmt.Sprintf("已回退第 %d 轮起共 %d 轮文件快照（恢复 %d 个、删除 %d 个文件）",
+			msg.Turn, len(res.RevertedTurns), len(res.Restored), len(res.Deleted))
+		if len(res.Skipped) > 0 {
+			note += fmt.Sprintf("；跳过 %d 个未快照文件（%s）",
+				len(res.Skipped), formatSkippedCheckpoints(res.Skipped))
+		}
+		s.rollbackNotes = append(s.rollbackNotes, note)
+		if len(s.rollbackNotes) > 5 {
+			s.rollbackNotes = s.rollbackNotes[len(s.rollbackNotes)-5:]
+		}
+		ack["ok"] = true
+		ack["turn"] = msg.Turn
+		ack["revertedTurns"] = res.RevertedTurns
+		ack["restored"] = res.Restored
+		ack["deleted"] = res.Deleted
+		if len(res.Skipped) > 0 {
+			ack["skipped"] = res.Skipped
+		}
+		s.emit(ack)
+		s.emitNotice("[检查点] "+note, true)
+		return
+	}
+	s.emit(ack)
 }

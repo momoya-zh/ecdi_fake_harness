@@ -12,8 +12,10 @@
 
 #include "App.h"
 #include "AppInternal.h"
+#include "ImageUtil.h"
 #include "ThemeUsing.h"
 #include "UiKit.h"
+#include "ECDI/Decode/ImageDecoder.h"
 
 #include "ECDI/Layout/HorizontalLayout.h"
 #include "ECDI/Layout/VerticalLayout.h"
@@ -42,8 +44,10 @@ using harness::internal::WideFromUtf8Path;
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <fstream>
 #include <regex>
+#include <sstream>
 
 namespace {
 
@@ -58,7 +62,7 @@ namespace {
 //   （workspace 内 + 存在性）会把误报挡成 notice，不产生越权读。
 const std::regex& PathPattern() {
     static const std::regex pattern(
-        "[\\w./\\-]+?\\.(?:jsonl|html|json|cpp|go|py|md|h)\\b");
+        "[\\w./\\-]+?\\.(?:jsonl|html|json|jpeg|webp|cpp|png|jpg|gif|bmp|go|py|md|h)\\b");
     return pattern;
 }
 
@@ -86,9 +90,15 @@ std::string HarnessApp::PreviewPathFromText(const std::string& text) {
 //    落因，面板**仍然打开**（体内显示 notice——不静默，探针好断言）。
 bool HarnessApp::OpenPreview(const std::string& rawPath) {
     namespace fs = std::filesystem;
+    m_previewMode = PreviewMode::File;
+    m_pendingRollbackConfirmTurn = 0;
     m_previewError.clear();
     m_previewLines.clear();
     m_previewTruncated = false;
+    m_previewIsImage = false;
+    m_previewImage = {};
+    m_previewImageOrigW = 0;
+    m_previewImageOrigH = 0;
     m_previewPath = rawPath;
 
     // ① 只允许当前会话 workspace（core 确认过的规范化路径，协议 §3.9）之下。
@@ -137,6 +147,34 @@ bool HarnessApp::OpenPreview(const std::string& rawPath) {
         m_previewError = "文件大小不可读";
         SetPreviewVisible(true);
         return false;
+    }
+
+    if (harness::img::IsImageExtension(PathToUtf8(canon.extension()))) {
+        constexpr uintmax_t kMaxPreviewImageBytes = 20 * 1024 * 1024;
+        if (size == 0 || size > kMaxPreviewImageBytes) {
+            m_previewError = "图片为空或超过 20MB 预览上限";
+            SetPreviewVisible(true);
+            return false;
+        }
+        const std::string canonUtf8 = PathToUtf8(canon);
+        std::string imgErr;
+        const ECDI::Image decoded = harness::img::DecodeImageFileSafe(
+            canon, kMaxPreviewImageBytes, harness::img::kMaxImagePixels, imgErr);
+        if (decoded.width <= 0 || decoded.height <= 0 || decoded.pixels.empty()) {
+            m_previewError = imgErr.empty() ? "图片解码失败" : imgErr;
+            SetPreviewVisible(true);
+            return false;
+        }
+        m_previewIsImage = true;
+        m_previewImageOrigW = decoded.width;
+        m_previewImageOrigH = decoded.height;
+        m_previewImage = harness::img::DownscaleImageToFit(decoded, 1200, 900);
+        m_previewPath = canonUtf8;
+        m_previewLines.push_back(std::to_string(decoded.width) + "×" + std::to_string(decoded.height) +
+                                 " · " + harness::internal::JobHumanBytes(static_cast<long long>(size)));
+        SetPreviewVisible(true);
+        RebuildPreviewContent();
+        return true;
     }
 
     // ③ 读入（一次；重建按模型投影，不读盘）。二进制读后按 '\n' 拆行、去 '\r'。
@@ -190,6 +228,7 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildPreviewSheet() {
     head->SetSize(390, 26);
     head->SetLayout(std::make_unique<ECDI::HorizontalLayout>(8, true, 0));
     auto badge = std::make_unique<ECDI::Label>("[只读]");
+    m_hud.previewBadge = badge.get();
     badge->SetTextColor(Pick(m_options.probeContrast, kProbeInk, kOkDark));
     badge->SetFont(harness::SansFont(14.0f));
     badge->SetSize(46, 22);
@@ -216,6 +255,46 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildPreviewSheet() {
     head->AddChild(std::move(close));
     panel->AddChild(std::move(head));
 
+    // ── Diff 模式顶部工具栏（回合胶囊 + 撤销钮 + 文件胶囊，File 模式隐藏）──
+    auto diffBar = std::make_unique<ECDI::Panel>();
+    m_hud.previewDiffBar = diffBar.get();
+    diffBar->SetVisible(false);
+    diffBar->SetSize(390, 56);
+    diffBar->SetLayout(std::make_unique<ECDI::VerticalLayout>(4, true, 0));
+    {
+        auto turnRow = std::make_unique<ECDI::Panel>();
+        turnRow->SetSize(390, 26);
+        turnRow->SetLayout(std::make_unique<ECDI::HorizontalLayout>(6, true, 0));
+        auto turns = std::make_unique<ECDI::Panel>();
+        m_hud.previewDiffTurns = turns.get();
+        turns->SetSize(260, 26);
+        turns->SetStretch(1);
+        turns->SetLayout(std::make_unique<ECDI::HorizontalLayout>(6, true, 0));
+        turnRow->AddChild(std::move(turns));
+
+        auto rbBtn = std::make_unique<ECDI::Button>("撤销本轮");
+        m_hud.previewRollbackBtn = rbBtn.get();
+        rbBtn->SetSize(112, 24);
+        rbBtn->SetFont(harness::SansFont(12.0f));
+        rbBtn->SetTextColor(kErrorDark);
+        rbBtn->SetStyle(ECDI::ButtonStyleOverride{
+            .background = kErrSoft,
+            .border = kErrBorder,
+            .borderWidth = 1.0f,
+            .cornerRadius = kRadiusBtn,
+            .pressedBackground = kErrBorder,
+            .hoverBackground = kErrSoft});
+        turnRow->AddChild(std::move(rbBtn));
+        diffBar->AddChild(std::move(turnRow));
+
+        auto files = std::make_unique<ECDI::Panel>();
+        m_hud.previewDiffFiles = files.get();
+        files->SetSize(390, 24);
+        files->SetLayout(std::make_unique<ECDI::HorizontalLayout>(6, true, 0));
+        diffBar->AddChild(std::move(files));
+    }
+    panel->AddChild(std::move(diffBar));
+
     // ── 体：ScrollView（stretch 吃剩余高）+ 内容视（VerticalLayout 行容器）──
     auto sv = std::make_unique<ECDI::ScrollView>();
     m_hud.previewSv = sv.get();
@@ -232,7 +311,30 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildPreviewSheet() {
     auto foot = std::make_unique<ECDI::Panel>();
     foot->SetSize(390, 28);
     foot->SetLayout(std::make_unique<ECDI::HorizontalLayout>(8, false, 0));
+    auto rawBtn = std::make_unique<ECDI::Button>("查看原文");
+    m_hud.previewRawBtn = rawBtn.get();
+    rawBtn->SetVisible(false);
+    rawBtn->SetFont(harness::SansFont(13.0f));
+    rawBtn->SetSize(84, 28);
+    rawBtn->SetTextColor(Pick(m_options.probeContrast, kProbeInk, kDarkInk));
+    rawBtn->SetStyle(ECDI::ButtonStyleOverride{
+        .background = Pick(m_options.probeContrast, kProbeBg, kToolHeaderBg),
+        .border = Pick(m_options.probeContrast, kProbeBg, kCardBorder),
+        .borderWidth = 1.0f,
+        .cornerRadius = kRadiusBtn,
+        .pressedBackground = Pick(m_options.probeContrast, kProbeBg, kToolHeaderPressed),
+        .hoverBackground = Pick(m_options.probeContrast, kProbeBg, kToolHeaderHover)});
+    rawBtn->SetOnClick([this] {
+        if (!m_previewDiffPath.empty()) {
+            OpenPreview(m_previewDiffPath);
+        } else if (!m_previewPath.empty()) {
+            OpenPreview(m_previewPath);
+        }
+    });
+    foot->AddChild(std::move(rawBtn));
+
     auto reveal = std::make_unique<ECDI::Button>("在资源管理器中显示");
+    m_hud.previewRevealBtn = reveal.get();
     reveal->SetFont(harness::SansFont(14.0f));
     reveal->SetSize(148, 28);
     reveal->SetTextColor(Pick(m_options.probeContrast, kProbeInk, kDarkInk));
@@ -288,6 +390,39 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildPreviewSheet() {
         }
     });
     foot->AddChild(std::move(copy));
+
+    auto copyDiff = std::make_unique<ECDI::Button>("复制 Diff");
+    m_hud.previewCopyDiffBtn = copyDiff.get();
+    copyDiff->SetVisible(false);
+    copyDiff->SetFont(harness::SansFont(13.0f));
+    copyDiff->SetSize(84, 28);
+    copyDiff->SetTextColor(Pick(m_options.probeContrast, kProbeInk, kDarkInk));
+    copyDiff->SetStyle(ECDI::ButtonStyleOverride{
+        .background = Pick(m_options.probeContrast, kProbeBg, kToolHeaderBg),
+        .border = Pick(m_options.probeContrast, kProbeBg, kCardBorder),
+        .borderWidth = 1.0f,
+        .cornerRadius = kRadiusBtn,
+        .pressedBackground = Pick(m_options.probeContrast, kProbeBg, kToolHeaderPressed),
+        .hoverBackground = Pick(m_options.probeContrast, kProbeBg, kToolHeaderHover)});
+    copyDiff->SetOnClick([this, copyRaw = copyDiff.get()] {
+        if (m_window && !m_previewDiffRawText.empty()) {
+            m_window->GetPlatformWindow().SetClipboardText(m_previewDiffRawText);
+        }
+        copyRaw->SetText("已复制");
+        const auto now = std::chrono::steady_clock::now();
+        bool updated = false;
+        for (auto& kv : m_copiedBtns) {
+            if (kv.first == copyRaw) {
+                kv.second = now;
+                updated = true;
+                break;
+            }
+        }
+        if (!updated) {
+            m_copiedBtns.emplace_back(copyRaw, now);
+        }
+    });
+    foot->AddChild(std::move(copyDiff));
     panel->AddChild(std::move(foot));
 
     return panel;
@@ -301,10 +436,26 @@ void HarnessApp::RebuildPreviewContent() {
     while (body.GetChildCount() > 0) {
         body.RemoveChild(body.GetChildAt(0));   // 清行先例：AppHud.cpp RebuildProjectList
     }
+    const bool isDiff = (m_previewMode == PreviewMode::Diff);
+    if (m_hud.previewBadge) {
+        m_hud.previewBadge->SetText(isDiff ? "[Diff]" : "[只读]");
+        m_hud.previewBadge->SetTextColor(
+            Pick(m_options.probeContrast, isDiff ? kAccentInk : kOkDark, kProbeInk));
+    }
+    if (m_hud.previewDiffBar) m_hud.previewDiffBar->SetVisible(isDiff);
+    if (m_hud.previewRawBtn) m_hud.previewRawBtn->SetVisible(isDiff);
+    if (m_hud.previewCopyDiffBtn) m_hud.previewCopyDiffBtn->SetVisible(isDiff);
+    if (m_hud.previewRevealBtn) m_hud.previewRevealBtn->SetVisible(!isDiff || !m_previewDiffPath.empty());
+    if (m_hud.previewCopyBtn) m_hud.previewCopyBtn->SetVisible(!isDiff || !m_previewDiffPath.empty());
+
     if (m_hud.previewTitle) {
-        m_hud.previewTitle->SetText(m_previewError.empty()
-                                        ? m_previewPath
-                                        : m_previewPath + "（未读取）");
+        if (isDiff) {
+            m_hud.previewTitle->SetText(m_previewDiffPath.empty() ? "变更 Diff 审阅" : m_previewDiffPath);
+        } else {
+            m_hud.previewTitle->SetText(m_previewError.empty()
+                                            ? m_previewPath
+                                            : m_previewPath + "（未读取）");
+        }
     }
 
     const int rowH = uikit::LineBox(14.0f);
@@ -327,6 +478,302 @@ void HarnessApp::RebuildPreviewContent() {
 
     if (!m_previewError.empty()) {
         mkRow("[错误] " + m_previewError, Pick(m_options.probeContrast, kProbeInk, kErrorDark));
+    } else if (isDiff) {
+        // ── Diff 模式：渲染回合胶囊、文件胶囊与语法+增删着色的 Unified Diff ──
+        const Session::TurnCheckpoint* activeCp = nullptr;
+        int latestActiveTurn = 0;
+        if (m_sess) {
+            for (const auto& cp : m_sess->checkpoints) {
+                if (!cp.reverted && cp.turn > latestActiveTurn) {
+                    latestActiveTurn = cp.turn;
+                }
+                if (cp.turn == m_previewDiffTurn) {
+                    activeCp = &cp;
+                }
+            }
+        }
+        if (m_hud.previewDiffTurns) {
+            while (m_hud.previewDiffTurns->GetChildCount() > 0) {
+                m_hud.previewDiffTurns->RemoveChild(m_hud.previewDiffTurns->GetChildAt(0));
+            }
+            if (m_sess && !m_sess->checkpoints.empty()) {
+                for (auto it = m_sess->checkpoints.rbegin(); it != m_sess->checkpoints.rend(); ++it) {
+                    const auto& cp = *it;
+                    const bool sel = (cp.turn == m_previewDiffTurn);
+                    std::string lbl = "第 " + std::to_string(cp.turn) + " 轮";
+                    if (cp.reverted) {
+                        lbl += " · 已撤销";
+                    } else {
+                        lbl += " · " + std::to_string(cp.files.size()) + " 文件";
+                    }
+                    auto tBtn = std::make_unique<ECDI::Button>(lbl);
+                    tBtn->SetFont(harness::SansFont(11.5f));
+                    tBtn->SetSize(std::clamp(static_cast<int>(lbl.size()) * 7 + 16, 76, 140), 24);
+                    tBtn->SetTextColor(cp.reverted ? kDarkMuted : (sel ? kAccentInk : kDarkInk));
+                    tBtn->SetStyle(ECDI::ButtonStyleOverride{
+                        .background = sel ? kAccentSoft : kPanel2,
+                        .border = sel ? kAccentBorder : kLine,
+                        .borderWidth = 1.0f,
+                        .cornerRadius = 6.0f,
+                        .pressedBackground = kAccentBorder,
+                        .hoverBackground = kAccentSoft});
+                    const int turnVal = cp.turn;
+                    tBtn->SetOnClick([this, turnVal] {
+                        m_previewDiffTurn = turnVal;
+                        m_pendingRollbackConfirmTurn = 0;
+                        m_pendingForceRollbackTurn = 0;
+                        m_previewDiffRebuildDirty = true;
+                    });
+                    m_hud.previewDiffTurns->AddChild(std::move(tBtn));
+                }
+            } else {
+                auto lbl = uikit::Label("会话变更（无回合快照）", 180, 22, kDarkMuted, 11.5f);
+                m_hud.previewDiffTurns->AddChild(std::move(lbl));
+            }
+        }
+        if (m_hud.previewRollbackBtn) {
+            const bool canRollback = (activeCp != nullptr && !activeCp->reverted &&
+                                      m_sess && m_sess->hasCheckpointsCap &&
+                                      m_sess->writer != nullptr);
+            m_hud.previewRollbackBtn->SetVisible(activeCp != nullptr);
+            if (activeCp) {
+                if (activeCp->reverted) {
+                    m_hud.previewRollbackBtn->SetText("已撤销");
+                    m_hud.previewRollbackBtn->SetEnabled(false);
+                    m_hud.previewRollbackBtn->SetTextColor(kDarkMuted);
+                } else if (!canRollback) {
+                    m_hud.previewRollbackBtn->SetText("回放只读");
+                    m_hud.previewRollbackBtn->SetEnabled(false);
+                    m_hud.previewRollbackBtn->SetTextColor(kDarkMuted);
+                } else {
+                    m_hud.previewRollbackBtn->SetEnabled(true);
+                    m_hud.previewRollbackBtn->SetTextColor(kErrorDark);
+                    const int t = activeCp->turn;
+                    const bool forcing = (m_pendingForceRollbackTurn == t);
+                    const bool confirming = (!forcing && m_pendingRollbackConfirmTurn == t);
+                    std::string rbText = (t == latestActiveTurn)
+                                             ? "撤销本轮"
+                                             : ("回退至第 " + std::to_string(t) + " 轮前");
+                    if (forcing) {
+                        rbText = "强制覆盖第 " + std::to_string(t) + " 轮";
+                    } else if (confirming) {
+                        rbText = "确认覆盖撤销？";
+                    }
+                    m_hud.previewRollbackBtn->SetText(rbText);
+                    m_hud.previewRollbackBtn->SetOnClick([this, t] {
+                        if (m_pendingForceRollbackTurn == t) {
+                            m_pendingForceRollbackTurn = 0;
+                            m_pendingRollbackConfirmTurn = 0;
+                            RequestCheckpointRollback(t, true);
+                            return;
+                        }
+                        if (m_pendingRollbackConfirmTurn != t) {
+                            m_pendingRollbackConfirmTurn = t;
+                            m_previewDiffRebuildDirty = true;
+                            return;
+                        }
+                        m_pendingRollbackConfirmTurn = 0;
+                        RequestCheckpointRollback(t, false);
+                    });
+                }
+            }
+        }
+        if (m_hud.previewDiffFiles) {
+            while (m_hud.previewDiffFiles->GetChildCount() > 0) {
+                m_hud.previewDiffFiles->RemoveChild(m_hud.previewDiffFiles->GetChildAt(0));
+            }
+            struct FileTabItem { std::string path; std::string label; };
+            std::vector<FileTabItem> fileTabs;
+            if (activeCp) {
+                for (const auto& fd : activeCp->files) {
+                    std::string base = std::filesystem::path(fd.path).filename().generic_string();
+                    if (base.empty()) base = fd.path;
+                    if (fd.status == "created") {
+                        base += " +新";
+                    } else if (fd.added > 0 || fd.removed > 0) {
+                        base += " +" + std::to_string(fd.added) + " -" + std::to_string(fd.removed);
+                    }
+                    fileTabs.push_back({fd.path, base});
+                }
+            } else {
+                for (const auto& ch : CollectSessionFileChanges()) {
+                    std::string base = std::filesystem::path(ch.path).filename().generic_string();
+                    if (base.empty()) base = ch.path;
+                    fileTabs.push_back({ch.path, base});
+                }
+            }
+            bool pathFound = false;
+            for (const auto& ft : fileTabs) {
+                if (ft.path == m_previewDiffPath) { pathFound = true; break; }
+            }
+            if (!pathFound && !fileTabs.empty()) {
+                m_previewDiffPath = fileTabs[0].path;
+            }
+            if (m_hud.previewTitle) {
+                m_hud.previewTitle->SetText(m_previewDiffPath.empty() ? "变更 Diff 审阅" : m_previewDiffPath);
+            }
+            if (!m_previewDiffPath.empty() && m_sess && !m_sess->workspacePath.empty()) {
+                std::filesystem::path p = WideFromUtf8Path(m_previewDiffPath);
+                if (!p.is_absolute()) {
+                    p = WideFromUtf8Path(m_sess->workspacePath) / p;
+                }
+                m_previewPath = PathToUtf8(p);
+            } else {
+                m_previewPath = m_previewDiffPath;
+            }
+            for (const auto& ft : fileTabs) {
+                const bool sel = (ft.path == m_previewDiffPath);
+                auto fBtn = std::make_unique<ECDI::Button>(ft.label);
+                fBtn->SetFont(harness::MonoFont(11.5f));
+                fBtn->SetSize(std::clamp(static_cast<int>(ft.label.size()) * 7 + 16, 72, 180), 22);
+                fBtn->SetTextColor(sel ? kAccentInk : kDarkInk);
+                fBtn->SetStyle(ECDI::ButtonStyleOverride{
+                    .background = sel ? kAccentSoft : kPanel2,
+                    .border = sel ? kAccentBorder : kLine,
+                    .borderWidth = 1.0f,
+                    .cornerRadius = 5.0f,
+                    .pressedBackground = kAccentBorder,
+                    .hoverBackground = kAccentSoft});
+                const std::string p = ft.path;
+                fBtn->SetOnClick([this, p] {
+                    m_previewDiffPath = p;
+                    m_previewDiffRebuildDirty = true;
+                });
+                m_hud.previewDiffFiles->AddChild(std::move(fBtn));
+            }
+        }
+
+        // 获取当前选中文件的 Diff 文本
+        m_previewDiffRawText.clear();
+        if (activeCp) {
+            for (const auto& fd : activeCp->files) {
+                if (fd.path == m_previewDiffPath) {
+                    m_previewDiffRawText = fd.diff;
+                    break;
+                }
+            }
+        } else if (!m_previewDiffPath.empty()) {
+            m_previewDiffRawText = SynthesizeFallbackDiff(m_previewDiffPath);
+        }
+
+        if (activeCp && !activeCp->skipped.empty()) {
+            for (const auto& sk : activeCp->skipped) {
+                mkRow("[未快照·回退跳过] " + sk.path + "（" + sk.reason + "）",
+                      Pick(m_options.probeContrast, kProbeInk, kWarn));
+            }
+        }
+        if (m_previewDiffRawText.empty()) {
+            mkRow("（当前无 Diff 内容可展示）", Pick(m_options.probeContrast, kProbeInk, kDarkMuted));
+        } else {
+            const std::string lang = LangFromFilePath(m_previewDiffPath);
+            const CodeSyntaxPalette pal{kSynKw, kSynType, kSynStr, kSynNum, kSynCmt};
+            const ECDI::Color plusCol = Pick(m_options.probeContrast, kOkDark, kProbeInk);
+            const ECDI::Color minusCol = Pick(m_options.probeContrast, kErrorDark, kProbeInk);
+            const ECDI::Color hunkCol = Pick(m_options.probeContrast, kAccentInk, kProbeInk);
+            const ECDI::Color mutedCol = Pick(m_options.probeContrast, kDarkMuted, kProbeInk);
+
+            std::istringstream iss(m_previewDiffRawText);
+            std::string rawLine;
+            int oldLineNo = 0;
+            int newLineNo = 0;
+            int lineCount = 0;
+            while (std::getline(iss, rawLine)) {
+                if (!rawLine.empty() && rawLine.back() == '\r') rawLine.pop_back();
+                if (++lineCount > kPreviewMaxLines) {
+                    mkRow("[已截断] Diff 超过 2000 行上限", Pick(m_options.probeContrast, kWarn, kProbeInk));
+                    break;
+                }
+
+                std::string prefix = "          \xE2\x94\x82 ";
+                ECDI::Color rowBg = ECDI::Color(0, 0, 0, 0);
+                if (rawLine.rfind("@@ ", 0) == 0) {
+                    int a0 = 0, b0 = 0;
+                    if (std::sscanf(rawLine.c_str(), "@@ -%d", &a0) == 1) {
+                        oldLineNo = a0;
+                    }
+                    const size_t plusPos = rawLine.find('+');
+                    if (plusPos != std::string::npos &&
+                        std::sscanf(rawLine.c_str() + plusPos, "+%d", &b0) == 1) {
+                        newLineNo = b0;
+                    }
+                    rowBg = Pick(m_options.probeContrast, kAccentSoft, kProbeBg);
+                } else if (rawLine.rfind("--- ", 0) == 0 || rawLine.rfind("+++ ", 0) == 0) {
+                    rowBg = Pick(m_options.probeContrast, kPanel2, kProbeBg);
+                } else if (!rawLine.empty() && rawLine[0] == '+') {
+                    char nb[32];
+                    std::snprintf(nb, sizeof(nb), "     %4d \xE2\x94\x82 ", newLineNo++);
+                    prefix = nb;
+                    rowBg = Pick(m_options.probeContrast, kOkSoft, kProbeBg);
+                } else if (!rawLine.empty() && rawLine[0] == '-') {
+                    char nb[32];
+                    std::snprintf(nb, sizeof(nb), "%4d      \xE2\x94\x82 ", oldLineNo++);
+                    prefix = nb;
+                    rowBg = Pick(m_options.probeContrast, kErrSoft, kProbeBg);
+                } else if (!rawLine.empty() && rawLine[0] == ' ') {
+                    char nb[32];
+                    std::snprintf(nb, sizeof(nb), "%4d %4d \xE2\x94\x82 ", oldLineNo++, newLineNo++);
+                    prefix = nb;
+                }
+
+                const std::string fullText = prefix + rawLine;
+                int cols = 0;
+                for (size_t i = 0; i < fullText.size();) {
+                    const unsigned char c = static_cast<unsigned char>(fullText[i]);
+                    const size_t len = (c < 0x80) ? 1 : ((c & 0xE0) == 0xC0 ? 2 : ((c & 0xF0) == 0xE0 ? 3 : 4));
+                    cols += (len == 1) ? 1 : 2;
+                    i += len;
+                }
+                const int rowW = std::max(baseW, cols * 8 + 20);
+                auto rowPanel = std::make_unique<ECDI::Panel>();
+                rowPanel->SetSize(rowW, rowH);
+                rowPanel->SetStyle(ECDI::PanelStyleOverride{.background = rowBg, .borderWidth = 0.0f});
+
+                auto lbl = std::make_unique<ECDI::Label>();
+                lbl->SetFont(harness::MonoFont(13.0f));
+                lbl->SetWordWrap(false);
+                lbl->SetSize(rowW, rowH);
+                lbl->SetTextColor(Pick(m_options.probeContrast, kDarkInk, kProbeInk));
+                auto spans = BuildDiffLineSpans(prefix, rawLine, lang, pal, plusCol, minusCol, hunkCol, mutedCol, m_options.probeContrast);
+                if (!spans.empty()) {
+                    lbl->SetStyledText(fullText, spans);
+                } else {
+                    lbl->SetText(fullText);
+                }
+                rowPanel->AddChild(std::move(lbl));
+                body.AddChild(std::move(rowPanel));
+            }
+        }
+        if (activeCp) {
+            mkRow("（仅覆盖 write_file / edit_file 变更，不含 run_command 副作用；撤销后不可重做）",
+                  Pick(m_options.probeContrast, kProbeInk, kDarkMuted));
+        }
+        body.Arrange();
+        if (m_hud.previewSv) {
+            m_hud.previewSv->UpdateContentExtent();
+        }
+        return;
+    } else if (m_previewIsImage) {
+        if (!m_previewLines.empty()) {
+            mkRow(m_previewLines[0], kDarkMuted);
+        }
+        const int maxBoxW = std::max(240, baseW - 12);
+        const int maxBoxH = 420;
+        int dispW = maxBoxW;
+        int dispH = maxBoxH;
+        if (m_previewImage.width > 0 && m_previewImage.height > 0) {
+            const float sx = static_cast<float>(maxBoxW) / static_cast<float>(m_previewImage.width);
+            const float sy = static_cast<float>(maxBoxH) / static_cast<float>(m_previewImage.height);
+            const float s = std::min(1.0f, std::min(sx, sy));
+            dispW = std::max(64, static_cast<int>(m_previewImage.width * s));
+            dispH = std::max(64, static_cast<int>(m_previewImage.height * s));
+        }
+        auto imgWidget = std::make_unique<uikit::ImageThumbWidget>(m_previewImage, "", nullptr, nullptr, 8.0f, 4.0f);
+        imgWidget->SetSize(dispW, dispH);
+        body.AddChild(std::move(imgWidget));
+        if (m_hud.previewSv) {
+            m_hud.previewSv->SetContentExtent(std::max(baseW, dispW + 12), rowH + dispH + 24);
+        }
+        return;
     }
     if (m_previewTruncated) {
         mkRow("[已截断] 文件超过预览上限（512KB / 2000 行），只显示前一部分",
@@ -400,8 +847,12 @@ void HarnessApp::LayoutPreviewOverlay() {
         m_hud.previewMask->SetSize(rw, rh);
         m_hud.previewMask->SetPosition(0, 0);
     }
-    const int w = std::clamp(rw - 80, 280, 420);
-    const int h = std::clamp(rh - 80, 240, 560);
+    const int w = (m_previewMode == PreviewMode::Diff)
+                      ? std::clamp(rw - 80, 380, 680)
+                      : std::clamp(rw - 80, 280, 420);
+    const int h = (m_previewMode == PreviewMode::Diff)
+                      ? std::clamp(rh - 64, 300, 660)
+                      : std::clamp(rh - 80, 240, 560);
     m_hud.previewPanel->SetSize(w, h);
     m_hud.previewPanel->SetPosition(rw - w - 16, (rh - h) / 2);
     m_hud.previewPanel->Arrange();
@@ -420,4 +871,375 @@ void HarnessApp::SetPreviewVisible(bool visible) {
     if (visible) RebuildPreviewContent();   // 重建后句柄换了 ⇒ 投影后重填体内行
     Relayout();
     RequestRepaint();
+}
+
+std::string HarnessApp::LangFromFilePath(const std::string& path) {
+    std::string ext = std::filesystem::path(path).extension().generic_string();
+    for (char& c : ext) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+    if (ext == ".cpp" || ext == ".cc" || ext == ".cxx" || ext == ".h" || ext == ".hpp" || ext == ".c") {
+        return "cpp";
+    }
+    if (ext == ".go") return "go";
+    if (ext == ".py") return "py";
+    if (ext == ".js" || ext == ".jsx") return "js";
+    if (ext == ".ts" || ext == ".tsx") return "ts";
+    if (ext == ".rs") return "rust";
+    if (ext == ".json" || ext == ".jsonl") return "json";
+    if (ext == ".sh" || ext == ".bash") return "bash";
+    if (ext == ".yml" || ext == ".yaml") return "yaml";
+    return "";
+}
+
+std::vector<ECDI::TextSpan> HarnessApp::BuildDiffLineSpans(
+    const std::string& displayPrefix, const std::string& rawDiffLine,
+    const std::string& lang, const CodeSyntaxPalette& pal,
+    const ECDI::Color& plusCol, const ECDI::Color& minusCol,
+    const ECDI::Color& hunkCol, const ECDI::Color& mutedCol,
+    bool probeContrast) {
+    std::vector<ECDI::TextSpan> spans;
+    if (probeContrast) return spans;
+
+    auto utf8LenCp = [](const std::string& s) -> size_t {
+        size_t cp = 0;
+        for (size_t i = 0; i < s.size();) {
+            const unsigned char c = static_cast<unsigned char>(s[i]);
+            const size_t len = (c < 0x80) ? 1 : ((c & 0xE0) == 0xC0 ? 2 : ((c & 0xF0) == 0xE0 ? 3 : 4));
+            i += std::min(len, s.size() - i);
+            ++cp;
+        }
+        return cp;
+    };
+
+    const size_t prefixCp = utf8LenCp(displayPrefix);
+    const size_t lineCp = utf8LenCp(rawDiffLine);
+
+    if (rawDiffLine.rfind("@@ ", 0) == 0) {
+        ECDI::TextSpan sp;
+        sp.startCp = 0;
+        sp.cpCount = prefixCp + lineCp;
+        sp.style.foreground = hunkCol;
+        spans.push_back(sp);
+        return spans;
+    }
+    if (rawDiffLine.rfind("--- ", 0) == 0 || rawDiffLine.rfind("+++ ", 0) == 0 ||
+        rawDiffLine.rfind("…", 0) == 0 || rawDiffLine.rfind("（", 0) == 0) {
+        ECDI::TextSpan sp;
+        sp.startCp = 0;
+        sp.cpCount = prefixCp + lineCp;
+        sp.style.foreground = mutedCol;
+        spans.push_back(sp);
+        return spans;
+    }
+
+    const bool isPlus = (!rawDiffLine.empty() && rawDiffLine[0] == '+');
+    const bool isMinus = (!rawDiffLine.empty() && rawDiffLine[0] == '-');
+    const bool isCtx = (!rawDiffLine.empty() && rawDiffLine[0] == ' ');
+
+    if (prefixCp > 0) {
+        ECDI::TextSpan psp;
+        psp.startCp = 0;
+        psp.cpCount = prefixCp;
+        psp.style.foreground = isPlus ? plusCol : (isMinus ? minusCol : mutedCol);
+        spans.push_back(psp);
+    }
+    if ((isPlus || isMinus) && lineCp >= 1) {
+        ECDI::TextSpan msp;
+        msp.startCp = prefixCp;
+        msp.cpCount = 1;
+        msp.style.foreground = isPlus ? plusCol : minusCol;
+        msp.style.weight = 700;
+        spans.push_back(msp);
+    }
+    if ((isPlus || isMinus || isCtx) && rawDiffLine.size() > 1 && !lang.empty()) {
+        const std::string codePart = rawDiffLine.substr(1);
+        auto syn = ParseCodeSyntaxSpans(codePart, lang, pal);
+        const size_t codeOffsetCp = prefixCp + 1;
+        for (auto sp : syn) {
+            sp.startCp += codeOffsetCp;
+            spans.push_back(sp);
+        }
+    }
+    return spans;
+}
+
+std::string HarnessApp::SynthesizeFallbackDiff(const std::string& targetPath) const {
+    if (!m_sess) return {};
+    std::string out;
+    for (const std::string& id : m_sess->transcript.Order()) {
+        const Block* b = m_sess->transcript.FindBlock(id);
+        if (!b || b->kind != "tool_call") continue;
+        if (b->name != "edit_file" && b->name != "write_file") continue;
+        if (b->ended && !b->ok) continue;
+        if (b->argsPretty.empty()) continue;
+        json::Value root;
+        std::string err;
+        if (!json::Parse(b->argsPretty, root, err) || !root.IsObject()) continue;
+        std::string p = root.GetString("path");
+        if (p.empty()) p = root.GetString("file_path");
+        if (p != targetPath) continue;
+        if (!out.empty()) out += "\n";
+        out += "--- a/" + p + "\n+++ b/" + p + "\n";
+        if (b->name == "write_file") {
+            std::istringstream iss(root.GetString("content"));
+            std::string l;
+            out += "@@ -0,0 +1,1 @@\n";
+            while (std::getline(iss, l)) {
+                out += "+" + l + "\n";
+            }
+        } else {
+            auto appendPair = [&](const json::Value& obj) {
+                std::string oldS = obj.GetString("old_string");
+                if (oldS.empty()) oldS = obj.GetString("old_text");
+                std::string newS = obj.GetString("new_string");
+                if (newS.empty()) newS = obj.GetString("new_text");
+                out += "@@ -1,1 +1,1 @@\n";
+                std::istringstream io(oldS);
+                std::string l;
+                while (std::getline(io, l)) out += "-" + l + "\n";
+                std::istringstream in(newS);
+                while (std::getline(in, l)) out += "+" + l + "\n";
+            };
+            if (const json::Value* edits = root.Find("edits"); edits && edits->IsArray()) {
+                for (const auto& item : edits->array) {
+                    if (item.IsObject()) appendPair(item);
+                }
+            } else {
+                appendPair(root);
+            }
+        }
+    }
+    return out;
+}
+
+bool HarnessApp::OpenDiffPreview(const std::string& targetPath, int targetTurn) {
+    m_previewMode = PreviewMode::Diff;
+    m_previewError.clear();
+    m_previewIsImage = false;
+    m_previewImage = {};
+    m_previewLines.clear();
+    m_previewTruncated = false;
+    m_pendingRollbackConfirmTurn = 0;
+
+    int chosenTurn = targetTurn;
+    std::string chosenPath = targetPath;
+
+    if (m_sess && !m_sess->checkpoints.empty()) {
+        if (chosenTurn <= 0) {
+            for (auto it = m_sess->checkpoints.rbegin(); it != m_sess->checkpoints.rend(); ++it) {
+                if (it->reverted) continue;
+                if (!chosenPath.empty()) {
+                    bool found = false;
+                    for (const auto& f : it->files) {
+                        if (f.path == chosenPath) { found = true; break; }
+                    }
+                    if (!found) continue;
+                }
+                chosenTurn = it->turn;
+                break;
+            }
+            if (chosenTurn <= 0) {
+                for (auto it = m_sess->checkpoints.rbegin(); it != m_sess->checkpoints.rend(); ++it) {
+                    if (!it->reverted) { chosenTurn = it->turn; break; }
+                }
+            }
+            if (chosenTurn <= 0) {
+                chosenTurn = m_sess->checkpoints.back().turn;
+            }
+        }
+        for (const auto& cp : m_sess->checkpoints) {
+            if (cp.turn == chosenTurn) {
+                bool hasPath = false;
+                for (const auto& f : cp.files) {
+                    if (f.path == chosenPath) { hasPath = true; break; }
+                }
+                if (!hasPath && !cp.files.empty()) {
+                    chosenPath = cp.files[0].path;
+                }
+                break;
+            }
+        }
+    } else {
+        chosenTurn = 0;
+        if (chosenPath.empty()) {
+            auto changes = CollectSessionFileChanges();
+            if (!changes.empty()) chosenPath = changes[0].path;
+        }
+    }
+
+    m_previewDiffTurn = chosenTurn;
+    m_previewDiffPath = chosenPath;
+    if (!chosenPath.empty() && m_sess && !m_sess->workspacePath.empty()) {
+        std::filesystem::path p = WideFromUtf8Path(chosenPath);
+        if (!p.is_absolute()) {
+            p = WideFromUtf8Path(m_sess->workspacePath) / p;
+        }
+        m_previewPath = PathToUtf8(p);
+    } else {
+        m_previewPath = chosenPath;
+    }
+
+    const bool wasOpen = m_previewOpen;
+    SetPreviewVisible(true);
+    if (wasOpen) {
+        RebuildPreviewContent();
+    }
+    LayoutPreviewOverlay();
+    RequestRepaint();
+    return true;
+}
+
+void HarnessApp::RequestCheckpointRollback(int turn, bool force) {
+    if (!m_sess) return;
+    if (!m_sess->hasCheckpointsCap) {
+        AddNoticeRow("[core 未声明 checkpoints 能力：不支持撤销]", kDarkMuted);
+        return;
+    }
+    if (!m_sess->writer) {
+        AddNoticeRow("[回放会话没有 core：检查点不可撤销]", kDarkMuted);
+        return;
+    }
+    if (m_sess->disconnected || m_sess->protocolIncompatible) {
+        AddNoticeRow("[会话已断开：检查点不可撤销]", kDarkMuted);
+        return;
+    }
+    if (m_sess->coreState != "idle" || !m_sess->pendingWorkspaceId.empty() ||
+        !m_sess->pendingRollbackId.empty()) {
+        AddNoticeRow("[当前正在运行或有未决请求，请等待空闲后再撤销]", kWarn);
+        return;
+    }
+    if (turn < 1) return;
+
+    const std::string id = "cp" + std::to_string(m_sess->writer->LastSeqSent() + 1);
+    m_sess->pendingRollbackId = id;
+    m_sess->pendingRollbackTurn = turn;
+    m_pendingForceRollbackTurn = 0;
+    if (!m_sess->writer->CheckpointRollback(id, turn, force)) {
+        m_sess->pendingRollbackId.clear();
+        m_sess->pendingRollbackTurn = 0;
+        AddNoticeRow("[检查点撤销请求发送失败]", kErrorDark);
+        return;
+    }
+    AddNoticeRow(std::string(force ? "[检查点] 正在强制覆盖回退第 " : "[检查点] 正在回退第 ") +
+                 std::to_string(turn) + " 轮起的文件变更…", kDarkMuted);
+}
+
+void HarnessApp::HandleCheckpointMessage(const json::Value& msg) {
+    if (!m_sess) return;
+    const std::string phase = msg.GetString("phase");
+    if (phase == "created") {
+        const int turn = static_cast<int>(msg.GetNumber("turn", 0.0));
+        if (turn < 1) return;
+        Session::TurnCheckpoint cp;
+        cp.turn = turn;
+        cp.label = msg.GetString("label");
+        cp.reverted = false;
+        if (const json::Value* files = msg.Find("files"); files && files->IsArray()) {
+            for (const auto& item : files->array) {
+                if (!item.IsObject()) continue;
+                Session::CheckpointFileDiff fd;
+                fd.path = item.GetString("path");
+                fd.status = item.GetString("status", "modified");
+                fd.diff = item.GetString("diff");
+                fd.added = static_cast<int>(item.GetNumber("added", 0.0));
+                fd.removed = static_cast<int>(item.GetNumber("removed", 0.0));
+                fd.binary = item.GetBool("binary", false);
+                if (!fd.path.empty()) {
+                    cp.files.push_back(std::move(fd));
+                }
+            }
+        }
+        if (const json::Value* skipped = msg.Find("skipped"); skipped && skipped->IsArray()) {
+            for (const auto& item : skipped->array) {
+                if (!item.IsObject()) continue;
+                Session::CheckpointSkippedFile sk;
+                sk.path = item.GetString("path");
+                sk.reason = item.GetString("reason");
+                if (!sk.path.empty() && !sk.reason.empty()) {
+                    cp.skipped.push_back(std::move(sk));
+                }
+            }
+        }
+        bool replaced = false;
+        for (auto& existing : m_sess->checkpoints) {
+            if (existing.turn == cp.turn) {
+                existing = std::move(cp);
+                replaced = true;
+                break;
+            }
+        }
+        if (!replaced) {
+            m_sess->checkpoints.push_back(std::move(cp));
+        }
+        m_changesCardDirty = true;
+        if (m_previewOpen && m_previewMode == PreviewMode::Diff) {
+            m_previewDiffRebuildDirty = true;
+        }
+        m_hudDirty = true;
+        return;
+    }
+
+    if (phase == "rollback") {
+        const std::string ackId = msg.GetString("id");
+        const bool isReplay = (m_sess->writer == nullptr);
+        const int reqTurn = m_sess->pendingRollbackTurn;
+        if (!isReplay &&
+            (m_sess->pendingRollbackId.empty() || ackId != m_sess->pendingRollbackId)) {
+            m_sess->pendingRollbackId.clear();
+            m_sess->pendingRollbackTurn = 0;
+            m_pendingForceRollbackTurn = 0;
+            m_changesCardDirty = true;
+            m_hudDirty = true;
+            AddNoticeRow("[checkpoint ack 不匹配] " + ackId, kErrorDark);
+            return;
+        }
+        m_sess->pendingRollbackId.clear();
+        m_sess->pendingRollbackTurn = 0;
+
+        const json::Value* ok = msg.Find("ok");
+        if (!ok || !ok->IsBool()) {
+            m_pendingForceRollbackTurn = 0;
+            AddNoticeRow("[checkpoint ack 无效：ok 必须是 boolean]", kErrorDark);
+            return;
+        }
+        if (!ok->boolean) {
+            const std::string errMsg = msg.GetString("message", "（无原因）");
+            const json::Value* drifted = msg.Find("drifted");
+            if (drifted && drifted->IsArray() && !drifted->array.empty() && reqTurn > 0) {
+                m_pendingForceRollbackTurn = reqTurn;
+                m_pendingRollbackConfirmTurn = 0;
+                m_changesCardDirty = true;
+                if (m_previewOpen && m_previewMode == PreviewMode::Diff) {
+                    m_previewDiffRebuildDirty = true;
+                }
+                AddNoticeRow("[检查点存在外部修改] " + errMsg, kWarn);
+            } else {
+                m_pendingForceRollbackTurn = 0;
+                AddNoticeRow("[检查点撤销失败] " + errMsg, kErrorDark);
+            }
+            return;
+        }
+        if (const json::Value* rev = msg.Find("revertedTurns"); rev && rev->IsArray()) {
+            for (const auto& tItem : rev->array) {
+                if (!tItem.IsNumber()) continue;
+                const int rt = static_cast<int>(tItem.number);
+                for (auto& cp : m_sess->checkpoints) {
+                    if (cp.turn == rt) cp.reverted = true;
+                }
+            }
+        } else {
+            const int rt = static_cast<int>(msg.GetNumber("turn", 0.0));
+            for (auto& cp : m_sess->checkpoints) {
+                if (cp.turn >= rt && rt > 0) cp.reverted = true;
+            }
+        }
+        m_pendingRollbackConfirmTurn = 0;
+        m_pendingForceRollbackTurn = 0;
+        m_changesCardDirty = true;
+        if (m_previewOpen && m_previewMode == PreviewMode::Diff) {
+            m_previewDiffRebuildDirty = true;
+        }
+        m_hudDirty = true;
+    }
 }

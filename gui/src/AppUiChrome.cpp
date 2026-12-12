@@ -261,6 +261,10 @@ void HarnessApp::RebuildUi() {
     RebuildChangesCard();
     RebuildAgentList();
     RebuildAgentTabBar();
+    if (m_previewOpen) {
+        RebuildPreviewContent();
+        LayoutPreviewOverlay();
+    }
 
     // ⑧ 恢复草稿。`SetText` 不触发 `RaiseTextChanged`（`TextBox.cpp:121-141`），
     //    故不会误触发任何发送逻辑；`MoveCaretToEnd` 是唯一可用的光标落点。
