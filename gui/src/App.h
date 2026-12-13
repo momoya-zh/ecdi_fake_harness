@@ -268,6 +268,9 @@ private:
         ECDI::TextBox* settingsPermissionMode = nullptr; // v6：默认权限模式（plan / ask / edit / auto）
         ECDI::TextBox* settingsAllowReadOnlyCmds = nullptr; // v6：只读 git 命令自动放行（off / on）
         ECDI::TextBox* settingsLiveStepFold = nullptr;      // v6：运行中次级折叠（b1 / b2）
+        ECDI::TextBox* settingsOrchestratorEnabled = nullptr;  // 双模型编排开关（off / on）
+        ECDI::TextBox* settingsOrchestratorApproval = nullptr; // 编排交接审批（auto / ask）
+        ECDI::TextBox* settingsExecutorTarget = nullptr;       // 实施模型（providerId/modelName）
         ECDI::TextBox* settingsThinkingEffort = nullptr; // 默认思考开关/强度（off / on / low / medium / high）
         ECDI::Panel* settingsProviderList = nullptr; // 提供商行容器（RebuildSettingsProviderList）
         // ★★ v4 第三步（2026-10-27）：编辑目标那一家的**模型子列表**容器。
@@ -1064,6 +1067,17 @@ private:
         std::vector<TurnCheckpoint> checkpoints;
         std::string pendingRollbackId;
         int pendingRollbackTurn = 0;
+
+        // ── 双模型编排器（协议 v7 §3.17）──
+        bool hasOrchestratorCap = false;
+        bool orchestratorEnabled = false;
+        std::string orchestratorPhase;     // "plan" | "execute"
+        std::string orchestratorApproval;  // "auto" | "ask"
+        std::string orchPlannerProvider;
+        std::string orchPlannerModel;
+        std::string orchExecutorProvider;
+        std::string orchExecutorModel;
+        int orchHandoffCount = 0;
         std::string liveStepFold = "b1";   // 次级折叠模式：b1（当前步展开）/ b2（连当前步也收起）
         bool todoBarExpanded = false;      // T2：浮动待办条是否展开完整清单
         bool todoBarDismissed = false;     // T2：用户手动收起/关闭当前清单，新清单到达时复位
@@ -2402,6 +2416,9 @@ private:
         bool probeContrast);
     void RunCheckpointProbe();
     void AppendCheckpointProbeSummary(std::string& json);
+    void AppendOrchestratorArgs(std::string& args) const;
+    void RunOrchestratorProbe();
+    void AppendOrchestratorProbeSummary(std::string& json);
     // ★ 2026-11-07（§3.14）：把承载 MCP 状态字段的对象（hello 的 `mcp` 子对象，
     //   或 t:"mcp" 消息本体）解析进 `m_sess->mcp`（has=true）。字段集与 §3.1 一致。
     void ApplyMcpStatusObject(const json::Value& m);

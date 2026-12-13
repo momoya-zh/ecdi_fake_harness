@@ -269,6 +269,7 @@ type chatMessage struct {
 	ReasoningContent   string        `json:"reasoning_content,omitempty"`
 	ReasoningSignature string        `json:"-"`
 	RedactedThinking   []string      `json:"-"`
+	ModelTag           string        `json:"-"`
 	ToolCalls          []apiToolCall `json:"tool_calls,omitempty"`
 	ToolCallID         string        `json:"tool_call_id,omitempty"`
 }

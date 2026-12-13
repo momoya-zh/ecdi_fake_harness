@@ -233,6 +233,16 @@ bool AppConfig::Load(std::string& error) {
     if (const auto* sf = root.Find("liveStepFold"); sf && sf->IsString()) {
         if (sf->text == "b1" || sf->text == "b2") liveStepFold = sf->text;
     }
+    orchestratorEnabled = false;
+    if (const auto* oe = root.Find("orchestratorEnabled"); oe && oe->IsBool()) {
+        orchestratorEnabled = oe->boolean;
+    }
+    orchestratorApproval = "auto";
+    if (const auto* oa = root.Find("orchestratorApproval"); oa && oa->IsString()) {
+        if (oa->text == "auto" || oa->text == "ask") orchestratorApproval = oa->text;
+    }
+    executorProviderId = root.GetString("executorProviderId");
+    executorModel = root.GetString("executorModel");
     if (const auto* iw = root.Find("inspectorWidth"); iw && iw->IsNumber()) {
         inspectorWidth = std::clamp(static_cast<int>(iw->number), 180, 450);
     }
@@ -385,6 +395,30 @@ bool AppConfig::Save(std::string& error) const {
         v.type = json::Value::Type::String;
         v.text = liveStepFold;
         root.object["liveStepFold"] = std::move(v);
+    }
+    {
+        json::Value v;
+        v.type = json::Value::Type::Bool;
+        v.boolean = orchestratorEnabled;
+        root.object["orchestratorEnabled"] = std::move(v);
+    }
+    {
+        json::Value v;
+        v.type = json::Value::Type::String;
+        v.text = (orchestratorApproval == "ask") ? "ask" : "auto";
+        root.object["orchestratorApproval"] = std::move(v);
+    }
+    if (!executorProviderId.empty()) {
+        json::Value v;
+        v.type = json::Value::Type::String;
+        v.text = executorProviderId;
+        root.object["executorProviderId"] = std::move(v);
+    }
+    if (!executorModel.empty()) {
+        json::Value v;
+        v.type = json::Value::Type::String;
+        v.text = executorModel;
+        root.object["executorModel"] = std::move(v);
     }
     json::Value arr;
     arr.type = json::Value::Type::Array;

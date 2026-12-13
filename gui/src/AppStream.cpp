@@ -465,6 +465,7 @@ void HarnessApp::OnReplayTick() {
                 {&CliOptions::clarifyProbe, &ProbeState::clarifyProbeDone, &HarnessApp::RunClarifyProbe},
                 {&CliOptions::planProbe, &ProbeState::planProbeDone, &HarnessApp::RunPlanProbe},
                 {&CliOptions::checkpointProbe, &ProbeState::checkpointProbeDone, &HarnessApp::RunCheckpointProbe},
+                {&CliOptions::orchestratorProbe, &ProbeState::orchestratorProbeDone, &HarnessApp::RunOrchestratorProbe},
             };
             for (const ProbeStep& step : kSettleSteps) {
                 if (m_options.*step.enabled && !(m_probeState.*step.done)) (this->*step.run)();
@@ -873,6 +874,37 @@ void HarnessApp::RouteLastMessage() {
         HandleCheckpointMessage(msg);
         return;
     }
+    if (t == "orchestrator") {
+        const std::string phase = msg.GetString("phase");
+        if (phase != "plan" && phase != "execute") {
+            AddNoticeRow("[orchestrator] 非法阶段: " + phase, kErrorDark);
+            return;
+        }
+        m_sess->orchestratorEnabled = true;
+        m_sess->orchestratorPhase = phase;
+        const std::string prov = msg.GetString("provider");
+        const std::string mod = msg.GetString("model");
+        if (!prov.empty()) m_sess->providerId = prov;
+        if (!mod.empty()) m_sess->modelName = mod;
+        if (const json::Value* c = msg.Find("context"); c && c->IsNumber()) {
+            m_sess->ctxCapacity = static_cast<int>(c->number);
+            m_sess->contextLimit = static_cast<long long>(c->number);
+        }
+        if (const json::Value* hc = msg.Find("handoffCount"); hc && hc->IsNumber()) {
+            m_sess->orchHandoffCount = static_cast<int>(hc->number);
+        }
+        const std::string reason = msg.GetString("reason");
+        std::string notice = (phase == "execute")
+            ? "[编排器] 规划 → 实施（" + m_sess->modelName + "）"
+            : "[编排器] 实施 → 规划复核（" + m_sess->modelName + "）";
+        if (!reason.empty()) {
+            notice += "：" + reason;
+        }
+        AddNoticeRow(notice, kDarkMuted);
+        m_liveStructuralDirty = true;
+        m_liveUiDirty = true;
+        return;
+    }
     if (t == "error") {
         const std::string clientId = msg.GetString("client_id");
         const std::string message = msg.GetString("message", "core error");
@@ -925,12 +957,14 @@ void HarnessApp::RouteLastMessage() {
         bool hasAgentsCap = false;
         bool hasPermissionCap = false;   // ★ v7
         bool hasCheckpointsCap = false;  // ★ v7 增补
+        bool hasOrchestratorCap = false; // ★ v7 增补（双模型编排器）
         if (capsValid) {
             for (const auto& cap : caps->array) {
                 if (cap.text == "model") hasModelCap = true;
                 if (cap.text == "agents") hasAgentsCap = true;
                 if (cap.text == "permission") hasPermissionCap = true;
                 if (cap.text == "checkpoints") hasCheckpointsCap = true;
+                if (cap.text == "orchestrator") hasOrchestratorCap = true;
             }
         }
         m_sess->capsStr = capsValid ? joined : std::string();
@@ -938,9 +972,31 @@ void HarnessApp::RouteLastMessage() {
         m_sess->hasModelCap = capsValid && hasModelCap;
         m_sess->hasAgentsCap = capsValid && hasAgentsCap;   // ★ v5：§3.1 的代理卡门控
         m_sess->hasCheckpointsCap = capsValid && hasCheckpointsCap;
+        m_sess->hasOrchestratorCap = capsValid && hasOrchestratorCap;
         m_sess->checkpoints.clear();
         m_sess->pendingRollbackId.clear();
         m_sess->pendingRollbackTurn = 0;
+        m_sess->orchestratorEnabled = false;
+        m_sess->orchestratorPhase.clear();
+        m_sess->orchestratorApproval.clear();
+        m_sess->orchPlannerProvider.clear();
+        m_sess->orchPlannerModel.clear();
+        m_sess->orchExecutorProvider.clear();
+        m_sess->orchExecutorModel.clear();
+        m_sess->orchHandoffCount = 0;
+        if (const json::Value* orch = msg.Find("orchestrator"); orch && orch->IsObject()) {
+            m_sess->orchestratorEnabled = orch->GetBool("enabled", false);
+            m_sess->orchestratorPhase = orch->GetString("phase");
+            m_sess->orchestratorApproval = orch->GetString("approval");
+            if (const json::Value* pl = orch->Find("planner"); pl && pl->IsObject()) {
+                m_sess->orchPlannerProvider = pl->GetString("provider");
+                m_sess->orchPlannerModel = pl->GetString("model");
+            }
+            if (const json::Value* ex = orch->Find("executor"); ex && ex->IsObject()) {
+                m_sess->orchExecutorProvider = ex->GetString("provider");
+                m_sess->orchExecutorModel = ex->GetString("model");
+            }
+        }
         // ★★ v7（2026-12-05，协议 §3.1 / §3.15）：**cap 门控**的权限模式。
         //   ① 没声明 `permission` ⇒ 控件不显示、不发 `mode`（对它是未知消息，I5）；
         //   ② 声明了但字段缺失/非法 ⇒ 按 ask 处理（不猜更宽松的档）。
@@ -1128,6 +1184,27 @@ void HarnessApp::RouteLastMessage() {
                     m_sess->checkpoints.clear();
                     m_sess->pendingRollbackId.clear();
                     m_sess->pendingRollbackTurn = 0;
+        m_sess->orchestratorEnabled = false;
+        m_sess->orchestratorPhase.clear();
+        m_sess->orchestratorApproval.clear();
+        m_sess->orchPlannerProvider.clear();
+        m_sess->orchPlannerModel.clear();
+        m_sess->orchExecutorProvider.clear();
+        m_sess->orchExecutorModel.clear();
+        m_sess->orchHandoffCount = 0;
+        if (const json::Value* orch = msg.Find("orchestrator"); orch && orch->IsObject()) {
+            m_sess->orchestratorEnabled = orch->GetBool("enabled", false);
+            m_sess->orchestratorPhase = orch->GetString("phase");
+            m_sess->orchestratorApproval = orch->GetString("approval");
+            if (const json::Value* pl = orch->Find("planner"); pl && pl->IsObject()) {
+                m_sess->orchPlannerProvider = pl->GetString("provider");
+                m_sess->orchPlannerModel = pl->GetString("model");
+            }
+            if (const json::Value* ex = orch->Find("executor"); ex && ex->IsObject()) {
+                m_sess->orchExecutorProvider = ex->GetString("provider");
+                m_sess->orchExecutorModel = ex->GetString("model");
+            }
+        }
                     m_pendingRollbackConfirmTurn = 0;
                     m_pendingForceRollbackTurn = 0;
                     m_changesCardDirty = true;

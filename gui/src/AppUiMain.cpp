@@ -1111,6 +1111,12 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildSettingsSheet() {
                      &m_hud.settingsAllowReadOnlyCmds, {"off", "on"});
         addPresetRow("运行中次级折叠默认（b1=当前步展开 / b2=连当前步也收起）",
                      &m_hud.settingsLiveStepFold, {"b1", "b2"});
+        addPresetRow("双模型编排（off=关闭 / on=规划与实施分离）",
+                     &m_hud.settingsOrchestratorEnabled, {"off", "on"});
+        addPresetRow("编排交接审批（auto=自动交接 / ask=先弹方案确认卡）",
+                     &m_hud.settingsOrchestratorApproval, {"auto", "ask"});
+        addLabel("实施模型（格式：提供商ID/模型名，双模型编排开启时必填）");
+        addInput(&m_hud.settingsExecutorTarget, false);
         addLabel("API Key（存入 Windows 凭据管理器；不进配置文件、不经协议）");
         addInput(&m_hud.settingsKey, true);
 

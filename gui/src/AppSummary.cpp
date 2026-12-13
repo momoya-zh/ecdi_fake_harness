@@ -277,6 +277,9 @@ void HarnessApp::WriteSummary() {
     if (m_options.checkpointProbe && !m_probeState.checkpointProbeLog.empty()) {
         AppendCheckpointProbeSummary(json);
     }
+    if (m_options.orchestratorProbe && !m_probeState.orchestratorProbeLog.empty()) {
+        AppendOrchestratorProbeSummary(json);
+    }
     // ★★ L1~L4 会话持久化与启动恢复（--persist-probe）
     if (m_options.persistProbe && !m_probeState.persistProbeLog.empty()) {
         AppendPersistProbeSummary(json);

@@ -318,6 +318,37 @@ int main() {
               badFmt.providers.empty() ? err : badFmt.providers[0].apiFormat);
     }
 
+    // ── 11. 双模型编排配置往返与非法 approval 回落 ──────────────
+    {
+        AppConfig cfg;
+        std::string err;
+        Check("11a 默认 orchestratorEnabled=false", cfg.Load(err) && !cfg.orchestratorEnabled &&
+              cfg.orchestratorApproval == "auto", err);
+        cfg.orchestratorEnabled = true;
+        cfg.orchestratorApproval = "ask";
+        cfg.executorProviderId = "unisound";
+        cfg.executorModel = "u2-flash";
+        Check("11b Save orchestrator", cfg.Save(err), err);
+        AppConfig back;
+        Check("11c Reload orchestrator",
+              back.Load(err) && back.orchestratorEnabled &&
+              back.orchestratorApproval == "ask" &&
+              back.executorProviderId == "unisound" &&
+              back.executorModel == "u2-flash",
+              err);
+        std::string raw = ReadFile(path);
+        const size_t pos = raw.find("\"orchestratorApproval\":\"ask\"");
+        if (pos != std::string::npos) {
+            raw.replace(pos, std::string("\"orchestratorApproval\":\"ask\"").size(),
+                        "\"orchestratorApproval\":\"yolo\"");
+            WriteFile(path, raw);
+        }
+        AppConfig badOrch;
+        Check("11d 非法 orchestratorApproval 回落 auto",
+              badOrch.Load(err) && badOrch.orchestratorApproval == "auto",
+              badOrch.orchestratorApproval);
+    }
+
     fs::remove(path);
     std::printf("\n%s (%d failure(s))\n", g_fail ? "FAILED" : "PASS", g_fail);
     return g_fail ? 1 : 0;

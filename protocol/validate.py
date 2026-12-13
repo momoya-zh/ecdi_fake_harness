@@ -39,9 +39,10 @@ KNOWN_TYPES = {
     "mcp",                                # v6: core -> gui MCP status update (§3.14, 2026-11-07)
     "mode",                               # v7: gui -> core request; also core -> gui ack (§3.15)
     "checkpoint",                         # v7: core -> gui snapshot created / rollback ack; gui -> core rollback (§3.16)
+    "orchestrator",                       # v7: core -> gui dual-model phase switch (§3.17)
 }
 CORE_TYPES = {"hello", "state", "block_start", "delta", "block_end", "ask",
-              "usage", "error", "bye", "agent", "job", "mcp", "mode", "checkpoint"}
+              "usage", "error", "bye", "agent", "job", "mcp", "mode", "checkpoint", "orchestrator"}
 
 # PROTOCOL 3.3 block kinds.  Kept here so the validator and the GUI agree on one
 # list: Transcript::IsKnownKind in gui/src/Transcript.cpp is the C++ twin, and a
@@ -568,6 +569,26 @@ def check_stream(parsed, findings, is_resume=False, last_seq=None):
                                     findings.hit("I16", i, "checkpoint rollback skipped[%d] must have non-empty 'path' and 'reason'" % si)
             else:
                 findings.hit("I16", i, "core->gui checkpoint has invalid phase %r (must be created/rollback)" % (phase,))
+
+    # ---- PROTOCOL 7 (v7, 2026-12-13): I17 orchestrator phase switch ----
+    if v7_stream:
+        for i, m in parsed:
+            if m.get("t") != "orchestrator":
+                continue
+            phase = m.get("phase")
+            if phase not in ("plan", "execute"):
+                findings.hit("I17", i, "orchestrator has invalid phase %r (must be plan/execute)" % (phase,))
+            prov = m.get("provider")
+            if not isinstance(prov, str) or not prov.strip():
+                findings.hit("I17", i, "orchestrator missing non-empty 'provider'")
+            mod = m.get("model")
+            if not isinstance(mod, str) or not mod.strip():
+                findings.hit("I17", i, "orchestrator missing non-empty 'model'")
+            for nf in ("context", "maxOutput", "handoffCount"):
+                if nf in m:
+                    val = m.get(nf)
+                    if not (isinstance(val, int) and not isinstance(val, bool)) or val < 0:
+                        findings.hit("I17", i, "orchestrator %r must be non-negative int (got %r)" % (nf, val))
 
     # ---- PROTOCOL 5 (v5, 2026-11-04): I12 agent lifecycle, I13 delegation ----
     # I12: an `agent` id is unique in one stream; start/end each exactly once;

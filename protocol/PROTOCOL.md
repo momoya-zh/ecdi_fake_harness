@@ -121,7 +121,7 @@ core 执行 `run_command` / 后台作业时，**负责把子进程输出转成 U
 | `protocol` | 协议**主版本**。GUI 的版本较低时必须拒绝并显示错误（§9） |
 | `core` | 核心版本，仅用于显示 |
 | `session` | 会话 id；`--resume` 时回放同一 id |
-| `caps` | 能力声明，GUI 据此决定是否显示对应交互。★ **v3**：支持工作区切换的 core **必须**声明 `"workspace"`；未声明的 core，GUI **不得**显示工作区选择器。★ **v5**：支持子代理的 core **必须**声明 `"agents"`；未声明 ⇒ GUI **不得**显示代理卡、`toolDefs` 也不该出现 `task`（§3.12）。★ **v6**：`"jobs"`（§3.13）与 **`"mcp"`**（2026-11-05 增补，MCP Host 已注册 ≥1 个外部工具；**纯信息性**——GUI 只在 `hello.mcp` 在场时显示 MCP 状态，未知 cap 必须忽略，不得据此拒连）。★ **v7**：`"permission"`——支持运行期权限模式切换的 core **必须**声明；未声明 ⇒ GUI **不得**显示档位控件、**不得**发 `mode` 请求（对它是未知消息，I5 忽略并记录）。★ **v7 增补（2026-12-12）**：`"checkpoints"`——支持回合级文件检查点与回退的 core **必须**声明；未声明 ⇒ GUI **不得**显示撤销按钮、**不得**发 `checkpoint` 请求（对它是未知消息，I5 忽略并记录；§3.16） |
+| `caps` | 能力声明，GUI 据此决定是否显示对应交互。★ **v3**：支持工作区切换的 core **必须**声明 `"workspace"`；未声明的 core，GUI **不得**显示工作区选择器。★ **v5**：支持子代理的 core **必须**声明 `"agents"`；未声明 ⇒ GUI **不得**显示代理卡、`toolDefs` 也不该出现 `task`（§3.12）。★ **v6**：`"jobs"`（§3.13）与 **`"mcp"`**（2026-11-05 增补，MCP Host 已注册 ≥1 个外部工具；**纯信息性**——GUI 只在 `hello.mcp` 在场时显示 MCP 状态，未知 cap 必须忽略，不得据此拒连）。★ **v7**：`"permission"`——支持运行期权限模式切换的 core **必须**声明；未声明 ⇒ GUI **不得**显示档位控件、**不得**发 `mode` 请求（对它是未知消息，I5 忽略并记录）。★ **v7 增补（2026-12-12）**：`"checkpoints"`——支持回合级文件检查点与回退的 core **必须**声明；未声明 ⇒ GUI **不得**显示撤销按钮、**不得**发 `checkpoint` 请求（对它是未知消息，I5 忽略并记录；§3.16）。★ **v7 增补（2026-12-13）**：`"orchestrator"`——启用双模型规划-实施编排器的 core **必须**声明，并可附带 `hello.orchestrator` 对象（`enabled` / `phase` / `approval` / `planner.{provider,model,context?}` / `executor.{provider,model,context?}`） |
 | `permission` | ★ **v7 新增（可选）**：当前权限模式，`"plan"` / `"ask"` / `"edit"` / `"auto"`。**只在声明了 `caps.permission` 时发**；缺 cap 时**不得**发（GUI 按 `ask` 处理并不显示控件）。切换走 §3.15 |
 | `context` | ★ **v2 新增（可选）**：上下文窗口容量（**token 数**）。= 「上下文占用百分比」的**分母** |
 | `mcp` | ★ **2026-11-06 增补（可选，仍属 v6，只增不改）**：MCP Host 的**启动期状态快照**（见下）。字段：`source`（`explicit` / `workspace` / `global`；空 = 未发现配置）、`config`（实际读取的路径；显式路径不存在时为用户给的那个路径）、`services`（`[{name, tools, transport}]`，**按服务名升序**；`tools` = 已注册进模型工具表的数量，撞名消解后仍被跳过的不计；`transport` 可选：`stdio` / `http` / `sse`，GUI 只对远程显示它）、`failed`（`[{name, error}]`，按服务名升序）、`disabled`（被 `"disabled": true` 跳过的服务数）、`problem`（配置层错误：解析失败 / 显式路径不存在）。`services` / `failed` **恒为数组**（可为空，不得为 `null`）。★ **在场规则**：只要发现或尝试过配置就发（全部失败 / 全部禁用也发）；完全没配置则**不发**。★ 与 `caps.mcp` **正交**：`caps.mcp` 只表示"已注册 ≥1 个外部工具"，校验失败时 GUI 必须靠 `hello.mcp.failed` 显示失败，**不得**用 `caps` 反推。★ 这是启动期快照，不是实时状态；服务运行期崩掉 / 自动重启走 `system` 块（hub 的死亡/重启通告），不在这里改写历史。运行期状态覆盖走 `t:"mcp"`（§3.14，2026-11-07 增补） |
@@ -611,6 +611,20 @@ core→gui 的回合级文件检查点控制面消息，`phase` ∈ {`created`, 
 - **工作区生命周期**：`workspace` 确认 `ok:true` 且路径**与当前不同**时，core 与 GUI **同时清空**检查点列表；确认到同一路径（含 `--resume` 的初始同步）则保留。
 - **漂移检测与不可重做**：回退前 core 把磁盘当前内容的 SHA-256 与该轮写后哈希比对；有差异且请求未带 `force:true` ⇒ 拒绝（`ok:false` + `drifted`），不改磁盘。已回退的回合标记 `reverted`，**粘性、不可重做**。
 
+### 3.17 `orchestrator`（★ v7 增补，2026-12-13）
+
+core→gui 的双模型编排器阶段切换通知。**cap：core 必须声明 `"orchestrator"`**（§3.1）。
+
+| 字段 | 必填 | 说明 |
+|---|---|---|
+| `phase` | ✅ | `"plan"`（规划/复核阶段）或 `"execute"`（实施阶段） |
+| `provider` | ✅ | 当前阶段激活的提供商 ID（非空字符串） |
+| `model` | ✅ | 当前阶段激活的模型名（非空字符串） |
+| `context` | 可选 | 当前激活模型的上下文容量（非负整数；0 表示未知） |
+| `maxOutput` | 可选 | 当前激活模型的输出上限（非负整数；0 表示未限制） |
+| `handoffCount` | 可选 | 本回合累计阶段交接次数（非负整数） |
+| `reason` | 可选 | 切换原因摘要（如方案标题或 `request_replan` 原因） |
+
 ## 4. gui → core 消息
 
 | `t` | 载荷 | 何时发 |
@@ -670,6 +684,7 @@ core→gui 的回合级文件检查点控制面消息，`phase` ∈ {`created`, 
 | **I14** | ★ **v6**：`job` 的 `id` 一份流内**唯一**；首条必须是 `phase:"start"`；`output`/`end` 只能在 start 之后；`end` **恰好一次**，之后不得再有该 id 的任何消息；`phase` ∈ {`start`,`output`,`end`}；`start` 必须带 `command`/`cwd`，且 `call` 指向一个**已 `block_start` 的 `tool_call`** | 作业输出挂到不存在的作业上 / 作业结束后还在吐内容（界面上是永不结束的后台卡） |
 | **I15** | ★ **v7**：`mode` 请求（gui→core）与确认（core→gui）的 `id` 一份流内**互不相同**；常规请求**仅 `idle` 合法**（GUI 排队兑现「等上一个完整输出完」）；若带 `askId`（方案一键批准推送），仅可在 `running` 态紧随对应 `kind:"plan"` 的 `ask` 之后发出且每个 `askId` 至多一次；`mode` ∈ {`plan`,`ask`,`edit`,`auto`}，未知值 ⇒ 确认 `ok:false`（不得断流、不得拒连）；确认 `ok` 必须是布尔，`ok:false` 必带非空 `message`；成功确认的 `mode` 是 core **实际采用**的档 | 档位错位（界面显示 edit/auto、实际仍是 ask）或反之——后者意味着**未确认就自动写盘或执行**，是本协议里唯一会让「一次点击」改写文件而不留问句的路径 |
 | **I16** | ★ **v7 增补**：**core→gui** 的 `checkpoint` 消息（gui→core 请求带 `action:"rollback"` + `turn`、不带 `phase`，不在本条管辖内）`phase` ∈ {`created`, `rollback`}。`phase:"created"` 必带 `turn >= 1` 与非空 `files` 数组（每项含非空 `path` 与 `status` ∈ {`modified`,`created`}），可选 `skipped` 必须是 `[{path, reason}]`（均为非空字符串）；`phase:"rollback"` 必带流内唯一非空 `id` 与布尔 `ok`，`ok:false` 必带非空 `message`，`ok:true` 仅可在 `idle` 态发出且必带 `turn >= 1` 与非空整数数组 `revertedTurns` | 检查点与实际磁盘状态脱节、或非 idle 时修改工作区文件 |
+| **I17** | ★ **v7 增补**：`orchestrator` 消息必带 `phase` ∈ {`plan`, `execute`} 与非空字符串 `provider`、`model`；若携带 `context` / `maxOutput` / `handoffCount`，必须为非负整数 | 界面阶段指示与实际激活模型/上下文分母错位 |
 
 > ★ **I9 / I10 / I12 / I13 / I14 / I15 / I16 的适用范围**：按 `hello.protocol` 分流——I9/I10 只约束 `>= 3`，I12/I13 只约束 `>= 5`，I14 只约束 `>= 6`，I15/I16 只约束 `>= 7`。v1/v2/v3/v4 夹具**早于**
 > `client_id` / `workspace` / `agent` / `job` / `mode` 存在，对它们施加这些义务就是把历史记录判成违规。`validate.py` 按 `hello.protocol` 分流，不是按文件名或目录名。
@@ -942,6 +957,8 @@ face ⇒ 字重与基线与旁边文字对不上，**比原样更难看**。⇒ 
 | `fixtures/checkpoint/checkpoint-session.jsonl` | ★ **v7 检查点正向基线**（`protocol:7`，`caps` 含 `checkpoints`）：两轮写文件各一条 `checkpoint created`（含 diff）+ 一条 `rollback ok:true`。用途：Diff 审阅抽屉与 `--checkpoint-probe` 的读数基线 |
 | `fixtures/hostile/checkpoint-bad-ack.jsonl` | ★ **v7 / I16 负向**：`rollback ok:true` 出现在 `running` 态 + `id` 重复 + `ok` 为字符串 + `ok:false` 缺 `message` |
 | `fixtures/hostile/user-images-too-many.jsonl` | ★ **v7 / I9 负向**：`kind:"user"` 的 `images` 有 5 项，超过「最多 4 张」 |
+| `fixtures/orchestrator/plan-execute-session.jsonl` | ★ **v7 双模型编排正向基线**（`protocol:7`，`caps` 含 `orchestrator`）：`handoff_to_executor` → `orchestrator(execute)` → `request_replan` → `orchestrator(plan)` → `handoff_to_executor` → `orchestrator(execute)`。用途：`--orchestrator-probe` 的读数基线 |
+| `fixtures/hostile/orchestrator-bad-phase.jsonl` | ★ **v7 / I17 负向**：`orchestrator` 携带非法 `phase:"review"`、空 `model:""` 与负 `handoffCount:-1` |
 
 **否定型断言必须配正对照**：先用 `demo-session.jsonl` 证明路径通，再用 hostile 目录证明失败被**显式**暴露。
 

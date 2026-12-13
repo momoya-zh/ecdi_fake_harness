@@ -510,6 +510,9 @@ bool HarnessApp::ResumeSession(Session& s) {
     if (m_appConfig.allowReadOnlyCmds && args.find("--allow-readonly-commands") == std::string::npos) {
         args += " --allow-readonly-commands";
     }
+    if (args.find("--orchestrator") == std::string::npos) {
+        AppendOrchestratorArgs(args);
+    }
     if (!args.empty()) args += " ";
     args += "--resume " + s.sessionId;
     if (!s.workspacePath.empty()) {

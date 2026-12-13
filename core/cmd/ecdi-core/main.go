@@ -92,6 +92,15 @@ func main() {
 	mcpEnv := flag.String("mcp-env", mcpEnvInherit, "MCP stdio 子进程环境：inherit（继承并剔除密钥，默认）| minimal（只留白名单）")
 	mcpRespawn := flag.Bool("mcp-respawn", true, "MCP stdio 服务崩溃后按需自动重启（每会话每服务上限 3 次）")
 	mcpTimeout := flag.Duration("mcp-timeout", defaultMCPCallTimeout, "单个 MCP 工具调用的默认墙钟上限（0 表示无上限）")
+	orchEnabled := flag.Bool("orchestrator", false, "启用双模型规划-实施编排器（Planner 只读规划 + Executor 实施）")
+	orchApproval := flag.String("orchestrator-approval", orchApprovalAuto, "编排交接审批模式：auto（自动交接）/ ask（先弹方案确认卡）")
+	orchMaxHandoffs := flag.Int("orchestrator-max-handoffs", orchDefaultMaxHandoffs, "单回合内最大阶段交接次数上限（>=1）")
+	execProviderID := flag.String("executor-provider-id", "", "实施模型所属提供商 ID（缺省沿用主提供商）")
+	execModel := flag.String("executor-model", "", "实施模型名（开启 --orchestrator 时必填）")
+	execContext := flag.Int("executor-context", 0, "实施模型上下文容量（token）；0 = 未知")
+	execMaxOutput := flag.Int("executor-max-output", 0, "实施模型 max_tokens；0 = 端点默认")
+	execThinkingStyle := flag.String("executor-thinking-style", "", "实施模型思考协议风格")
+	execThinkingEffort := flag.String("executor-thinking-effort", "", "实施模型思考强度")
 	flag.Parse()
 
 	driver := strings.ToLower(strings.TrimSpace(*provider))
@@ -253,14 +262,78 @@ func main() {
 	if driver == llmDriverScript && strings.TrimSpace(*model) == "" {
 		*model = "script-" + scenario
 	}
-	s, err := newSession(
-		llmConfig{Driver: driver, APIFormat: normAPIFormat, Script: scenario, BaseURL: *baseURL, Model: *model, Key: secret,
-			ProviderID: *providerID, Context: *contextTokens, MaxOutput: *maxOutput,
-			ThinkingStyle: *thinkingStyle, ThinkingEffort: *thinkingEffort},
+	primaryCfg := llmConfig{Driver: driver, APIFormat: normAPIFormat, Script: scenario, BaseURL: *baseURL, Model: *model, Key: secret,
+		ProviderID: *providerID, Context: *contextTokens, MaxOutput: *maxOutput,
+		ThinkingStyle: *thinkingStyle, ThinkingEffort: *thinkingEffort}
+
+	var ocfg orchConfig
+	if *orchEnabled {
+		appMode := strings.ToLower(strings.TrimSpace(*orchApproval))
+		if !validOrchApproval(appMode) {
+			fmt.Fprintf(os.Stderr, "[ecdi-core] 未知 --orchestrator-approval=%q（只认 auto / ask）\n", *orchApproval)
+			os.Exit(2)
+		}
+		if *orchMaxHandoffs < 1 {
+			fmt.Fprintf(os.Stderr, "[ecdi-core] --orchestrator-max-handoffs 必须 >= 1（got %d）\n", *orchMaxHandoffs)
+			os.Exit(2)
+		}
+		exModel := strings.TrimSpace(*execModel)
+		if exModel == "" {
+			fmt.Fprintf(os.Stderr, "[ecdi-core] 开启 --orchestrator 时必须指定 --executor-model\n")
+			os.Exit(2)
+		}
+		exProvID := strings.TrimSpace(*execProviderID)
+		var exCfg llmConfig
+		if exProvID == "" || exProvID == primaryCfg.ProviderID {
+			exCfg = primaryCfg
+			if exProvID != "" {
+				exCfg.ProviderID = exProvID
+			}
+		} else if pc, ok := providerEnv[exProvID]; ok {
+			exCfg = pc
+			exCfg.Driver = driver
+			exCfg.ProviderID = exProvID
+		} else {
+			san := sanitizeProviderID(exProvID)
+			found := false
+			for id, cand := range providerEnv {
+				if sanitizeProviderID(id) == san {
+					exCfg = cand
+					exCfg.Driver = driver
+					exCfg.ProviderID = id
+					found = true
+					break
+				}
+			}
+			if !found {
+				fmt.Fprintf(os.Stderr, "[ecdi-core] 未找到 --executor-provider-id=%q 对应的提供商环境变量配置\n", exProvID)
+				os.Exit(2)
+			}
+		}
+		exCfg.Model = exModel
+		exCfg.Context = *execContext
+		exCfg.MaxOutput = *execMaxOutput
+		exCfg.ThinkingStyle = strings.TrimSpace(*execThinkingStyle)
+		exCfg.ThinkingEffort = strings.TrimSpace(*execThinkingEffort)
+		if exCfg.Driver == llmDriverOpenAI && (strings.TrimSpace(exCfg.BaseURL) == "" || strings.TrimSpace(exCfg.Key) == "") {
+			fmt.Fprintf(os.Stderr, "[ecdi-core] 实施模型提供商 %q 缺少 BaseURL 或 API Key\n", exCfg.ProviderID)
+			os.Exit(2)
+		}
+		ocfg = orchConfig{
+			enabled:     true,
+			approval:    appMode,
+			maxHandoffs: *orchMaxHandoffs,
+			executor:    exCfg,
+		}
+	}
+
+	s, err := newSessionWithOrch(
+		primaryCfg,
 		strings.Split(*allowTools, ","), providerEnv, *resumeID, *sessionID, *workspace, *globalMemory, *failSummarize,
 		agentOpts{on: *agents, maxParallel: *maxAgents, maxTurns: *agentMaxTurns, timeout: *agentTimeout},
 		*mcpConfig, *mcpTimeout,
 		permConfig{mode: *permissionMode, autoReadOnlyCmds: *autoReadOnlyCmds},
+		ocfg,
 		lines, &curState, logf, os.Stdout)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[ecdi-core] %v\n", err)

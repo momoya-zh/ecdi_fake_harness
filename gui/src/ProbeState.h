@@ -139,6 +139,8 @@ struct ProbeState {
 
     std::vector<MdProbeRec> checkpointProbeLog;
     bool checkpointProbeDone = false;
+    std::vector<MdProbeRec> orchestratorProbeLog;
+    bool orchestratorProbeDone = false;
 
     std::vector<PersistProbeRec> persistProbeLog;
     bool persistProbeDone = false;

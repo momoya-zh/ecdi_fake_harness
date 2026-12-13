@@ -151,6 +151,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
             options.previewProbe = true;    // ★ P4 Phase I：路径可点 + 只读预览判据
         } else if (arg == L"--checkpoint-probe") {
             options.checkpointProbe = true; // ★ v7 增补：Diff 审阅抽屉 + 检查点判据
+        } else if (arg == L"--orchestrator-probe") {
+            options.orchestratorProbe = true; // ★ v7 增补：双模型编排器判据
         } else if (arg == L"--persist-probe") {
             options.persistProbe = true;    // ★ 会话持久化与启动恢复判据
         } else if (arg == L"--table-probe") {

@@ -70,6 +70,8 @@ type session struct {
 
 	// ── P3：模型与工具 ──────────────────────────────────────────
 	llm        llmStreamer
+	activeCfg  llmConfig
+	orch       *orchestratorState
 	allowTools map[string]bool // --allow-tools 豁免名单（运行者配置，非启发式）
 	// autoReadOnlyCmds = --allow-readonly-commands：只读命令跳过 ask（2026-12-05）。
 	// ★ 判定住 readonly.go；它只改「弹不弹窗」，不改执行路径、不改 L1 沙箱。
@@ -158,6 +160,15 @@ func newSession(cfg llmConfig, allowTools []string, providerEnv map[string]llmCo
 	mcpConfig string, mcpTimeout time.Duration, perm permConfig,
 	in <-chan wire.StampedLine, stc *atomic.Int32, log func(string, ...any),
 	outW io.Writer) (*session, error) {
+	return newSessionWithOrch(cfg, allowTools, providerEnv, resumeID, sessionID, workspace,
+		globalMemory, failSummarize, ag, mcpConfig, mcpTimeout, perm, orchConfig{}, in, stc, log, outW)
+}
+
+func newSessionWithOrch(cfg llmConfig, allowTools []string, providerEnv map[string]llmConfig,
+	resumeID, sessionID, workspace, globalMemory string, failSummarize bool, ag agentOpts,
+	mcpConfig string, mcpTimeout time.Duration, perm permConfig, ocfg orchConfig,
+	in <-chan wire.StampedLine, stc *atomic.Int32, log func(string, ...any),
+	outW io.Writer) (*session, error) {
 
 	initPerm := perm.mode
 	if !validPermissionMode(initPerm) {
@@ -167,12 +178,39 @@ func newSession(cfg llmConfig, allowTools []string, providerEnv map[string]llmCo
 	if err != nil {
 		return nil, err
 	}
+	var orchState *orchestratorState
+	if ocfg.enabled {
+		execStream, err := newLLMStreamer(ocfg.executor, log)
+		if err != nil {
+			return nil, fmt.Errorf("初始化实施模型失败: %w", err)
+		}
+		appMode := ocfg.approval
+		if !validOrchApproval(appMode) {
+			appMode = orchApprovalAuto
+		}
+		maxH := ocfg.maxHandoffs
+		if maxH < 1 {
+			maxH = orchDefaultMaxHandoffs
+		}
+		orchState = &orchestratorState{
+			enabled:     true,
+			phase:       orchPhasePlan,
+			approval:    appMode,
+			maxHandoffs: maxH,
+			plannerCfg:  cfg,
+			plannerLLM:  stream,
+			executorCfg: ocfg.executor,
+			executorLLM: execStream,
+		}
+	}
 	s := &session{
 		in:               in,
 		out:              wire.NewOut(outW, false),
 		log:              log,
 		stc:              stc,
 		llm:              stream,
+		activeCfg:        cfg,
+		orch:             orchState,
 		allowTools:       map[string]bool{},
 		autoReadOnlyCmds: perm.autoReadOnlyCmds,
 		permissionMode:   initPerm,
@@ -310,6 +348,9 @@ func newSession(cfg llmConfig, allowTools []string, providerEnv map[string]llmCo
 	if s.agents.on {
 		caps = append(caps, "agents")
 	}
+	if s.orch != nil && s.orch.enabled {
+		caps = append(caps, "orchestrator")
+	}
 	// ★ mcp 状态快照（2026-11-06）：启动期一次性快照，随 hello 下发。
 	//   ★ caps.mcp 的含义不变：**已注册 ≥1 个外部工具**（GUI 据此知道工具表里有
 	//     外部工具）；而 hello.mcp 只要**发现/尝试过配置**就发——全失败/全禁用
@@ -331,6 +372,9 @@ func newSession(cfg llmConfig, allowTools []string, providerEnv map[string]llmCo
 	}
 	if s.memResult != nil && len(s.memResult.Files) > 0 {
 		hello["memories"] = s.memResult.Files
+	}
+	if orchPayload := s.orchestratorHelloPayload(); orchPayload != nil {
+		hello["orchestrator"] = orchPayload
 	}
 	s.emit(hello)
 	s.log("hello sent (seq=%d, session=%s); initial workspace: %s; model=%s", s.out.Seq()-1, s.sessionID, s.cwd, cfg.Model)
@@ -558,6 +602,12 @@ func (s *session) handlePromptWithImages(text, clientID string, imagePaths []str
 	}
 
 	s.turn++
+	if s.orch != nil && s.orch.enabled {
+		s.orch.handoffCount = 0
+		if s.orch.phase != orchPhasePlan {
+			s.switchOrchestratorPhase(orchPhasePlan, "新回合进入规划阶段")
+		}
+	}
 	s.checkpoints.beginTurn(s.turn, clipRunes(strings.TrimSpace(text), 80))
 	s.setState(wire.StateRunning)
 	s.ensureCtxWriter()
@@ -753,6 +803,16 @@ func (l *turnListener) drain() []wire.StampedLine {
 // ★ plan 档（协议 v7）：只读规划——裁剪掉 write_file / edit_file / run_command 与外部 MCP。
 func (s *session) toolDefs() []toolDef {
 	defs := toolDefsFor(s.agents.on, 0)
+	if s.inOrchestratorPlan() {
+		filtered := make([]toolDef, 0, len(defs)+1)
+		for _, d := range defs {
+			if !isPlanBlockedTool(d.Name) {
+				filtered = append(filtered, d)
+			}
+		}
+		filtered = append(filtered, handoffToExecutorToolDef())
+		return filtered
+	}
 	if s.permissionMode == permissionPlan {
 		filtered := make([]toolDef, 0, len(defs)+1)
 		for _, d := range defs {
@@ -765,6 +825,9 @@ func (s *session) toolDefs() []toolDef {
 	}
 	if s.mcp != nil {
 		defs = append(defs, s.mcp.ToolDefs()...)
+	}
+	if s.inOrchestratorExecute() {
+		defs = append(defs, requestReplanToolDef())
 	}
 	return defs
 }
@@ -867,6 +930,7 @@ func (s *session) chatLoop(turnCtx context.Context, answerCh chan wire.GuiMsg) b
 			ReasoningContent:   asstReasoning.String(),
 			ReasoningSignature: reasoningSig,
 			RedactedThinking:   redactedThinking,
+			ModelTag:           s.activeModelTag(),
 			ToolCalls:          apiCalls,
 		})
 		if s.ctxWriter != nil {
@@ -1295,7 +1359,132 @@ func (s *session) runToolCall(turnCtx context.Context, c aggregatedCall, answerC
 		return
 	}
 
-	planBlocked := s.permissionMode == permissionPlan && isPlanBlockedTool(c.Name)
+	if c.Name == "handoff_to_executor" {
+		var res toolResult
+		var summary string
+		if !s.inOrchestratorPlan() {
+			res = toolResult{
+				OK:     false,
+				Output: "handoff_to_executor 仅在双模型编排器的规划阶段（plan）下可用。",
+			}
+			summary = "阶段不符"
+		} else if s.orch.handoffCount >= s.orch.maxHandoffs {
+			res = toolResult{
+				OK:     false,
+				Output: fmt.Sprintf("本回合阶段交接次数已达上限（%d 次），请直接向用户总结当前结果或说明阻塞。", s.orch.maxHandoffs),
+			}
+			summary = "交接达上限"
+		} else if req, err := parseHandoffArgs(argsMap); err != nil {
+			res = toolResult{OK: false, Output: "handoff_to_executor 参数无效：" + err.Error()}
+			summary = "参数无效"
+		} else {
+			needApproval := s.orch.approval == orchApprovalAsk || req.RequireApproval || s.permissionMode == permissionPlan
+			if needApproval {
+				autoOK, _ := autoSandboxReady()
+				opts := buildProposePlanOptions(req.RecommendedMode, autoOK)
+				askID, ans, canceled := s.askPlan(turnCtx, proposePlanReq{
+					Title:           req.Title,
+					Plan:            req.Plan,
+					RecommendedMode: req.RecommendedMode,
+				}, opts, answerCh)
+				if canceled || turnCtx.Err() != nil {
+					res = toolResult{OK: false, Output: "（用户取消）"}
+					summary = "已取消"
+				} else if targetMode, approved := resolvePlanApprovalMode(ans.Choice); approved {
+					if targetMode == permissionAuto {
+						if ok, why := autoSandboxReady(); !ok {
+							res = toolResult{OK: false, Output: "无法切换到 auto 模式：" + why + "。当前仍处于规划阶段，请改选 edit 或 ask。"}
+							summary = "切换失败"
+						} else {
+							if s.permissionMode != targetMode {
+								s.permissionMode = targetMode
+								s.emit(map[string]any{"t": "mode", "id": "plan-" + askID, "askId": askID, "ok": true, "mode": targetMode})
+							}
+							s.orch.handoffCount++
+							s.switchOrchestratorPhase(orchPhaseExecute, req.Title)
+							res = toolResult{OK: true, Output: fmt.Sprintf("用户已批准实施计划（权限模式：%s），已切换为实施模型（%s）。请严格按计划实施并验证。", targetMode, s.activeCfg.Model)}
+							summary = "已交接实施"
+						}
+					} else {
+						if s.permissionMode != targetMode {
+							s.permissionMode = targetMode
+							s.emit(map[string]any{"t": "mode", "id": "plan-" + askID, "askId": askID, "ok": true, "mode": targetMode})
+						}
+						s.orch.handoffCount++
+						s.switchOrchestratorPhase(orchPhaseExecute, req.Title)
+						res = toolResult{OK: true, Output: fmt.Sprintf("用户已批准实施计划（权限模式：%s），已切换为实施模型（%s）。请严格按计划实施并验证。", targetMode, s.activeCfg.Model)}
+						summary = "已交接实施"
+					}
+				} else {
+					res, summary = formatProposePlanResult(false, "", ans)
+				}
+			} else {
+				s.orch.handoffCount++
+				s.switchOrchestratorPhase(orchPhaseExecute, req.Title)
+				res = toolResult{OK: true, Output: fmt.Sprintf("已将实施计划交接给实施模型（%s）。请严格按上述计划实施并验证；若遇前置假设不成立或连续两次验证失败，请调用 request_replan 退回规划模型。", s.activeCfg.Model)}
+				summary = "已交接实施"
+			}
+		}
+		resultID := s.nextBlockID()
+		s.emit(map[string]any{"t": "block_start", "id": resultID, "kind": "tool_result", "for": callID})
+		s.emit(map[string]any{"t": "delta", "id": resultID, "text": res.Output})
+		s.emit(map[string]any{"t": "block_end", "id": resultID, "ok": res.OK})
+		s.emit(map[string]any{"t": "block_end", "id": callID, "ok": res.OK, "summary": summary})
+		s.history = append(s.history, chatMessage{Role: "tool", ToolCallID: c.ID, Content: res.Output})
+		if s.ctxWriter != nil {
+			_ = s.ctxWriter.AppendMsg(contextlog.Message{Role: "tool", Content: res.Output, ToolCallID: c.ID})
+		}
+		return
+	}
+
+	if c.Name == "request_replan" {
+		var res toolResult
+		var summary string
+		if !s.inOrchestratorExecute() {
+			res = toolResult{
+				OK:     false,
+				Output: "request_replan 仅在双模型编排器的实施阶段（execute）下可用。",
+			}
+			summary = "阶段不符"
+		} else if s.orch.handoffCount >= s.orch.maxHandoffs {
+			res = toolResult{
+				OK:     false,
+				Output: fmt.Sprintf("本回合阶段交接次数已达上限（%d 次），无法继续退回重规划，请向用户说明当前进展与阻塞。", s.orch.maxHandoffs),
+			}
+			summary = "交接达上限"
+		} else if req, err := parseReplanArgs(argsMap); err != nil {
+			res = toolResult{OK: false, Output: "request_replan 参数无效：" + err.Error()}
+			summary = "参数无效"
+		} else {
+			s.orch.handoffCount++
+			s.switchOrchestratorPhase(orchPhasePlan, req.Reason)
+			var sb strings.Builder
+			fmt.Fprintf(&sb, "实施模型已退回规划模型（%s）复核。\n原因：%s", s.activeCfg.Model, req.Reason)
+			if req.Completed != "" {
+				sb.WriteString("\n已完成：")
+				sb.WriteString(req.Completed)
+			}
+			if req.Blocker != "" {
+				sb.WriteString("\n阻塞：")
+				sb.WriteString(req.Blocker)
+			}
+			sb.WriteString("\n请复核现状并给出修订后的方案，随后调用 handoff_to_executor 重新交接，或直接向用户说明结论。")
+			res = toolResult{OK: true, Output: sb.String()}
+			summary = "已退回规划"
+		}
+		resultID := s.nextBlockID()
+		s.emit(map[string]any{"t": "block_start", "id": resultID, "kind": "tool_result", "for": callID})
+		s.emit(map[string]any{"t": "delta", "id": resultID, "text": res.Output})
+		s.emit(map[string]any{"t": "block_end", "id": resultID, "ok": res.OK})
+		s.emit(map[string]any{"t": "block_end", "id": callID, "ok": res.OK, "summary": summary})
+		s.history = append(s.history, chatMessage{Role: "tool", ToolCallID: c.ID, Content: res.Output})
+		if s.ctxWriter != nil {
+			_ = s.ctxWriter.AppendMsg(contextlog.Message{Role: "tool", Content: res.Output, ToolCallID: c.ID})
+		}
+		return
+	}
+
+	planBlocked := (s.permissionMode == permissionPlan || s.inOrchestratorPlan()) && isPlanBlockedTool(c.Name)
 	if !planBlocked && c.Name == "web_fetch" {
 		if _, preErr := parseWebFetchArgs(argsMap); preErr != nil {
 			res := toolResult{OK: false, Output: "web_fetch 拒绝执行：" + preErr.Error()}
@@ -2325,11 +2514,21 @@ func (s *session) renderRequest() ([]chatMessage, maskStats) {
 	if len(s.rollbackNotes) > 0 {
 		sys += "\n[用户已撤销的文件变更] " + strings.Join(s.rollbackNotes, "；")
 	}
+	if s.inOrchestratorPlan() {
+		sys += "\n[双模型编排 · 规划阶段（Planner）] 你负责只读调研与方案设计。纯问答或无需改动的请求请直接回答用户；" +
+			"需要改动工作区或执行命令时，先用只读工具摸清现状，再调用 handoff_to_executor 提交完整实施计划并交接给实施模型；" +
+			"若收到实施模型的 request_replan 退回，请复核阻塞后修订计划并重新交接，或向用户说明无法继续的原因。"
+	} else if s.inOrchestratorExecute() {
+		sys += "\n[双模型编排 · 实施阶段（Executor）] 你负责严格按规划模型交接的计划实施与验证。" +
+			"若发现前置假设不成立、连续两次验证失败或需要调整整体方案，请调用 request_replan 退回规划模型复核；" +
+			"实施并验证通过后直接向用户汇报结果。"
+	}
 	hist := s.history
 	var stats maskStats
 	if s.maskOn && s.maskKeep > 0 {
 		hist, stats = maskHistory(s.history, s.maskKeep)
 	}
+	hist = sanitizeHistoryForModel(hist, s.activeModelTag())
 	msgs := make([]chatMessage, 0, len(hist)+1)
 	msgs = append(msgs, chatMessage{Role: "system", Content: sys})
 	return append(msgs, hist...), stats
@@ -2503,6 +2702,14 @@ func (s *session) handleModelSwitch(msg wire.GuiMsg, arrived wire.State) {
 		return
 	}
 	s.llm = stream
+	s.activeCfg = pc
+	if s.orch != nil && s.orch.enabled {
+		s.orch.plannerCfg = pc
+		s.orch.plannerLLM = stream
+		if s.orch.phase != orchPhasePlan {
+			s.orch.phase = orchPhasePlan
+		}
+	}
 
 	// 换模型 = 换 tokenizer + 换分母：折叠档位重新按新窗口评估，
 	// 估算锚点立即失效（折叠可逆是选 B 的核心理由：切到大窗口能再用回原文）。

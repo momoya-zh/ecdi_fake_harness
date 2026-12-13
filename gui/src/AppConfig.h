@@ -102,6 +102,11 @@ struct AppConfig {
     bool allowReadOnlyCmds = false;
     // ★ v6 增补：运行中次级折叠默认模式（"b1"=当前步展开、已完成收起；"b2"=连当前步也收起）。
     std::string liveStepFold = "b1";
+    // ★ v6 增补（双模型编排器）：规划模型使用当前激活提供商+模型，实施模型由此三项指定。
+    bool orchestratorEnabled = false;
+    std::string orchestratorApproval = "auto";  // "auto" | "ask"
+    std::string executorProviderId;
+    std::string executorModel;
 
     // ── 布局与窗口尺寸记忆 ──
     //   ★ 2026-11-01（收口「太空」）：默认值从 1360×860 收到 1180×800。

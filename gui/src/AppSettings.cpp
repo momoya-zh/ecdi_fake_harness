@@ -393,8 +393,45 @@ bool HarnessApp::TryAutoConnectFromConfig() {
     if (m_appConfig.allowReadOnlyCmds) {
         m_options.coreArgs += " --allow-readonly-commands";
     }
+    AppendOrchestratorArgs(m_options.coreArgs);
     m_options.fixtureName = def->ActiveModelName() + " (live)";
     return true;
+}
+
+void HarnessApp::AppendOrchestratorArgs(std::string& args) const {
+    if (!m_appConfig.orchestratorEnabled ||
+        m_appConfig.executorProviderId.empty() ||
+        m_appConfig.executorModel.empty()) {
+        return;
+    }
+    const ProviderConfig* execProv = m_appConfig.Find(m_appConfig.executorProviderId);
+    if (!execProv) return;
+    const ModelConfig* execModel = nullptr;
+    for (const auto& m : execProv->models) {
+        if (m.name == m_appConfig.executorModel) {
+            execModel = &m;
+            break;
+        }
+    }
+    if (!args.empty()) args += " ";
+    args += "--orchestrator --orchestrator-approval=" +
+            ((m_appConfig.orchestratorApproval == "ask") ? std::string("ask") : std::string("auto")) +
+            " --executor-provider-id=" + execProv->id +
+            " --executor-model=" + m_appConfig.executorModel;
+    if (execModel) {
+        if (execModel->context > 0) {
+            args += " --executor-context=" + std::to_string(execModel->context);
+        }
+        if (execModel->maxOutput > 0) {
+            args += " --executor-max-output=" + std::to_string(execModel->maxOutput);
+        }
+        if (!execModel->thinkingStyle.empty()) {
+            args += " --executor-thinking-style=" + execModel->thinkingStyle;
+        }
+        if (!execModel->thinkingEffort.empty()) {
+            args += " --executor-thinking-effort=" + execModel->thinkingEffort;
+        }
+    }
 }
 
 // 打开设置面板（**唯一入口**）：预填非秘密字段 + 打开浮层。
@@ -450,6 +487,19 @@ void HarnessApp::OpenSettingsPanel() {
             }
             if (m_hud.settingsLiveStepFold) {
                 m_hud.settingsLiveStepFold->SetText(m_appConfig.liveStepFold);
+            }
+            if (m_hud.settingsOrchestratorEnabled) {
+                m_hud.settingsOrchestratorEnabled->SetText(m_appConfig.orchestratorEnabled ? "on" : "off");
+            }
+            if (m_hud.settingsOrchestratorApproval) {
+                m_hud.settingsOrchestratorApproval->SetText(m_appConfig.orchestratorApproval);
+            }
+            if (m_hud.settingsExecutorTarget) {
+                std::string target;
+                if (!m_appConfig.executorProviderId.empty() && !m_appConfig.executorModel.empty()) {
+                    target = m_appConfig.executorProviderId + "/" + m_appConfig.executorModel;
+                }
+                m_hud.settingsExecutorTarget->SetText(target);
             }
             RebuildSettingsProviderList();
         }
@@ -512,6 +562,38 @@ void HarnessApp::OnSettingsSave() {
     if (liveStepFold.empty()) liveStepFold = "b1";
     if (liveStepFold != "b1" && liveStepFold != "b2") {
         setHint("运行中次级折叠只认 b1 或 b2", kErrorDark);
+        return;
+    }
+    std::string orchText = TrimCopy(
+        m_hud.settingsOrchestratorEnabled ? m_hud.settingsOrchestratorEnabled->GetText() : std::string());
+    if (orchText.empty()) orchText = "off";
+    if (orchText != "off" && orchText != "on") {
+        setHint("双模型编排开关只认 off 或 on", kErrorDark);
+        return;
+    }
+    const bool orchEnabled = (orchText == "on");
+    std::string orchApproval = TrimCopy(
+        m_hud.settingsOrchestratorApproval ? m_hud.settingsOrchestratorApproval->GetText() : std::string());
+    if (orchApproval.empty()) orchApproval = "auto";
+    if (orchApproval != "auto" && orchApproval != "ask") {
+        setHint("编排交接审批只认 auto 或 ask", kErrorDark);
+        return;
+    }
+    std::string execTarget = TrimCopy(
+        m_hud.settingsExecutorTarget ? m_hud.settingsExecutorTarget->GetText() : std::string());
+    std::string execProvId;
+    std::string execModelName;
+    if (!execTarget.empty()) {
+        const size_t slash = execTarget.find('/');
+        if (slash == std::string::npos || slash == 0 || slash + 1 >= execTarget.size()) {
+            setHint("实施模型格式必须为 提供商ID/模型名", kErrorDark);
+            return;
+        }
+        execProvId = TrimCopy(execTarget.substr(0, slash));
+        execModelName = TrimCopy(execTarget.substr(slash + 1));
+    }
+    if (orchEnabled && (execProvId.empty() || execModelName.empty())) {
+        setHint("开启双模型编排时必须填写实施模型（格式：提供商ID/模型名）", kErrorDark);
         return;
     }
     if (baseUrl.empty() || model.empty()) {
@@ -717,9 +799,18 @@ void HarnessApp::OnSettingsSave() {
         m_providerKeys[providerId] = envKey;
     }
     if (!oldId.empty()) m_providerKeys.erase(oldId);
+    const bool orchChanged =
+        (m_appConfig.orchestratorEnabled != orchEnabled) ||
+        (m_appConfig.orchestratorApproval != orchApproval) ||
+        (m_appConfig.executorProviderId != execProvId) ||
+        (m_appConfig.executorModel != execModelName);
     m_appConfig.permissionMode = permissionMode;
     m_appConfig.allowReadOnlyCmds = (allowReadOnlyText == "on");
     m_appConfig.liveStepFold = liveStepFold;
+    m_appConfig.orchestratorEnabled = orchEnabled;
+    m_appConfig.orchestratorApproval = orchApproval;
+    m_appConfig.executorProviderId = execProvId;
+    m_appConfig.executorModel = execModelName;
     if (m_sess) {
         m_sess->liveStepFold = m_appConfig.liveStepFold;
         m_foldDirty = true;
@@ -796,6 +887,7 @@ void HarnessApp::OnSettingsSave() {
         if (m_appConfig.allowReadOnlyCmds) {
             m_options.coreArgs += " --allow-readonly-commands";
         }
+        AppendOrchestratorArgs(m_options.coreArgs);
     };
     const bool hasLive = m_sess && m_sess->originKind == "live" && m_sess->writer;
     // ★ 改名后**不能**走热切换：core 的提供商注册表在 spawn 时按 id 建好，
@@ -803,7 +895,7 @@ void HarnessApp::OnSettingsSave() {
     //   （新 core 用新 id 起）——规格 9.5.3 第 5 步的「按 cap 决定」在这里
     //   由"改名"直接决定，不看 cap。
     const bool liveOnRenamed = !oldId.empty() && m_sess && m_sess->providerId == oldId;
-    if (hasLive && m_sess->hasModelCap && !liveOnRenamed && !keyChanged && !providerTransportChanged) {
+    if (hasLive && m_sess->hasModelCap && !liveOnRenamed && !keyChanged && !providerTransportChanged && !orchChanged) {
         rebuildCoreArgs();
         auto keyIt = m_providerKeys.find(providerId);
         if (keyIt != m_providerKeys.end()) {
@@ -818,7 +910,7 @@ void HarnessApp::OnSettingsSave() {
         RequestModelSwitch(providerId, model);
         return;
     }
-    if (hasLive && !m_sess->hasModelCap && !liveOnRenamed && !keyChanged && !providerTransportChanged) {
+    if (hasLive && !m_sess->hasModelCap && !liveOnRenamed && !keyChanged && !providerTransportChanged && !orchChanged) {
         rebuildCoreArgs();
         setHint(keyFromEnv
                     ? "已保存；core 不支持热切换，重启后生效（key 来自环境变量）"
@@ -1273,6 +1365,10 @@ void HarnessApp::UpdateModelChip() {
         text = ClampDisplay(ProviderDisplayLabel(m_sess->providerId), 18);
     } else {
         text = ClampDisplay(m_sess->modelName, 22);
+    }
+    if (m_sess->hasOrchestratorCap && m_sess->orchestratorEnabled && !m_sess->orchestratorPhase.empty()) {
+        const std::string prefix = (m_sess->orchestratorPhase == "execute") ? "[实施] " : "[规划] ";
+        text = prefix + text;
     }
     // ★ 用量常驻（v4 分母 ctxCapacity——P3.6 只写不读的接线在这里补上）：
     //   分子与右栏百分比同口径（usageIn）。
