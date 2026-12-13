@@ -241,6 +241,8 @@ bool AppConfig::Load(std::string& error) {
     if (const auto* oa = root.Find("orchestratorApproval"); oa && oa->IsString()) {
         if (oa->text == "auto" || oa->text == "ask") orchestratorApproval = oa->text;
     }
+    plannerProviderId = root.GetString("plannerProviderId");
+    plannerModel = root.GetString("plannerModel");
     executorProviderId = root.GetString("executorProviderId");
     executorModel = root.GetString("executorModel");
     if (const auto* iw = root.Find("inspectorWidth"); iw && iw->IsNumber()) {
@@ -407,6 +409,18 @@ bool AppConfig::Save(std::string& error) const {
         v.type = json::Value::Type::String;
         v.text = (orchestratorApproval == "ask") ? "ask" : "auto";
         root.object["orchestratorApproval"] = std::move(v);
+    }
+    if (!plannerProviderId.empty()) {
+        json::Value v;
+        v.type = json::Value::Type::String;
+        v.text = plannerProviderId;
+        root.object["plannerProviderId"] = std::move(v);
+    }
+    if (!plannerModel.empty()) {
+        json::Value v;
+        v.type = json::Value::Type::String;
+        v.text = plannerModel;
+        root.object["plannerModel"] = std::move(v);
     }
     if (!executorProviderId.empty()) {
         json::Value v;

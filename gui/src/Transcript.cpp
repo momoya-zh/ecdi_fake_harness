@@ -222,7 +222,7 @@ bool Transcript::OnLine(const std::string& jsonLine, std::string& error) {
     //   被计成 unknownTypes（那会在 I5 通知里把正常 v6 流报成"未知类型"）。
     static const char* kKnown[] = {"hello", "state", "block_start", "delta", "block_end",
                                    "ask", "usage", "error", "workspace", "bye", "model", "agent",
-                                   "job", "mode", "checkpoint"};
+                                   "job", "mode", "checkpoint", "orchestrator"};
     bool known = false;
     for (const char* k : kKnown) known = known || (t == k);
     if (!known) {

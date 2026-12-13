@@ -233,6 +233,7 @@ void HarnessApp::Relayout() {
     SyncAgentTaskBanner(canvasX0, innerW0, y);
     // ★ v5：改成**带下标**的遍历，唯一目的是让竖线能看一眼"下一行是不是同一个代理"
     //   （见下方 gutter 高度）。行数 O(n)，多一次比较不改变复杂度。
+    const auto now = std::chrono::steady_clock::now();
     for (size_t rowIdx = 0; rowIdx < m_sess->rows.size(); ++rowIdx) {
         RowRec& r = m_sess->rows[rowIdx];
         r.tabHidden = IsRowHiddenByAgentTab(r);
@@ -288,6 +289,20 @@ void HarnessApp::Relayout() {
         // ★★ P0 Step 1 & Step 3: Row-level layout cache + lazy collapsed measurement.
         //   When neither row content nor column width changed, skip all text measurements
         //   and SetSize calls, updating only vertical placement `y` and gutter continuation.
+        if (r.bodyAnimUntil.time_since_epoch().count() != 0 && now >= r.bodyAnimUntil) {
+            r.bodyAnimUntil = {};
+        }
+        const bool bodyAnimIdle = (r.bodyAnimUntil.time_since_epoch().count() == 0);
+        if (r.body && r.expanded && bodyAnimIdle) {
+            const int expectedBodyW = innerW - 2 * kRowPadX;
+            if (r.body->GetY() != 2 + kHeaderH + 2 ||
+                r.body->GetWidth() != expectedBodyW ||
+                r.body->GetHeight() != r.bodyH ||
+                !r.body->IsExpanded() ||
+                (r.body->GetContent() && !r.body->GetContent()->IsVisible())) {
+                r.layoutDirty = true;
+            }
+        }
         if (!r.layoutDirty && r.lastLayoutW == innerW) {
             rowH = r.cachedRowH;
             if (r.panel) {
@@ -447,12 +462,20 @@ void HarnessApp::Relayout() {
                     }
                 }
                 if (r.body) {
-                    if ((r.expanded || r.ask) && (r.lastBodyW != bodyW || r.lastBodyH != bodyH)) {
+                    r.body->SetPosition(kRowPadX, 2 + kHeaderH + 2);
+                    if (r.expanded && bodyAnimIdle && !r.body->IsExpanded()) {
+                        r.body->SetExpanded(true);
+                    }
+                    const bool needBodySync =
+                        (r.expanded || r.ask) &&
+                        (r.lastBodyW != bodyW || r.lastBodyH != bodyH ||
+                         (r.expanded && bodyAnimIdle &&
+                          (r.body->GetWidth() != bodyW || r.body->GetHeight() != bodyH)));
+                    if (needBodySync) {
                         r.lastBodyW = bodyW;
                         r.lastBodyH = bodyH;
                         r.body->SetSize(bodyW, bodyH);
                     }
-                    r.body->SetPosition(kRowPadX, 2 + kHeaderH + 2);
                 }
                 rowH = 2 + kHeaderH + 2 + (r.expanded ? bodyH : 0);
                 if (r.accentRail) {

@@ -268,9 +268,17 @@ private:
         ECDI::TextBox* settingsPermissionMode = nullptr; // v6：默认权限模式（plan / ask / edit / auto）
         ECDI::TextBox* settingsAllowReadOnlyCmds = nullptr; // v6：只读 git 命令自动放行（off / on）
         ECDI::TextBox* settingsLiveStepFold = nullptr;      // v6：运行中次级折叠（b1 / b2）
-        ECDI::TextBox* settingsOrchestratorEnabled = nullptr;  // 双模型编排开关（off / on）
-        ECDI::TextBox* settingsOrchestratorApproval = nullptr; // 编排交接审批（auto / ask）
-        ECDI::TextBox* settingsExecutorTarget = nullptr;       // 实施模型（providerId/modelName）
+        ECDI::Panel* settingsTabBar = nullptr;
+        ECDI::Button* settingsTabConn = nullptr;
+        ECDI::Button* settingsTabOrch = nullptr;
+        ECDI::ScrollView* settingsOrchSv = nullptr;
+        ECDI::Button* orchEnableOffBtn = nullptr;
+        ECDI::Button* orchEnableOnBtn = nullptr;
+        ECDI::Button* orchApprovalAutoBtn = nullptr;
+        ECDI::Button* orchApprovalAskBtn = nullptr;
+        ECDI::Label* orchPlannerSummary = nullptr;
+        ECDI::Label* orchExecutorSummary = nullptr;
+        ECDI::Panel* orchModelList = nullptr;
         ECDI::TextBox* settingsThinkingEffort = nullptr; // 默认思考开关/强度（off / on / low / medium / high）
         ECDI::Panel* settingsProviderList = nullptr; // 提供商行容器（RebuildSettingsProviderList）
         // ★★ v4 第三步（2026-10-27）：编辑目标那一家的**模型子列表**容器。
@@ -799,6 +807,7 @@ private:
         //   故 `Relayout` 保持无条件 `AutoSize()`。取证：`.scratch/probe_a2_decompose.py`。
         int lastBodyW = 0;                        // 上次下发给 body 的基准尺寸——
         int lastBodyH = 0;                        // 未变则不重发（动画期间重入会钉死动画）
+        std::chrono::steady_clock::time_point bodyAnimUntil{};
         // ★★ 0c：本行对应的时间线条目下标。与 `Session::timeline` **双向**对应关系的一半
         //   （另一半是 `timeline[i]` 的顺序）。它的用处是把**视图侧**的临场状态
         //   （展开/已答）写回**模型侧**——否则重建会把用户的操作回退掉。
@@ -1277,7 +1286,8 @@ private:
     //   ★ `orderOverride` **只供负对照**：给一组块 id 就按那组次序重建（探针用字典序
     //     喂进来，看它能不能被抓出来）。非空时**只建块行**、不建通知/问句行——
     //     那正是"只照块表重建"这个错误实现会有的样子，损失必须被看见。
-    void RebuildTranscriptView(const std::vector<std::string>* orderOverride = nullptr);
+    void RebuildTranscriptView(const std::vector<std::string>* orderOverride = nullptr,
+                               bool syncViewState = true);
     // `SyncRowViewState()`：把视图侧的临场状态写回模型（重建前必须调用）。
     //   ★ 方向是 视图→模型（用户点了展开，模型要记下）；`MaterializeRows` 是模型→视图。
     void SyncRowViewState();
@@ -1977,6 +1987,14 @@ private:
     //   必须在 tick 里做：OnClick 回调里 RemoveChild 会在 Down/Up 之间摘掉被点击的
     //   Button 自己，ForgetSubtree 连清焦点/捕获/hover ⇒ 光标卡 SIZEWE、拖拽不跟手。
     bool m_settingsListDirty = false;
+    int m_settingsTab = 0;                 // 0=连接与模型, 1=双模型编排
+    bool m_orchListDirty = false;
+    bool m_draftOrchEnabled = false;
+    std::string m_draftOrchApproval = "auto";
+    std::string m_draftPlannerProvider;
+    std::string m_draftPlannerModel;
+    std::string m_draftExecutorProvider;
+    std::string m_draftExecutorModel;
     // ★★ P4 H：模型浮窗开合（模型侧状态——重建后按它恢复，同 m_moreMenuOpen）。
     bool m_modelPopupOpen = false;
     bool m_thinkingPopupOpen = false;
@@ -2313,6 +2331,7 @@ private:
         std::string providerId;
         std::string modelName;
         bool isDup = false;
+        bool isOrchestrator = false;
     };
     std::vector<ModelPopupEntry> m_modelPopupEntries;
     int m_modelPopupSelIdx = -1;
@@ -2417,6 +2436,16 @@ private:
     void RunCheckpointProbe();
     void AppendCheckpointProbeSummary(std::string& json);
     void AppendOrchestratorArgs(std::string& args) const;
+    void SetSettingsTab(int tab);
+    void ApplySettingsTab();
+    void SyncOrchDraftFromConfig();
+    void RefreshOrchControls();
+    void RebuildSettingsOrchModelList();
+    void OnOrchestratorSave();
+    bool ResolveCoreLaunchConfig(std::string& outArgs, std::string& outApiKey,
+                                 std::string& outDisplayModel,
+                                 std::string* outInitProvId = nullptr,
+                                 std::string* outInitModel = nullptr) const;
     void RunOrchestratorProbe();
     void AppendOrchestratorProbeSummary(std::string& json);
     // ★ 2026-11-07（§3.14）：把承载 MCP 状态字段的对象（hello 的 `mcp` 子对象，

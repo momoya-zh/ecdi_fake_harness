@@ -325,3 +325,78 @@ func TestOrchestrator_ReadOnlyGuardInPlanPhase(t *testing.T) {
 		t.Fatalf("x.txt must not be created during plan phase")
 	}
 }
+
+func TestNormalizeToolCallArguments_WireSanitization(t *testing.T) {
+	truncated := `{"options":[{"key":"a","label":"unterminated`
+	msgs := []chatMessage{
+		{Role: "user", Content: "hi"},
+		{
+			Role: "assistant",
+			ToolCalls: []apiToolCall{
+				{ID: "c_valid", Type: "function", Function: funcSpec{Name: "read_file", Arguments: `{"path":"a.txt"}`}},
+				{ID: "c_empty", Type: "function", Function: funcSpec{Name: "list_dir", Arguments: "  "}},
+				{ID: "c_bad", Type: "function", Function: funcSpec{Name: "ask_user", Arguments: truncated}},
+				{ID: "c_arr", Type: "function", Function: funcSpec{Name: "grep", Arguments: `[1,2]`}},
+			},
+		},
+	}
+
+	rawChat, err := (openaiChatCodec{}).BuildPayload(llmConfig{Model: "u2-flash"}, msgs, nil)
+	if err != nil {
+		t.Fatalf("openaiChatCodec.BuildPayload: %v", err)
+	}
+	if msgs[1].ToolCalls[2].Function.Arguments != truncated {
+		t.Fatalf("BuildPayload mutated caller msgs slice")
+	}
+
+	var chatBody struct {
+		Messages []struct {
+			Role      string `json:"role"`
+			ToolCalls []struct {
+				ID       string `json:"id"`
+				Function struct {
+					Arguments string `json:"arguments"`
+				} `json:"function"`
+			} `json:"tool_calls"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(rawChat, &chatBody); err != nil {
+		t.Fatalf("unmarshal chat payload: %v", err)
+	}
+	tcs := chatBody.Messages[1].ToolCalls
+	if tcs[0].Function.Arguments != `{"path":"a.txt"}` {
+		t.Fatalf("valid arguments changed: %q", tcs[0].Function.Arguments)
+	}
+	if tcs[1].Function.Arguments != "{}" {
+		t.Fatalf("empty arguments want {}, got %q", tcs[1].Function.Arguments)
+	}
+	for _, idx := range []int{2, 3} {
+		var obj map[string]any
+		if err := json.Unmarshal([]byte(tcs[idx].Function.Arguments), &obj); err != nil || obj == nil {
+			t.Fatalf("chat tc[%d] arguments not valid JSON object: %q (err=%v)", idx, tcs[idx].Function.Arguments, err)
+		}
+	}
+
+	rawResp, err := (openaiResponsesCodec{}).BuildPayload(llmConfig{Model: "gpt-5"}, msgs, nil)
+	if err != nil {
+		t.Fatalf("openaiResponsesCodec.BuildPayload: %v", err)
+	}
+	var respBody struct {
+		Input []struct {
+			Type      string `json:"type"`
+			Arguments string `json:"arguments"`
+		} `json:"input"`
+	}
+	if err := json.Unmarshal(rawResp, &respBody); err != nil {
+		t.Fatalf("unmarshal responses payload: %v", err)
+	}
+	for _, item := range respBody.Input {
+		if item.Type != "function_call" {
+			continue
+		}
+		var obj map[string]any
+		if err := json.Unmarshal([]byte(item.Arguments), &obj); err != nil || obj == nil {
+			t.Fatalf("responses function_call arguments not valid JSON object: %q (err=%v)", item.Arguments, err)
+		}
+	}
+}

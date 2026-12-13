@@ -102,9 +102,11 @@ struct AppConfig {
     bool allowReadOnlyCmds = false;
     // ★ v6 增补：运行中次级折叠默认模式（"b1"=当前步展开、已完成收起；"b2"=连当前步也收起）。
     std::string liveStepFold = "b1";
-    // ★ v6 增补（双模型编排器）：规划模型使用当前激活提供商+模型，实施模型由此三项指定。
+    // ★ v6 增补（双模型编排器）：规划模型与实施模型均显式配置（planner* 为空时兼容回落默认提供商+激活模型）。
     bool orchestratorEnabled = false;
     std::string orchestratorApproval = "auto";  // "auto" | "ask"
+    std::string plannerProviderId;
+    std::string plannerModel;
     std::string executorProviderId;
     std::string executorModel;
 

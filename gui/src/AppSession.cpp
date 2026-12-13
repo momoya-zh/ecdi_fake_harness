@@ -229,7 +229,11 @@ HarnessApp::Session* HarnessApp::CreateSessionFromOptions(const std::string& wor
         s.originKind = "live";
         s.originPath = m_options.corePath;
         // ★ P4 H：模型名预填（hello 不带 model 字段；ack 到达前 chip 显示它）。
-        if (const ProviderConfig* def = m_appConfig.DefaultProvider()) {
+        if (m_appConfig.orchestratorEnabled && !m_appConfig.plannerProviderId.empty() &&
+            !m_appConfig.plannerModel.empty()) {
+            s.providerId = m_appConfig.plannerProviderId;
+            s.modelName = m_appConfig.plannerModel;
+        } else if (const ProviderConfig* def = m_appConfig.DefaultProvider()) {
             s.modelName = def->ActiveModelName();
         }
         if (m_sessions.empty()) {
@@ -468,7 +472,29 @@ bool HarnessApp::ResumeSession(Session& s) {
     }
 
     std::string args = m_options.coreArgs;
-    if (!m_options.sourceFromCli && !s.meta.providerId.empty() && !s.meta.modelName.empty()) {
+    if (!m_options.sourceFromCli && m_appConfig.orchestratorEnabled) {
+        std::string resolvedArgs;
+        std::string resolvedKey;
+        std::string resolvedDisplay;
+        std::string initProvId;
+        std::string initModel;
+        if (ResolveCoreLaunchConfig(resolvedArgs, resolvedKey, resolvedDisplay,
+                                    &initProvId, &initModel)) {
+            SetEnvironmentVariableW(L"ECDI_CORE_KEY", ECDI::UTF8ToWide(resolvedKey).c_str());
+            args = resolvedArgs;
+            s.providerId = initProvId;
+            s.modelName = initModel;
+            if (const ProviderConfig* pc = m_appConfig.Find(initProvId)) {
+                for (const auto& m : pc->models) {
+                    if (m.name == initModel) {
+                        s.ctxCapacity = m.context;
+                        s.contextLimit = m.context;
+                        break;
+                    }
+                }
+            }
+        }
+    } else if (!m_options.sourceFromCli && !s.meta.providerId.empty() && !s.meta.modelName.empty()) {
         if (const ProviderConfig* pc = m_appConfig.Find(s.meta.providerId)) {
             const auto keyIt = m_providerKeys.find(pc->id);
             const ModelConfig* matchedModel = nullptr;

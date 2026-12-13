@@ -354,7 +354,6 @@ void HarnessApp::ApplyUiStateToView(Session& s) {
         }
         if (r.body && entry.expanded) {
             r.expanded = true;
-            r.body->SetExpanded(true);
         }
     }
 }

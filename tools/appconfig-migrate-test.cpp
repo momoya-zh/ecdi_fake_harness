@@ -326,6 +326,8 @@ int main() {
               cfg.orchestratorApproval == "auto", err);
         cfg.orchestratorEnabled = true;
         cfg.orchestratorApproval = "ask";
+        cfg.plannerProviderId = "zhipu";
+        cfg.plannerModel = "glm-4.6";
         cfg.executorProviderId = "unisound";
         cfg.executorModel = "u2-flash";
         Check("11b Save orchestrator", cfg.Save(err), err);
@@ -333,6 +335,8 @@ int main() {
         Check("11c Reload orchestrator",
               back.Load(err) && back.orchestratorEnabled &&
               back.orchestratorApproval == "ask" &&
+              back.plannerProviderId == "zhipu" &&
+              back.plannerModel == "glm-4.6" &&
               back.executorProviderId == "unisound" &&
               back.executorModel == "u2-flash",
               err);

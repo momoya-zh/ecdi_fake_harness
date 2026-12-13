@@ -178,6 +178,7 @@ void HarnessApp::SetMoreMenuOpen(bool open) {
     RequestRepaint();
 }
 
+
 // ── ★★ 2026-10-30（浮层迁移）：模态浮层的挂载 / 收回 ───────────────────────
 // 挂载点 = `Window::GetOverlayRoot()`（ECDI Phase 42 的浮层根，几何覆盖全客户区）。
 // ★ 为什么**不用** `Window::ShowOverlay`：它 `std::unique_ptr` 收走所有权，而
@@ -277,6 +278,9 @@ void HarnessApp::LayoutSettingsOverlay() {
     if (m_hud.settingsSv) {
         m_hud.settingsSv->UpdateContentExtent();   // 字段包围盒 → 滚动范围
     }
+    if (m_hud.settingsOrchSv) {
+        m_hud.settingsOrchSv->UpdateContentExtent();
+    }
 }
 
 void HarnessApp::SetSettingsVisible(bool visible) {
@@ -289,6 +293,7 @@ void HarnessApp::SetSettingsVisible(bool visible) {
     Relayout();
     RequestRepaint();
 }
+
 
 bool HarnessApp::ResolveCoreExecutable(std::filesystem::path& out) const {
     namespace fs = std::filesystem;
@@ -348,13 +353,10 @@ bool HarnessApp::TryAutoConnectFromConfig() {
         return false;
     }
     CacheProviderKeys();
-    // 默认提供商 = defaultProviderId（v2）/ 迁移后的唯一提供商（v1）。
-    const ProviderConfig* def = m_appConfig.DefaultProvider();
-    if (!def) return false;
-    auto keyIt = m_providerKeys.find(def->id);
-    if (keyIt == m_providerKeys.end()) {
-        ECDI::Logger::Log(ECDI::LogLevel::Warning,
-                          ECDI::UTF8ToWide("no credential for default provider " + def->id));
+    std::string coreArgs;
+    std::string apiKey;
+    std::string displayModel;
+    if (!ResolveCoreLaunchConfig(coreArgs, apiKey, displayModel)) {
         return false;
     }
     std::filesystem::path coreExe;
@@ -369,32 +371,106 @@ bool HarnessApp::TryAutoConnectFromConfig() {
     if (!m_appConfig.Save(saveError)) {
         ECDI::Logger::Log(ECDI::LogLevel::Warning, ECDI::UTF8ToWide("AppConfig save: " + saveError));
     }
-    m_coreApiKey = keyIt->second;
+    m_coreApiKey = apiKey;
     m_options.corePath = coreExe;
-    m_options.coreArgs = "--base-url=" + def->baseUrl +
-                         " --api-format=" + (IsValidApiFormat(def->apiFormat) ? def->apiFormat : std::string("openai-chat")) +
-                         " --model=" + def->ActiveModelName() +
-                         " --provider-id=" + def->id;
-    if (def->ActiveContext() > 0) {
-        m_options.coreArgs += " --context=" + std::to_string(def->ActiveContext());
+    m_options.coreArgs = coreArgs;
+    m_options.fixtureName = displayModel + " (live)";
+    return true;
+}
+
+bool HarnessApp::ResolveCoreLaunchConfig(std::string& outArgs, std::string& outApiKey,
+                                         std::string& outDisplayModel,
+                                         std::string* outInitProvId,
+                                         std::string* outInitModel) const {
+    const ProviderConfig* primaryProv = m_appConfig.DefaultProvider();
+    const ModelConfig* primaryModel = primaryProv ? primaryProv->Active() : nullptr;
+
+    auto findModel = [](const ProviderConfig* pc, const std::string& name) -> const ModelConfig* {
+        if (!pc || name.empty()) return nullptr;
+        for (const auto& m : pc->models) {
+            if (m.name == name) return &m;
+        }
+        return nullptr;
+    };
+
+    bool useOrch = false;
+    const ProviderConfig* execProv = nullptr;
+    const ModelConfig* execModel = nullptr;
+    if (m_appConfig.orchestratorEnabled &&
+        !m_appConfig.executorProviderId.empty() &&
+        !m_appConfig.executorModel.empty()) {
+        const ProviderConfig* planProv = !m_appConfig.plannerProviderId.empty()
+            ? m_appConfig.Find(m_appConfig.plannerProviderId)
+            : primaryProv;
+        const ModelConfig* planModel = !m_appConfig.plannerModel.empty()
+            ? findModel(planProv, m_appConfig.plannerModel)
+            : (planProv ? planProv->Active() : nullptr);
+        execProv = m_appConfig.Find(m_appConfig.executorProviderId);
+        execModel = findModel(execProv, m_appConfig.executorModel);
+        if (planProv && planModel && execProv && execModel &&
+            m_providerKeys.count(planProv->id) && m_providerKeys.count(execProv->id)) {
+            primaryProv = planProv;
+            primaryModel = planModel;
+            useOrch = true;
+        } else {
+            ECDI::Logger::Log(ECDI::LogLevel::Warning,
+                              ECDI::UTF8ToWide("Orchestrator config incomplete or missing key; falling back to single-model default"));
+        }
     }
-    if (def->ActiveMaxOutput() > 0) {
-        m_options.coreArgs += " --max-output=" + std::to_string(def->ActiveMaxOutput());
+
+    if (!primaryProv || !primaryModel) return false;
+    auto keyIt = m_providerKeys.find(primaryProv->id);
+    if (keyIt == m_providerKeys.end()) {
+        ECDI::Logger::Log(ECDI::LogLevel::Warning,
+                          ECDI::UTF8ToWide("no credential for provider " + primaryProv->id));
+        return false;
     }
-    if (!def->ActiveThinkingStyle().empty()) {
-        m_options.coreArgs += " --thinking-style=" + def->ActiveThinkingStyle();
+
+    outApiKey = keyIt->second;
+    outDisplayModel = primaryModel->name;
+    if (outInitProvId) *outInitProvId = primaryProv->id;
+    if (outInitModel) *outInitModel = primaryModel->name;
+
+    outArgs = "--base-url=" + primaryProv->baseUrl +
+              " --api-format=" + (IsValidApiFormat(primaryProv->apiFormat) ? primaryProv->apiFormat : std::string("openai-chat")) +
+              " --model=" + primaryModel->name +
+              " --provider-id=" + primaryProv->id;
+    if (primaryModel->context > 0) {
+        outArgs += " --context=" + std::to_string(primaryModel->context);
     }
-    if (!def->ActiveThinkingEffort().empty()) {
-        m_options.coreArgs += " --thinking-effort=" + def->ActiveThinkingEffort();
+    if (primaryModel->maxOutput > 0) {
+        outArgs += " --max-output=" + std::to_string(primaryModel->maxOutput);
     }
-    m_options.coreArgs += kCoreAgentArgs;   // ★ v5：子代理默认开（见 kCoreAgentArgs 注释）
+    if (!primaryModel->thinkingStyle.empty()) {
+        outArgs += " --thinking-style=" + primaryModel->thinkingStyle;
+    }
+    if (!primaryModel->thinkingEffort.empty()) {
+        outArgs += " --thinking-effort=" + primaryModel->thinkingEffort;
+    }
+    outArgs += kCoreAgentArgs;   // ★ v5：子代理默认开（见 kCoreAgentArgs 注释）
     // ★ v7：默认权限模式随 spawn 下发（会话内切换走 `mode` 请求，不改这里）。
-    m_options.coreArgs += " --permission-mode=" + m_appConfig.permissionMode;
+    outArgs += " --permission-mode=" + m_appConfig.permissionMode;
     if (m_appConfig.allowReadOnlyCmds) {
-        m_options.coreArgs += " --allow-readonly-commands";
+        outArgs += " --allow-readonly-commands";
     }
-    AppendOrchestratorArgs(m_options.coreArgs);
-    m_options.fixtureName = def->ActiveModelName() + " (live)";
+    if (useOrch && execProv && execModel) {
+        outArgs += " --orchestrator --orchestrator-approval=" +
+                   ((m_appConfig.orchestratorApproval == "ask") ? std::string("ask") : std::string("auto")) +
+                   " --executor-provider-id=" + execProv->id +
+                   " --executor-model=" + execModel->name;
+        if (execModel->context > 0) {
+            outArgs += " --executor-context=" + std::to_string(execModel->context);
+        }
+        if (execModel->maxOutput > 0) {
+            outArgs += " --executor-max-output=" + std::to_string(execModel->maxOutput);
+        }
+        if (!execModel->thinkingStyle.empty()) {
+            outArgs += " --executor-thinking-style=" + execModel->thinkingStyle;
+        }
+        if (!execModel->thinkingEffort.empty()) {
+            outArgs += " --executor-thinking-effort=" + execModel->thinkingEffort;
+        }
+    }
     return true;
 }
 
@@ -405,7 +481,7 @@ void HarnessApp::AppendOrchestratorArgs(std::string& args) const {
         return;
     }
     const ProviderConfig* execProv = m_appConfig.Find(m_appConfig.executorProviderId);
-    if (!execProv) return;
+    if (!execProv || !m_providerKeys.count(execProv->id)) return;
     const ModelConfig* execModel = nullptr;
     for (const auto& m : execProv->models) {
         if (m.name == m_appConfig.executorModel) {
@@ -413,6 +489,7 @@ void HarnessApp::AppendOrchestratorArgs(std::string& args) const {
             break;
         }
     }
+    if (!execModel) return;
     if (!args.empty()) args += " ";
     args += "--orchestrator --orchestrator-approval=" +
             ((m_appConfig.orchestratorApproval == "ask") ? std::string("ask") : std::string("auto")) +
@@ -488,24 +565,16 @@ void HarnessApp::OpenSettingsPanel() {
             if (m_hud.settingsLiveStepFold) {
                 m_hud.settingsLiveStepFold->SetText(m_appConfig.liveStepFold);
             }
-            if (m_hud.settingsOrchestratorEnabled) {
-                m_hud.settingsOrchestratorEnabled->SetText(m_appConfig.orchestratorEnabled ? "on" : "off");
-            }
-            if (m_hud.settingsOrchestratorApproval) {
-                m_hud.settingsOrchestratorApproval->SetText(m_appConfig.orchestratorApproval);
-            }
-            if (m_hud.settingsExecutorTarget) {
-                std::string target;
-                if (!m_appConfig.executorProviderId.empty() && !m_appConfig.executorModel.empty()) {
-                    target = m_appConfig.executorProviderId + "/" + m_appConfig.executorModel;
-                }
-                m_hud.settingsExecutorTarget->SetText(target);
-            }
             RebuildSettingsProviderList();
         }
         // ★ 放在 if(edit) 之外：一家都没有（首启）时也要把模型区刷成空态说明，
         //   否则那里留一块构造期的高 26 空面板。
         RebuildSettingsModelList();
+        CacheProviderKeys();
+        SyncOrchDraftFromConfig();
+        RefreshOrchControls();
+        RebuildSettingsOrchModelList();
+        SetSettingsTab(0);
         m_hud.settingsKey->SetText("");
         if (m_providerKeys.empty()) {
             m_hud.settingsHint->SetText("填写提供商连接信息，保存后连接");
@@ -562,38 +631,6 @@ void HarnessApp::OnSettingsSave() {
     if (liveStepFold.empty()) liveStepFold = "b1";
     if (liveStepFold != "b1" && liveStepFold != "b2") {
         setHint("运行中次级折叠只认 b1 或 b2", kErrorDark);
-        return;
-    }
-    std::string orchText = TrimCopy(
-        m_hud.settingsOrchestratorEnabled ? m_hud.settingsOrchestratorEnabled->GetText() : std::string());
-    if (orchText.empty()) orchText = "off";
-    if (orchText != "off" && orchText != "on") {
-        setHint("双模型编排开关只认 off 或 on", kErrorDark);
-        return;
-    }
-    const bool orchEnabled = (orchText == "on");
-    std::string orchApproval = TrimCopy(
-        m_hud.settingsOrchestratorApproval ? m_hud.settingsOrchestratorApproval->GetText() : std::string());
-    if (orchApproval.empty()) orchApproval = "auto";
-    if (orchApproval != "auto" && orchApproval != "ask") {
-        setHint("编排交接审批只认 auto 或 ask", kErrorDark);
-        return;
-    }
-    std::string execTarget = TrimCopy(
-        m_hud.settingsExecutorTarget ? m_hud.settingsExecutorTarget->GetText() : std::string());
-    std::string execProvId;
-    std::string execModelName;
-    if (!execTarget.empty()) {
-        const size_t slash = execTarget.find('/');
-        if (slash == std::string::npos || slash == 0 || slash + 1 >= execTarget.size()) {
-            setHint("实施模型格式必须为 提供商ID/模型名", kErrorDark);
-            return;
-        }
-        execProvId = TrimCopy(execTarget.substr(0, slash));
-        execModelName = TrimCopy(execTarget.substr(slash + 1));
-    }
-    if (orchEnabled && (execProvId.empty() || execModelName.empty())) {
-        setHint("开启双模型编排时必须填写实施模型（格式：提供商ID/模型名）", kErrorDark);
         return;
     }
     if (baseUrl.empty() || model.empty()) {
@@ -799,18 +836,25 @@ void HarnessApp::OnSettingsSave() {
         m_providerKeys[providerId] = envKey;
     }
     if (!oldId.empty()) m_providerKeys.erase(oldId);
-    const bool orchChanged =
-        (m_appConfig.orchestratorEnabled != orchEnabled) ||
-        (m_appConfig.orchestratorApproval != orchApproval) ||
-        (m_appConfig.executorProviderId != execProvId) ||
-        (m_appConfig.executorModel != execModelName);
+    const std::string plannerProvBefore = m_appConfig.plannerProviderId;
+    const std::string plannerModelBefore = m_appConfig.plannerModel;
+    const std::string execProvBefore = m_appConfig.executorProviderId;
+    const std::string execModelBefore = m_appConfig.executorModel;
+    if (!oldId.empty()) {
+        if (m_appConfig.plannerProviderId == oldId) m_appConfig.plannerProviderId = providerId;
+        if (m_appConfig.executorProviderId == oldId) m_appConfig.executorProviderId = providerId;
+    }
+    if (!m_editingModelName.empty() && m_editingModelName != model) {
+        if (m_appConfig.plannerProviderId == providerId && m_appConfig.plannerModel == m_editingModelName) {
+            m_appConfig.plannerModel = model;
+        }
+        if (m_appConfig.executorProviderId == providerId && m_appConfig.executorModel == m_editingModelName) {
+            m_appConfig.executorModel = model;
+        }
+    }
     m_appConfig.permissionMode = permissionMode;
     m_appConfig.allowReadOnlyCmds = (allowReadOnlyText == "on");
     m_appConfig.liveStepFold = liveStepFold;
-    m_appConfig.orchestratorEnabled = orchEnabled;
-    m_appConfig.orchestratorApproval = orchApproval;
-    m_appConfig.executorProviderId = execProvId;
-    m_appConfig.executorModel = execModelName;
     if (m_sess) {
         m_sess->liveStepFold = m_appConfig.liveStepFold;
         m_foldDirty = true;
@@ -834,6 +878,10 @@ void HarnessApp::OnSettingsSave() {
         }
         // 默认提供商也还原：它可能指向**别的**一家，不能想当然写成改名源。
         m_appConfig.defaultProviderId = defaultBefore;
+        m_appConfig.plannerProviderId = plannerProvBefore;
+        m_appConfig.plannerModel = plannerModelBefore;
+        m_appConfig.executorProviderId = execProvBefore;
+        m_appConfig.executorModel = execModelBefore;
         setHint("配置写入失败：" + saveError, kErrorDark);
         return;
     }
@@ -843,6 +891,8 @@ void HarnessApp::OnSettingsSave() {
     //   于是"再存一次"变成"加一个同名的新模型"。
     m_editingModelName = model;
     RebuildSettingsModelList();
+    SyncOrchDraftFromConfig();
+    m_orchListDirty = true;
     m_pendingRenameFrom.clear();
     m_pendingRenameTo.clear();
 
@@ -890,12 +940,44 @@ void HarnessApp::OnSettingsSave() {
         AppendOrchestratorArgs(m_options.coreArgs);
     };
     const bool hasLive = m_sess && m_sess->originKind == "live" && m_sess->writer;
+    if (m_appConfig.orchestratorEnabled) {
+        std::string resolvedArgs;
+        std::string resolvedKey;
+        std::string resolvedDisplay;
+        if (ResolveCoreLaunchConfig(resolvedArgs, resolvedKey, resolvedDisplay)) {
+            m_options.corePath = coreExe;
+            m_options.coreArgs = resolvedArgs;
+            m_coreApiKey = resolvedKey;
+        } else {
+            rebuildCoreArgs();
+        }
+        const bool touchesOrchProvider =
+            (providerId == m_appConfig.plannerProviderId ||
+             providerId == m_appConfig.executorProviderId ||
+             (!oldId.empty() && (oldId == m_appConfig.plannerProviderId ||
+                                 oldId == m_appConfig.executorProviderId)));
+        if (!hasLive || (touchesOrchProvider && (keyChanged || providerTransportChanged || renamed))) {
+            Session* live = CreateSessionFromOptions();
+            if (!live) {
+                setHint("core 启动失败（见 core-stderr 日志）", kErrorDark);
+                return;
+            }
+            SwitchToSessionByPtr(live);
+        }
+        setHint(keyFromEnv ? "已保存；key 来自环境变量"
+                           : "已保存：" + providerId + " / " + model,
+                kDarkMuted);
+        SetSettingsVisible(false);
+        m_modelListDirty = true;
+        emitRenameNotice();
+        return;
+    }
     // ★ 改名后**不能**走热切换：core 的提供商注册表在 spawn 时按 id 建好，
     //   运行中的 core 不认识新 id ⇒ 发过去只会拿到 ok:false。改走重开会话
     //   （新 core 用新 id 起）——规格 9.5.3 第 5 步的「按 cap 决定」在这里
     //   由"改名"直接决定，不看 cap。
     const bool liveOnRenamed = !oldId.empty() && m_sess && m_sess->providerId == oldId;
-    if (hasLive && m_sess->hasModelCap && !liveOnRenamed && !keyChanged && !providerTransportChanged && !orchChanged) {
+    if (hasLive && m_sess->hasModelCap && !liveOnRenamed && !keyChanged && !providerTransportChanged) {
         rebuildCoreArgs();
         auto keyIt = m_providerKeys.find(providerId);
         if (keyIt != m_providerKeys.end()) {
@@ -910,7 +992,7 @@ void HarnessApp::OnSettingsSave() {
         RequestModelSwitch(providerId, model);
         return;
     }
-    if (hasLive && !m_sess->hasModelCap && !liveOnRenamed && !keyChanged && !providerTransportChanged && !orchChanged) {
+    if (hasLive && !m_sess->hasModelCap && !liveOnRenamed && !keyChanged && !providerTransportChanged) {
         rebuildCoreArgs();
         setHint(keyFromEnv
                     ? "已保存；core 不支持热切换，重启后生效（key 来自环境变量）"
@@ -1083,6 +1165,7 @@ void HarnessApp::RebuildModelList() {
     RequestRepaint();
 }
 
+
 // ── ★★ 2026-10-30（浮层迁移，docs/overlay-migration-plan.md §4）：模型下拉改走
 //    `Window::ShowOverlay`（Normal 层）——每次打开**现建**，关闭即销毁。
 // ★ 为什么下拉可以走全量（而模态不行）：它的内容本来就每次打开重建
@@ -1219,6 +1302,7 @@ void HarnessApp::SetModelPopupOpen(bool open) {
     RequestRepaint();
 }
 
+
 void HarnessApp::UpdateModelPopupSelection(int newIdx) {
     if (m_modelPopupEntries.empty()) {
         m_modelPopupSelIdx = -1;
@@ -1240,6 +1324,7 @@ void HarnessApp::UpdateModelPopupSelection(int newIdx) {
     }
     RequestRepaint();
 }
+
 
 void HarnessApp::RebuildModelPopupList() {
     if (!m_hud.modelPopupList) return;
@@ -1273,6 +1358,45 @@ void HarnessApp::RebuildModelPopupList() {
     int rows = 0;
     int hidden = 0;
     int activeIdx = -1;
+    const bool orchHit = q.empty() ||
+                         std::string("双模型编排 orchestrator").find(q) != std::string::npos;
+    if (orchHit && y + 28 <= kListMaxH) {
+        std::string orchText;
+        if (m_appConfig.orchestratorEnabled && !m_appConfig.plannerModel.empty() &&
+            !m_appConfig.executorModel.empty()) {
+            orchText = "● 双模型编排 · " + ClampDisplay(m_appConfig.plannerModel, 10) +
+                       " → " + ClampDisplay(m_appConfig.executorModel, 10);
+        } else if (!m_appConfig.plannerModel.empty() && !m_appConfig.executorModel.empty()) {
+            orchText = "  双模型编排（已配置，点击开启）";
+        } else {
+            orchText = "  双模型编排（点击配置…）";
+        }
+        auto orchRow = std::make_unique<ECDI::Button>(orchText);
+        orchRow->SetTextColor(m_appConfig.orchestratorEnabled ? kAccentInk : kDarkInk);
+        orchRow->SetFont(harness::SansFont(harness::kFontSmall));
+        orchRow->SetStyle(ECDI::ButtonStyleOverride{
+            .background = m_appConfig.orchestratorEnabled ? kUserBg : kPanel2,
+            .border = m_appConfig.orchestratorEnabled ? kDarkAccent : kLine,
+            .borderWidth = 1.0f,
+            .cornerRadius = kRadiusBtn,
+            .pressedBackground = kToolHeaderPressed,
+            .hoverBackground = kToolHeaderHover,
+            .textAlignment = ECDI::TextAlignment::Left});
+        orchRow->SetSize(320, 24);
+        orchRow->SetPosition(0, y);
+        y += 28;
+        orchRow->SetOnClick([this] {
+            SetModelPopupOpen(false);
+            OpenSettingsPanel();
+            SetSettingsTab(1);
+        });
+        if (m_appConfig.orchestratorEnabled && activeIdx < 0) {
+            activeIdx = static_cast<int>(m_modelPopupEntries.size());
+        }
+        m_modelPopupEntries.push_back(ModelPopupEntry{orchRow.get(), "", "", false, true});
+        m_hud.modelPopupList->AddChild(std::move(orchRow));
+        ++rows;
+    }
     for (const auto& pc : m_appConfig.providers) {
         // ★ 搜索命中：provider 的 id/显示名，或**任一**模型名。
         const bool provHit = q.empty() ||
@@ -1353,6 +1477,7 @@ void HarnessApp::RebuildModelPopupList() {
     }
     RequestRepaint();
 }
+
 
 void HarnessApp::UpdateModelChip() {
     if (!m_hud.modelChip || !m_sess) return;
@@ -1666,17 +1791,39 @@ void HarnessApp::OnSettingsDeleteModel() {
         return;
     }
     const ProviderConfig before = *target;   // 回滚快照（Save 失败要还原内存）
+    const bool orchBefore = m_appConfig.orchestratorEnabled;
+    const std::string plannerProvBefore = m_appConfig.plannerProviderId;
+    const std::string plannerModelBefore = m_appConfig.plannerModel;
+    const std::string execProvBefore = m_appConfig.executorProviderId;
+    const std::string execModelBefore = m_appConfig.executorModel;
     const std::string removedName = target->models[static_cast<size_t>(hit)].name;
     target->models.erase(target->models.begin() + hit);
     // 激活项改嫁：删掉的正好是激活模型时不能留着悬空名字（Load 会回落 models[0]，
     //   但那要等下次启动才生效——本次会话仍按旧名显示）。
     if (target->activeModel == removedName) target->activeModel = target->models.front().name;
+    if (m_appConfig.plannerProviderId == target->id && m_appConfig.plannerModel == removedName) {
+        m_appConfig.plannerProviderId.clear();
+        m_appConfig.plannerModel.clear();
+        m_appConfig.orchestratorEnabled = false;
+    }
+    if (m_appConfig.executorProviderId == target->id && m_appConfig.executorModel == removedName) {
+        m_appConfig.executorProviderId.clear();
+        m_appConfig.executorModel.clear();
+        m_appConfig.orchestratorEnabled = false;
+    }
     std::string saveError;
     if (!m_appConfig.Save(saveError)) {
         *target = before;
+        m_appConfig.orchestratorEnabled = orchBefore;
+        m_appConfig.plannerProviderId = plannerProvBefore;
+        m_appConfig.plannerModel = plannerModelBefore;
+        m_appConfig.executorProviderId = execProvBefore;
+        m_appConfig.executorModel = execModelBefore;
         setHint("配置写入失败：" + saveError, kErrorDark);
         return;
     }
+    SyncOrchDraftFromConfig();
+    m_orchListDirty = true;
     // ★★ 字段必须跟着改嫁到**新的激活模型**，不能留着刚删掉那个名字：
     //   保存的语义是"表单这个模型优先"，留着旧名 ⇒ 用户一次误点「保存并连接」
     //   就把刚删掉的模型原样加回来（删了又回来，最难解释的一类 bug）。
@@ -2024,6 +2171,7 @@ void HarnessApp::SetThinkingPopupOpen(bool open) {
     RequestRepaint();
 }
 
+
 void HarnessApp::ApplyThinkingEffort(const std::string& effort) {
     if (!m_sess) return;
     const std::string pid = !m_sess->providerId.empty()
@@ -2066,4 +2214,345 @@ void HarnessApp::ApplyThinkingEffort(const std::string& effort) {
         }
     }
     RequestRepaint();
+}
+
+// ── 双模型编排选项卡（独立配置规划模型与执行模型）────────────────────────
+
+void HarnessApp::SyncOrchDraftFromConfig() {
+    m_draftOrchEnabled = m_appConfig.orchestratorEnabled;
+    m_draftOrchApproval = (m_appConfig.orchestratorApproval == "ask") ? "ask" : "auto";
+    m_draftPlannerProvider = m_appConfig.plannerProviderId;
+    m_draftPlannerModel = m_appConfig.plannerModel;
+    m_draftExecutorProvider = m_appConfig.executorProviderId;
+    m_draftExecutorModel = m_appConfig.executorModel;
+    if (m_draftOrchEnabled && (m_draftPlannerProvider.empty() || m_draftPlannerModel.empty())) {
+        if (const ProviderConfig* def = m_appConfig.DefaultProvider()) {
+            m_draftPlannerProvider = def->id;
+            m_draftPlannerModel = def->ActiveModelName();
+        }
+    }
+}
+
+void HarnessApp::ApplySettingsTab() {
+    const auto styleTabBtn = [](ECDI::Button* btn, bool active) {
+        if (!btn) return;
+        btn->SetTextColor(active ? kAccentInk : kDarkMuted);
+        btn->SetStyle(ECDI::ButtonStyleOverride{
+            .background = active ? kUserBg : kPanel2,
+            .border = active ? kDarkAccent : kLine,
+            .borderWidth = 1.0f,
+            .cornerRadius = kRadiusBtn,
+            .pressedBackground = active ? kUserBg : kToolHeaderPressed,
+            .hoverBackground = active ? kUserBg : kToolHeaderHover,
+            .textAlignment = ECDI::TextAlignment::Center});
+    };
+    styleTabBtn(m_hud.settingsTabConn, m_settingsTab == 0);
+    styleTabBtn(m_hud.settingsTabOrch, m_settingsTab == 1);
+    if (m_hud.settingsSv) m_hud.settingsSv->SetVisible(m_settingsTab == 0);
+    if (m_hud.settingsOrchSv) m_hud.settingsOrchSv->SetVisible(m_settingsTab == 1);
+    if (m_hud.settingsSave) {
+        m_hud.settingsSave->SetText(m_settingsTab == 1 ? "保存并应用" : "保存并连接");
+    }
+    if (m_hud.settingsPanel && m_hud.settingsPanel->IsVisible()) {
+        LayoutSettingsOverlay();
+    } else if (m_hud.settingsPanel) {
+        m_hud.settingsPanel->Arrange();
+        if (m_hud.settingsSv) m_hud.settingsSv->UpdateContentExtent();
+        if (m_hud.settingsOrchSv) m_hud.settingsOrchSv->UpdateContentExtent();
+    }
+}
+
+void HarnessApp::SetSettingsTab(int tab) {
+    m_settingsTab = (tab == 1) ? 1 : 0;
+    if (m_settingsTab == 1) {
+        CacheProviderKeys();
+        RefreshOrchControls();
+        RebuildSettingsOrchModelList();
+        if (m_hud.settingsHint) {
+            m_hud.settingsHint->SetText("选择规划模型与执行模型，保存后生效");
+            m_hud.settingsHint->SetTextColor(kDarkMuted);
+        }
+    } else if (m_hud.settingsHint) {
+        m_hud.settingsHint->SetText(m_providerKeys.empty()
+                                        ? "填写提供商连接信息，保存后连接"
+                                        : "已保存的密钥不回显——留空则保持不变");
+        m_hud.settingsHint->SetTextColor(kDarkMuted);
+    }
+    ApplySettingsTab();
+    RequestRepaint();
+}
+
+void HarnessApp::RefreshOrchControls() {
+    const auto stylePill = [](ECDI::Button* btn, bool active) {
+        if (!btn) return;
+        btn->SetTextColor(active ? kAccentInk : kDarkMuted);
+        btn->SetStyle(ECDI::ButtonStyleOverride{
+            .background = active ? kUserBg : kPanel2,
+            .border = active ? kDarkAccent : kLine,
+            .borderWidth = 1.0f,
+            .cornerRadius = kRadiusBtn,
+            .pressedBackground = active ? kUserBg : kToolHeaderPressed,
+            .hoverBackground = active ? kUserBg : kToolHeaderHover,
+            .textAlignment = ECDI::TextAlignment::Center});
+    };
+    stylePill(m_hud.orchEnableOffBtn, !m_draftOrchEnabled);
+    stylePill(m_hud.orchEnableOnBtn, m_draftOrchEnabled);
+    const bool isAsk = (m_draftOrchApproval == "ask");
+    stylePill(m_hud.orchApprovalAutoBtn, !isAsk);
+    stylePill(m_hud.orchApprovalAskBtn, isAsk);
+
+    auto formatTarget = [this](const std::string& pid, const std::string& model) -> std::string {
+        if (pid.empty() || model.empty()) return "未选择";
+        return ClampDisplay(ProviderDisplayLabel(pid), 18) + " / " + ClampDisplay(model, 24);
+    };
+    if (m_hud.orchPlannerSummary) {
+        m_hud.orchPlannerSummary->SetText("规划模型（Planner）：" +
+                                          formatTarget(m_draftPlannerProvider, m_draftPlannerModel));
+    }
+    if (m_hud.orchExecutorSummary) {
+        m_hud.orchExecutorSummary->SetText("执行模型（Executor）：" +
+                                           formatTarget(m_draftExecutorProvider, m_draftExecutorModel));
+    }
+}
+
+void HarnessApp::RebuildSettingsOrchModelList() {
+    if (!m_hud.orchModelList) return;
+    while (m_hud.orchModelList->GetChildCount() > 0) {
+        m_hud.orchModelList->RemoveChild(m_hud.orchModelList->GetChildAt(0));
+    }
+
+    int totalModels = 0;
+    for (const auto& pc : m_appConfig.providers) {
+        totalModels += static_cast<int>(pc.models.size());
+    }
+    if (totalModels == 0) {
+        auto tip = std::make_unique<ECDI::Label>(
+            "还没有已录入的模型——请先切到「连接与模型」录入提供商与模型");
+        tip->SetTextColor(kDarkMuted);
+        tip->SetFont(harness::SansFont(harness::kFontSmall));
+        tip->SetSize(500, 22);
+        m_hud.orchModelList->AddChild(std::move(tip));
+        m_hud.orchModelList->SetSize(500, 22);
+        if (m_hud.settingsOrchSv) m_hud.settingsOrchSv->UpdateContentExtent();
+        if (ECDI::Widget* parent = m_hud.orchModelList->GetParent()) parent->Arrange();
+        return;
+    }
+
+    std::map<std::string, int> nameCounts;
+    for (const auto& pc : m_appConfig.providers) ++nameCounts[ProviderDisplayName(pc)];
+
+    constexpr int kGapY = 4;
+    int totalH = 0;
+    int childCount = 0;
+    auto addHeight = [&](int h) {
+        if (childCount > 0) totalH += kGapY;
+        totalH += h;
+        ++childCount;
+    };
+
+    const auto styleRoleBtn = [](ECDI::Button* btn, bool active) {
+        btn->SetTextColor(active ? kAccentInk : kDarkInk);
+        btn->SetStyle(ECDI::ButtonStyleOverride{
+            .background = active ? kUserBg : kPanel2,
+            .border = active ? kDarkAccent : kLine,
+            .borderWidth = 1.0f,
+            .cornerRadius = kRadiusBtn,
+            .pressedBackground = active ? kUserBg : kToolHeaderPressed,
+            .hoverBackground = active ? kUserBg : kToolHeaderHover,
+            .textAlignment = ECDI::TextAlignment::Center});
+    };
+
+    for (const auto& pc : m_appConfig.providers) {
+        if (pc.models.empty()) continue;
+        const std::string disp = ProviderDisplayName(pc);
+        std::string hdr = ClampDisplay(disp, 22);
+        if (nameCounts[disp] > 1) hdr += " (" + ClampDisplay(pc.id, 18) + ")";
+        const bool hasKey = (m_providerKeys.count(pc.id) > 0);
+        if (!hasKey) hdr += " · 缺少凭据";
+
+        auto group = std::make_unique<ECDI::Label>(hdr);
+        group->SetTextColor(hasKey ? kDarkMuted : kWarn);
+        group->SetFont(harness::SansFont(harness::kFontMicro));
+        group->SetSize(500, 18);
+        m_hud.orchModelList->AddChild(std::move(group));
+        addHeight(18);
+
+        for (const auto& m : pc.models) {
+            auto row = std::make_unique<ECDI::Panel>();
+            row->SetSize(500, 30);
+            row->SetStyle(ECDI::PanelStyleOverride{
+                .background = kPanel2,
+                .cornerRadius = kRadiusBtn,
+                .borderWidth = 1.0f,
+                .borderColor = kLine});
+            row->SetLayout(std::make_unique<ECDI::HorizontalLayout>(6, false, 3));
+
+            std::string infoText = ClampDisplay(m.name, 24);
+            if (m.context > 0) infoText += " · " + std::to_string(m.context / 1000) + "K";
+            auto info = std::make_unique<ECDI::Label>(infoText);
+            info->SetTextColor(kDarkInk);
+            info->SetFont(harness::SansFont(harness::kFontSmall));
+            info->SetSize(1, 24);
+            info->SetStretch(1);
+            row->AddChild(std::move(info));
+
+            const bool isPlanner = (m_draftPlannerProvider == pc.id && m_draftPlannerModel == m.name);
+            auto planBtn = std::make_unique<ECDI::Button>(isPlanner ? "✓ 规划" : "设为规划");
+            planBtn->SetFont(harness::SansFont(harness::kFontMicro));
+            planBtn->SetSize(78, 24);
+            styleRoleBtn(planBtn.get(), isPlanner);
+            planBtn->SetOnClick([this, pid = pc.id, name = m.name] {
+                m_draftPlannerProvider = pid;
+                m_draftPlannerModel = name;
+                RefreshOrchControls();
+                m_orchListDirty = true;
+                RequestRepaint();
+            });
+            row->AddChild(std::move(planBtn));
+
+            const bool isExecutor = (m_draftExecutorProvider == pc.id && m_draftExecutorModel == m.name);
+            auto execBtn = std::make_unique<ECDI::Button>(isExecutor ? "✓ 执行" : "设为执行");
+            execBtn->SetFont(harness::SansFont(harness::kFontMicro));
+            execBtn->SetSize(78, 24);
+            styleRoleBtn(execBtn.get(), isExecutor);
+            execBtn->SetOnClick([this, pid = pc.id, name = m.name] {
+                m_draftExecutorProvider = pid;
+                m_draftExecutorModel = name;
+                RefreshOrchControls();
+                m_orchListDirty = true;
+                RequestRepaint();
+            });
+            row->AddChild(std::move(execBtn));
+
+            m_hud.orchModelList->AddChild(std::move(row));
+            addHeight(30);
+        }
+    }
+
+    m_hud.orchModelList->SetSize(500, std::max(26, totalH));
+    if (m_hud.settingsOrchSv) m_hud.settingsOrchSv->UpdateContentExtent();
+    if (ECDI::Widget* parent = m_hud.orchModelList->GetParent()) parent->Arrange();
+}
+
+void HarnessApp::OnOrchestratorSave() {
+    if (!m_hud.settingsHint) return;
+    const auto setHint = [this](const std::string& text, const ECDI::Color& color) {
+        m_hud.settingsHint->SetText(text);
+        m_hud.settingsHint->SetTextColor(color);
+        RequestRepaint();
+    };
+
+    const std::string approval = (m_draftOrchApproval == "ask") ? "ask" : "auto";
+    auto hasModel = [](const ProviderConfig* pc, const std::string& name) {
+        if (!pc || name.empty()) return false;
+        for (const auto& m : pc->models) {
+            if (m.name == name) return true;
+        }
+        return false;
+    };
+
+    if (m_draftOrchEnabled) {
+        if (m_draftPlannerProvider.empty() || m_draftPlannerModel.empty()) {
+            setHint("开启双模型编排时必须指定规划模型", kErrorDark);
+            return;
+        }
+        if (m_draftExecutorProvider.empty() || m_draftExecutorModel.empty()) {
+            setHint("开启双模型编排时必须指定执行模型", kErrorDark);
+            return;
+        }
+        const ProviderConfig* planProv = m_appConfig.Find(m_draftPlannerProvider);
+        if (!planProv || !hasModel(planProv, m_draftPlannerModel)) {
+            setHint("所选规划模型不在已录入列表中", kErrorDark);
+            return;
+        }
+        const ProviderConfig* execProv = m_appConfig.Find(m_draftExecutorProvider);
+        if (!execProv || !hasModel(execProv, m_draftExecutorModel)) {
+            setHint("所选执行模型不在已录入列表中", kErrorDark);
+            return;
+        }
+        CacheProviderKeys();
+        if (!m_providerKeys.count(planProv->id)) {
+            setHint("规划模型提供商 " + planProv->id + " 缺少凭据", kErrorDark);
+            return;
+        }
+        if (!m_providerKeys.count(execProv->id)) {
+            setHint("执行模型提供商 " + execProv->id + " 缺少凭据", kErrorDark);
+            return;
+        }
+    }
+
+    const bool changed =
+        (m_appConfig.orchestratorEnabled != m_draftOrchEnabled) ||
+        (m_appConfig.orchestratorApproval != approval) ||
+        (m_appConfig.plannerProviderId != m_draftPlannerProvider) ||
+        (m_appConfig.plannerModel != m_draftPlannerModel) ||
+        (m_appConfig.executorProviderId != m_draftExecutorProvider) ||
+        (m_appConfig.executorModel != m_draftExecutorModel);
+
+    const bool orchBefore = m_appConfig.orchestratorEnabled;
+    const std::string appBefore = m_appConfig.orchestratorApproval;
+    const std::string ppBefore = m_appConfig.plannerProviderId;
+    const std::string pmBefore = m_appConfig.plannerModel;
+    const std::string epBefore = m_appConfig.executorProviderId;
+    const std::string emBefore = m_appConfig.executorModel;
+
+    m_appConfig.orchestratorEnabled = m_draftOrchEnabled;
+    m_appConfig.orchestratorApproval = approval;
+    m_appConfig.plannerProviderId = m_draftPlannerProvider;
+    m_appConfig.plannerModel = m_draftPlannerModel;
+    m_appConfig.executorProviderId = m_draftExecutorProvider;
+    m_appConfig.executorModel = m_draftExecutorModel;
+
+    std::string saveError;
+    if (!m_appConfig.Save(saveError)) {
+        m_appConfig.orchestratorEnabled = orchBefore;
+        m_appConfig.orchestratorApproval = appBefore;
+        m_appConfig.plannerProviderId = ppBefore;
+        m_appConfig.plannerModel = pmBefore;
+        m_appConfig.executorProviderId = epBefore;
+        m_appConfig.executorModel = emBefore;
+        setHint("配置写入失败：" + saveError, kErrorDark);
+        return;
+    }
+
+    const bool hasLive = m_sess && m_sess->originKind == "live" && m_sess->writer;
+    if (!changed && hasLive) {
+        setHint("编排配置未变更", kDarkMuted);
+        SetSettingsVisible(false);
+        return;
+    }
+
+    std::filesystem::path coreExe;
+    if (!ResolveCoreExecutable(coreExe)) {
+        setHint("找不到 ecdi-core.exe（先构建：go build -o core/bin/ecdi-core.exe ./cmd/ecdi-core）",
+                kErrorDark);
+        return;
+    }
+    std::string coreArgs;
+    std::string apiKey;
+    std::string displayModel;
+    if (!ResolveCoreLaunchConfig(coreArgs, apiKey, displayModel)) {
+        setHint("无法解析启动配置（检查提供商与凭据）", kErrorDark);
+        return;
+    }
+    m_options.corePath = coreExe;
+    m_options.coreArgs = coreArgs;
+    m_coreApiKey = apiKey;
+
+    Session* live = CreateSessionFromOptions();
+    if (!live) {
+        setHint("core 启动失败（见 core-stderr 日志）", kErrorDark);
+        return;
+    }
+    SwitchToSessionByPtr(live);
+    SetSettingsVisible(false);
+    m_modelListDirty = true;
+    if (m_appConfig.orchestratorEnabled) {
+        AddNoticeRow("[双模型编排已启用] 规划：" + m_appConfig.plannerProviderId + "/" +
+                         m_appConfig.plannerModel + " → 执行：" +
+                         m_appConfig.executorProviderId + "/" + m_appConfig.executorModel,
+                     kDarkMuted);
+    } else {
+        AddNoticeRow("[双模型编排已关闭，已切回单模型会话]", kDarkMuted);
+    }
 }

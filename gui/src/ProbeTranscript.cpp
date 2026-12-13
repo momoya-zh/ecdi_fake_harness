@@ -314,9 +314,27 @@ void HarnessApp::RunRebuildProbe() {
             // ③ 幂等：**再**重建一次，仍须与 A 全等。
             //   这一项专抓"状态只落到控件、没落回模型"：第一次重建屏幕上看着对，
             //   第二次就会塌回收起态，而单看 ② 是看不出来的（② 的 B 是第一次的产物）。
+            //   同时验证第 ② 步重建后经过 400ms (>200ms 动画)，所有可见展开行没有被动画打塌。
+            size_t settledBodyBad = 0;
+            if (m_sess) {
+                for (const RowRec& r : m_sess->rows) {
+                    if (r.body && r.expanded && r.panel && r.panel->IsVisible()) {
+                        const bool ok = r.body->IsExpanded() &&
+                                        r.body->GetContent() && r.body->GetContent()->IsVisible() &&
+                                        r.body->GetHeight() > 0 && r.body->GetHeight() == r.bodyH &&
+                                        r.body->GetY() == 2 + harness::internal::kHeaderH + 2;
+                        if (!ok) ++settledBodyBad;
+                    }
+                }
+            }
             RebuildTranscriptView();
-            m_probeState.rebuildProbeLog.push_back(
-                CompareRows("forward-again", m_probeState.rebuildProbeBefore, SnapshotRows(), false));
+            RebuildProbeRec rec = CompareRows("forward-again", m_probeState.rebuildProbeBefore, SnapshotRows(), false);
+            if (settledBodyBad > 0) {
+                rec.mismatches += settledBodyBad;
+                if (!rec.firstDivergence.empty()) rec.firstDivergence += "; ";
+                rec.firstDivergence += "settledBodyBad=" + std::to_string(settledBodyBad);
+            }
+            m_probeState.rebuildProbeLog.push_back(std::move(rec));
             m_probeState.rebuildProbeStep = 3;
             m_probeState.rebuildProbeNextAt = now + settle;
             return;

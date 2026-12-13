@@ -701,11 +701,34 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildSettingsSheet() {
             .borderWidth = 1.0f,
             .borderColor = m_options.probeContrast ? kProbeBg : kCardBorder});
 
-        auto title = std::make_unique<ECDI::Label>("连接设置");
+        auto title = std::make_unique<ECDI::Label>("设置");
         title->SetTextColor(kDarkInk);
         title->SetFont(harness::SansFont(18.0f));
         title->SetSize(520, 26);
         panel->AddChild(std::move(title));
+
+        {
+            auto tabBar = std::make_unique<ECDI::Panel>();
+            m_hud.settingsTabBar = tabBar.get();
+            tabBar->SetSize(520, 30);
+            tabBar->SetLayout(std::make_unique<ECDI::HorizontalLayout>(6, false, 0));
+
+            auto tabConn = std::make_unique<ECDI::Button>("连接与模型");
+            m_hud.settingsTabConn = tabConn.get();
+            tabConn->SetFont(harness::SansFont(harness::kFontSmall));
+            tabConn->SetSize(130, 28);
+            tabConn->SetOnClick([this] { SetSettingsTab(0); });
+            tabBar->AddChild(std::move(tabConn));
+
+            auto tabOrch = std::make_unique<ECDI::Button>("双模型编排");
+            m_hud.settingsTabOrch = tabOrch.get();
+            tabOrch->SetFont(harness::SansFont(harness::kFontSmall));
+            tabOrch->SetSize(130, 28);
+            tabOrch->SetOnClick([this] { SetSettingsTab(1); });
+            tabBar->AddChild(std::move(tabOrch));
+
+            panel->AddChild(std::move(tabBar));
+        }
 
         // ★★ P4 F：字段区收进 ScrollView——sheet 高被视口钳制（vh-80）时字段
         //   可滚（修最小窗 880×460 下原 620 固定高的溢出）。底部保存行/hint
@@ -994,11 +1017,25 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildSettingsSheet() {
                 if (m_appConfig.defaultProviderId == m_editingProviderId) {
                     m_appConfig.defaultProviderId = m_appConfig.providers.front().id;
                 }
+                if (m_appConfig.plannerProviderId == m_editingProviderId) {
+                    m_appConfig.plannerProviderId.clear();
+                    m_appConfig.plannerModel.clear();
+                    m_appConfig.orchestratorEnabled = false;
+                }
+                if (m_appConfig.executorProviderId == m_editingProviderId) {
+                    m_appConfig.executorProviderId.clear();
+                    m_appConfig.executorModel.clear();
+                    m_appConfig.orchestratorEnabled = false;
+                }
                 std::string saveError;
                 if (!m_appConfig.Save(saveError)) {
                     m_hud.settingsHint->SetText("配置写入失败：" + saveError);
+                    std::string reloadError;
+                    m_appConfig.Load(reloadError);
                     return;
                 }
+                SyncOrchDraftFromConfig();
+                m_orchListDirty = true;
                 m_editingProviderId = m_appConfig.defaultProviderId;
                 // ★ v4 第三步：编辑目标换人了 ⇒ 模型编辑目标也跟着换成新那家的激活模型，
                 //   否则字段区编的还是"刚被删掉那家"的模型名（保存时会被当成新增）。
@@ -1111,14 +1148,129 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildSettingsSheet() {
                      &m_hud.settingsAllowReadOnlyCmds, {"off", "on"});
         addPresetRow("运行中次级折叠默认（b1=当前步展开 / b2=连当前步也收起）",
                      &m_hud.settingsLiveStepFold, {"b1", "b2"});
-        addPresetRow("双模型编排（off=关闭 / on=规划与实施分离）",
-                     &m_hud.settingsOrchestratorEnabled, {"off", "on"});
-        addPresetRow("编排交接审批（auto=自动交接 / ask=先弹方案确认卡）",
-                     &m_hud.settingsOrchestratorApproval, {"auto", "ask"});
-        addLabel("实施模型（格式：提供商ID/模型名，双模型编排开启时必填）");
-        addInput(&m_hud.settingsExecutorTarget, false);
         addLabel("API Key（存入 Windows 凭据管理器；不进配置文件、不经协议）");
         addInput(&m_hud.settingsKey, true);
+
+        // ── 第二选项卡：双模型编排（独立 ScrollView，与 settingsSv 同为 panel 直接子项）──
+        {
+            auto orchSv = std::make_unique<ECDI::ScrollView>();
+            m_hud.settingsOrchSv = orchSv.get();
+            orchSv->SetSize(520, 400);
+            orchSv->SetStretch(1);
+            orchSv->SetScrollStep(28);
+            ApplyCompactScrollBars(*orchSv);
+            ECDI::Widget* orchContent = &orchSv->GetContentView();
+            orchContent->SetLayout(std::make_unique<ECDI::VerticalLayout>(6, false, 4));
+            orchSv->SetVisible(false);
+
+            auto addOrchLabel = [&orchContent](const std::string& text) {
+                auto l = std::make_unique<ECDI::Label>(text);
+                l->SetTextColor(kDarkMuted);
+                l->SetFont(harness::SansFont(harness::kFontSmall));
+                l->SetSize(500, 20);
+                orchContent->AddChild(std::move(l));
+            };
+
+            addOrchLabel("双模型编排模式（规划模型负责调研与方案，执行模型负责实施与验证）");
+            {
+                auto row = std::make_unique<ECDI::Panel>();
+                row->SetSize(500, 34);
+                row->SetLayout(std::make_unique<ECDI::HorizontalLayout>(8, false, 2));
+
+                auto offBtn = std::make_unique<ECDI::Button>("关闭");
+                m_hud.orchEnableOffBtn = offBtn.get();
+                offBtn->SetFont(harness::SansFont(harness::kFontSmall));
+                offBtn->SetSize(110, 28);
+                offBtn->SetOnClick([this] {
+                    m_draftOrchEnabled = false;
+                    RefreshOrchControls();
+                    RequestRepaint();
+                });
+                row->AddChild(std::move(offBtn));
+
+                auto onBtn = std::make_unique<ECDI::Button>("开启");
+                m_hud.orchEnableOnBtn = onBtn.get();
+                onBtn->SetFont(harness::SansFont(harness::kFontSmall));
+                onBtn->SetSize(110, 28);
+                onBtn->SetOnClick([this] {
+                    m_draftOrchEnabled = true;
+                    RefreshOrchControls();
+                    RequestRepaint();
+                });
+                row->AddChild(std::move(onBtn));
+
+                orchContent->AddChild(std::move(row));
+            }
+
+            addOrchLabel("阶段交接审批（规划 → 执行）");
+            {
+                auto row = std::make_unique<ECDI::Panel>();
+                row->SetSize(500, 34);
+                row->SetLayout(std::make_unique<ECDI::HorizontalLayout>(8, false, 2));
+
+                auto autoBtn = std::make_unique<ECDI::Button>("自动交接（auto）");
+                m_hud.orchApprovalAutoBtn = autoBtn.get();
+                autoBtn->SetFont(harness::SansFont(harness::kFontSmall));
+                autoBtn->SetSize(150, 28);
+                autoBtn->SetOnClick([this] {
+                    m_draftOrchApproval = "auto";
+                    RefreshOrchControls();
+                    RequestRepaint();
+                });
+                row->AddChild(std::move(autoBtn));
+
+                auto askBtn = std::make_unique<ECDI::Button>("先弹确认卡（ask）");
+                m_hud.orchApprovalAskBtn = askBtn.get();
+                askBtn->SetFont(harness::SansFont(harness::kFontSmall));
+                askBtn->SetSize(150, 28);
+                askBtn->SetOnClick([this] {
+                    m_draftOrchApproval = "ask";
+                    RefreshOrchControls();
+                    RequestRepaint();
+                });
+                row->AddChild(std::move(askBtn));
+
+                orchContent->AddChild(std::move(row));
+            }
+
+            {
+                auto card = std::make_unique<ECDI::Panel>();
+                card->SetSize(500, 56);
+                card->SetStyle(ECDI::PanelStyleOverride{
+                    .background = kPanel2,
+                    .cornerRadius = kRadiusBtn,
+                    .borderWidth = 1.0f,
+                    .borderColor = kLine});
+                card->SetLayout(std::make_unique<ECDI::VerticalLayout>(4, false, 8));
+
+                auto pLbl = std::make_unique<ECDI::Label>("规划模型（Planner）：未选择");
+                m_hud.orchPlannerSummary = pLbl.get();
+                pLbl->SetTextColor(kDarkInk);
+                pLbl->SetFont(harness::SansFont(harness::kFontSmall));
+                pLbl->SetSize(484, 18);
+                card->AddChild(std::move(pLbl));
+
+                auto eLbl = std::make_unique<ECDI::Label>("执行模型（Executor）：未选择");
+                m_hud.orchExecutorSummary = eLbl.get();
+                eLbl->SetTextColor(kDarkInk);
+                eLbl->SetFont(harness::SansFont(harness::kFontSmall));
+                eLbl->SetSize(484, 18);
+                card->AddChild(std::move(eLbl));
+
+                orchContent->AddChild(std::move(card));
+            }
+
+            addOrchLabel("已录入的模型（点击直接指定为规划模型或执行模型）");
+            {
+                auto list = std::make_unique<ECDI::Panel>();
+                m_hud.orchModelList = list.get();
+                list->SetSize(500, 26);
+                list->SetLayout(std::make_unique<ECDI::VerticalLayout>(4, false, 0));
+                orchContent->AddChild(std::move(list));
+            }
+
+            panel->AddChild(std::move(orchSv));
+        }
 
         {
             auto row = std::make_unique<ECDI::Panel>();
@@ -1148,7 +1300,10 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildSettingsSheet() {
                 .pressedBackground = harness::kBtnPrimaryPressed,
                 .hoverBackground = harness::kBtnPrimaryHover});
             save->SetSize(140, 30);
-            save->SetOnClick([this] { OnSettingsSave(); });
+            save->SetOnClick([this] {
+                if (m_settingsTab == 1) OnOrchestratorSave();
+                else OnSettingsSave();
+            });
             row->AddChild(std::move(save));
 
             auto closeBtn = std::make_unique<ECDI::Button>("关闭");
@@ -1198,6 +1353,9 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildSettingsSheet() {
     //   要求字段为空）⇒ 不刷的话那里是一块高 26 的空白带（实测截图：只有"模型"
     //   标签，下面什么都没有，看不出该先选提供商）。
     RebuildSettingsModelList();
+    RefreshOrchControls();
+    RebuildSettingsOrchModelList();
+    ApplySettingsTab();
 
     return settingsSheetOwned;
 }

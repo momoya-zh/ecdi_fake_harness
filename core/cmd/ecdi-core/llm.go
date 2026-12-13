@@ -725,7 +725,65 @@ func (openaiChatCodec) SetHeaders(req *http.Request, cfg llmConfig) {
 	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(cfg.Key))
 }
 
+func normalizeToolCallArguments(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "{}"
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &obj); err == nil && obj != nil {
+		return raw
+	}
+	b, err := json.Marshal(map[string]string{"_invalid_json": raw})
+	if err != nil {
+		return "{}"
+	}
+	return string(b)
+}
+
+func sanitizeOpenAIChatMessages(msgs []chatMessage) []chatMessage {
+	changed := false
+	for _, m := range msgs {
+		for _, tc := range m.ToolCalls {
+			if normalizeToolCallArguments(tc.Function.Arguments) != tc.Function.Arguments {
+				changed = true
+				break
+			}
+		}
+		if changed {
+			break
+		}
+	}
+	if !changed {
+		return msgs
+	}
+	out := make([]chatMessage, len(msgs))
+	copy(out, msgs)
+	for i := range out {
+		if len(out[i].ToolCalls) == 0 {
+			continue
+		}
+		var tcCopy []apiToolCall
+		for j, tc := range out[i].ToolCalls {
+			norm := normalizeToolCallArguments(tc.Function.Arguments)
+			if norm == tc.Function.Arguments {
+				continue
+			}
+			if tcCopy == nil {
+				tcCopy = make([]apiToolCall, len(out[i].ToolCalls))
+				copy(tcCopy, out[i].ToolCalls)
+			}
+			tcCopy[j].Function.Arguments = norm
+		}
+		if tcCopy != nil {
+			out[i].ToolCalls = tcCopy
+		}
+	}
+	return out
+}
+
 func (openaiChatCodec) BuildPayload(cfg llmConfig, msgs []chatMessage, tools []toolDef) ([]byte, error) {
+	msgs = sanitizeOpenAIChatMessages(msgs)
 	hasImages := false
 	for _, m := range msgs {
 		if len(m.Images) > 0 {

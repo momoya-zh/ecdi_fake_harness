@@ -65,10 +65,7 @@ func (openaiResponsesCodec) BuildPayload(cfg llmConfig, msgs []chatMessage, tool
 				})
 			}
 			for _, tc := range m.ToolCalls {
-				args := tc.Function.Arguments
-				if strings.TrimSpace(args) == "" {
-					args = "{}"
-				}
+				args := normalizeToolCallArguments(tc.Function.Arguments)
 				input = append(input, map[string]any{
 					"type":      "function_call",
 					"call_id":   tc.ID,

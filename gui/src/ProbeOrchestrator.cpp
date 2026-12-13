@@ -8,6 +8,9 @@
 #include "ThemeUsing.h"
 
 #include "ECDI/Widget/Button.h"
+#include "ECDI/Widget/Label.h"
+#include "ECDI/Widget/Panel.h"
+#include "ECDI/Widget/ScrollView.h"
 
 #include <cstdio>
 #include <string>
@@ -31,11 +34,13 @@ void HarnessApp::RunOrchestratorProbe() {
         m_sess->hasOrchestratorCap &&
         m_sess->orchestratorEnabled &&
         !m_sess->orchPlannerModel.empty() &&
-        !m_sess->orchExecutorModel.empty();
+        !m_sess->orchExecutorModel.empty() &&
+        (m_sess->transcript.UnknownTypes() == 0);
     add("cap-and-hello", helloOk,
         "cap=" + std::to_string(m_sess->hasOrchestratorCap ? 1 : 0) +
         " planner=" + m_sess->orchPlannerModel +
-        " executor=" + m_sess->orchExecutorModel);
+        " executor=" + m_sess->orchExecutorModel +
+        " unknownTypes=" + std::to_string(m_sess->transcript.UnknownTypes()));
 
     // 2. phase-handoff：夹具中经历 execute -> plan -> execute 三次切换，终态为 execute，handoffCount == 3
     const bool handoffOk =
@@ -83,6 +88,79 @@ void HarnessApp::RunOrchestratorProbe() {
         (offChip.find("[实施]") == std::string::npos) &&
         (offChip.find("[规划]") == std::string::npos);
     add("negative-no-cap", negOk, "offChip=" + offChip);
+
+    // 6. orch-tab-ui：独立「双模型编排」选项卡可切换、列出已录入模型、并选择规划/执行模型
+    {
+        const AppConfig savedCfg = m_appConfig;
+        const bool savedOrch = m_draftOrchEnabled;
+        const std::string savedApp = m_draftOrchApproval;
+        const std::string savedPP = m_draftPlannerProvider;
+        const std::string savedPM = m_draftPlannerModel;
+        const std::string savedEP = m_draftExecutorProvider;
+        const std::string savedEM = m_draftExecutorModel;
+        const int savedTab = m_settingsTab;
+        const bool savedVis = m_settingsVisible;
+
+        OpenSettingsPanel();
+        const bool tab0Ok = (m_settingsTab == 0) &&
+                            m_hud.settingsSv && m_hud.settingsSv->IsVisible() &&
+                            m_hud.settingsOrchSv && !m_hud.settingsOrchSv->IsVisible();
+
+        ProviderConfig p1;
+        p1.id = "orch-p1";
+        p1.name = "OrchP1";
+        p1.baseUrl = "https://p1.invalid/v1";
+        p1.models.push_back(ModelConfig{"glm-5.2", 200000, 8192});
+        p1.activeModel = "glm-5.2";
+
+        ProviderConfig p2;
+        p2.id = "orch-p2";
+        p2.name = "OrchP2";
+        p2.baseUrl = "https://p2.invalid/v1";
+        p2.models.push_back(ModelConfig{"u2-flash", 1048576, 8192});
+        p2.activeModel = "u2-flash";
+
+        m_appConfig.providers.push_back(p1);
+        m_appConfig.providers.push_back(p2);
+
+        SetSettingsTab(1);
+        const bool tab1Ok = (m_settingsTab == 1) &&
+                            m_hud.settingsSv && !m_hud.settingsSv->IsVisible() &&
+                            m_hud.settingsOrchSv && m_hud.settingsOrchSv->IsVisible() &&
+                            m_hud.settingsSave && m_hud.settingsSave->GetText() == "保存并应用";
+
+        m_draftPlannerProvider = "orch-p1";
+        m_draftPlannerModel = "glm-5.2";
+        m_draftExecutorProvider = "orch-p2";
+        m_draftExecutorModel = "u2-flash";
+        RefreshOrchControls();
+        RebuildSettingsOrchModelList();
+
+        const std::string pSum = m_hud.orchPlannerSummary ? m_hud.orchPlannerSummary->GetText() : "";
+        const std::string eSum = m_hud.orchExecutorSummary ? m_hud.orchExecutorSummary->GetText() : "";
+        const bool summaryOk =
+            (pSum.find("glm-5.2") != std::string::npos) &&
+            (eSum.find("u2-flash") != std::string::npos);
+        const bool listOk = m_hud.orchModelList && m_hud.orchModelList->GetChildCount() >= 4;
+
+        m_appConfig = savedCfg;
+        m_draftOrchEnabled = savedOrch;
+        m_draftOrchApproval = savedApp;
+        m_draftPlannerProvider = savedPP;
+        m_draftPlannerModel = savedPM;
+        m_draftExecutorProvider = savedEP;
+        m_draftExecutorModel = savedEM;
+        SetSettingsTab(savedTab);
+        SetSettingsVisible(savedVis);
+        RefreshOrchControls();
+        RebuildSettingsOrchModelList();
+
+        add("orch-tab-ui", tab0Ok && tab1Ok && summaryOk && listOk,
+            "tab0=" + std::to_string(tab0Ok ? 1 : 0) +
+            " tab1=" + std::to_string(tab1Ok ? 1 : 0) +
+            " sum=" + std::to_string(summaryOk ? 1 : 0) +
+            " list=" + std::to_string(listOk ? 1 : 0));
+    }
 }
 
 void HarnessApp::AppendOrchestratorProbeSummary(std::string& json) {

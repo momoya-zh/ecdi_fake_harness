@@ -248,6 +248,7 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildTodoRow(const Block& block, RowRe
     label->SetWordWrap(true);
     label->SetFont(harness::MonoFont(14.0f));
     body->GetContent()->AddChild(std::move(label));
+    if (rec.expanded) body->SetExpanded(true);   // 未挂树时瞬时生效（无动画）
 
     panel->AddChild(std::move(body));
     return panel;

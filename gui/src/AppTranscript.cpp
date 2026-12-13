@@ -152,7 +152,9 @@ void HarnessApp::AddRow(std::unique_ptr<ECDI::Widget> row, const RowRec& rec,
     MaterializePendingPrompts();  // keep transient rows physically after canonical rows.
     // settle 后新增的行（发送/停止/回答反馈）没有逐 tick 的 Relayout 可蹭——
     // 排一个补重排脉冲，让定时器把它布局出来
-    m_relayoutPulse = std::max(m_relayoutPulse, 2);
+    if (!m_sess || !m_sess->source || !m_sess->source->IsLive()) {
+        m_relayoutPulse = std::max(m_relayoutPulse, 2);
+    }
     m_liveStructuralDirty = true;
     m_liveUiDirty = true;
 }
@@ -509,6 +511,7 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildBlockRow(const Block& block, RowR
             label->SetFont(f);
         }
         rec.body->GetContent()->AddChild(std::move(label));
+        if (rec.expanded) rec.body->SetExpanded(true);   // 未挂树时瞬时生效（无动画）
         panel->AddChild(std::move(body));
 
         auto rail = std::make_unique<ECDI::Panel>();
@@ -726,6 +729,7 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildBlockRow(const Block& block, RowR
     }
     // Phase 30 批二：CollapsiblePanel 收起态钉住内容可见性（#51④）——
     // 收起溢绘已由框架修复，应用侧 SetVisible workaround 退役。
+    if (rec.expanded) body->SetExpanded(true);   // 未挂树时瞬时生效（无动画）
     panel->AddChild(std::move(body));
 
     auto rail = std::make_unique<ECDI::Panel>();
@@ -929,7 +933,10 @@ void HarnessApp::ToggleRow(RowRec& stored, bool reasoning) {
             stored.textSyncPending = false;
         }
         if (stored.body) {
-            const int innerW = std::max(160, TranscriptLayoutWidth() - stored.indent);
+            const bool inAgentTab = m_sess && !m_sess->activeAgentTab.empty();
+            const int innerW0 = std::max(120, TranscriptLayoutWidth() - 2 * harness::internal::kCanvasPadX);
+            const int effIndent = inAgentTab ? 0 : stored.indent;
+            const int innerW = std::max(160, innerW0 - effIndent);
             const int bodyW = innerW - 2 * harness::internal::kRowPadX;
             const int wrapW = std::max(40, bodyW - 20);
             if (!stored.label->IsWordWrap()) stored.label->SetWordWrap(true);
@@ -946,15 +953,17 @@ void HarnessApp::ToggleRow(RowRec& stored, bool reasoning) {
                 bodyH += static_cast<int>(stored.proposal.lines.size()) * kProposalLineH + barExtra;
             }
             stored.bodyH = bodyH;
-            if (stored.lastBodyW != bodyW || stored.lastBodyH != bodyH) {
-                stored.lastBodyW = bodyW;
-                stored.lastBodyH = bodyH;
-                stored.body->SetSize(bodyW, bodyH);
-            }
+            stored.body->SetPosition(harness::internal::kRowPadX, 2 + harness::internal::kHeaderH + 2);
+            stored.lastBodyW = bodyW;
+            stored.lastBodyH = bodyH;
+            stored.body->SetSize(bodyW, bodyH);
         }
     }
     stored.layoutDirty = true;
-    if (stored.body) stored.body->Toggle();
+    if (stored.body) {
+        stored.body->SetExpanded(stored.expanded);
+        stored.bodyAnimUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds(240);
+    }
     // 箭头随展开态翻转（﹀ ⇄ ︿）；文案与 token 副标由**单一真相源**决定，
     // 故回查块（`block_end` 可能已到达 ⇒ 文案应为「已完成」+ tokens）
     if (stored.headerBtn) {
@@ -983,7 +992,7 @@ void HarnessApp::ToggleRow(RowRec& stored, bool reasoning) {
             }
         }
     }
-    m_relayoutPulse = 12;   // ~400ms：覆盖 200ms 折叠动画
+    m_relayoutPulse = std::max(m_relayoutPulse, 12);   // ~400ms：覆盖 200ms 折叠动画
     // ★★ Step 5：展开态也进 sidecar（门槛见 `CanSaveUiState`；理由同 MarkAnswered）。
     if (CanSaveUiState()) SaveUiState(*m_sess);
     Relayout();             // 立即重排一次（settle 后定时器路径不再经过 Relayout）
@@ -991,7 +1000,9 @@ void HarnessApp::ToggleRow(RowRec& stored, bool reasoning) {
 }
 
 void HarnessApp::CreateBlockRow(const Block& block) {
+    const bool defaultExpanded = (block.kind == "tool_call" && block.name == "todo_write");
     RowRec rec;
+    rec.expanded = defaultExpanded;
     auto panel = BuildBlockRow(block, rec);
 
     // ★★ 0c：**先**登记模型条目，**再**交给 `AddRow`——
@@ -999,7 +1010,7 @@ void HarnessApp::CreateBlockRow(const Block& block) {
     TimelineEntry entry;
     entry.kind = TimelineEntry::Kind::Block;
     entry.id = block.id;
-    entry.expanded = false;
+    entry.expanded = defaultExpanded;
     m_sess->timeline.push_back(entry);
 
     AddRow(std::move(panel), rec, block.id, m_sess->timeline.size() - 1);
@@ -1015,13 +1026,6 @@ void HarnessApp::CreateBlockRow(const Block& block) {
     // 只有可折叠行需要绑回调（普通气泡/未知 kind 无展开体）
     if (stored.body && stored.headerBtn) BindCollapsible(m_sess->rows.size() - 1);
 
-    // ★★ 2026-12-05：待办清单**默认展开**——它存在的全部意义就是被看见。
-    //   ★ 只在此处（首次建行）置 true：`expanded` 会在下一次 `SyncRowViewState`
-    //     写回模型，此后用户手动收起就是模型的真实意图，重建不再抢回。
-    if (block.kind == "tool_call" && block.name == "todo_write" && stored.body) {
-        stored.expanded = true;
-        stored.body->SetExpanded(true);
-    }
     // ★ 新清单到达 ⇒ 隐藏流内合法清单、刷新上方浮动待办条。
     if (block.kind == "tool_call" && block.name == "todo_write") {
         ApplyTodoVisibility();
@@ -1043,6 +1047,14 @@ void HarnessApp::SyncRowViewState() {
     for (RowRec& r : m_sess->rows) {
         if (r.timelineIdx >= m_sess->timeline.size()) continue;
         TimelineEntry& entry = m_sess->timeline[r.timelineIdx];
+        if (r.ask) {
+            if (entry.kind != TimelineEntry::Kind::Ask) continue;
+            if (!r.askId.empty() && entry.id != r.askId) continue;
+        } else if (!r.blockId.empty()) {
+            if (entry.kind != TimelineEntry::Kind::Block || entry.id != r.blockId) continue;
+        } else {
+            continue;
+        }
         if (r.body) entry.expanded = r.expanded;
         if (r.ask) entry.answered = r.answered;
         if ((r.askClarify || r.askPlanCard) && r.clarifyInput && !r.answered) {
@@ -1155,9 +1167,10 @@ void HarnessApp::MaterializeRows() {
 //   ★ 只碰 `m_content` 的子树 ⇒ `CountingPanel`/HUD/侧栏/检查器指针全部存活，
 //     评估读数不中断（整树重建才会打死计数器，那是 Level 2，留给 0e）。
 //   ★ 拆之前必须先把视图状态同步进模型，否则等于"照着一份更旧的模型重建"。
-void HarnessApp::RebuildTranscriptView(const std::vector<std::string>* orderOverride) {
+void HarnessApp::RebuildTranscriptView(const std::vector<std::string>* orderOverride,
+                                         bool syncViewState) {
     HideTooltip();
-    SyncRowViewState();
+    if (syncViewState) SyncRowViewState();
     m_pendingPromptViews.clear();
 
     const int keepScroll = m_scroll ? m_scroll->GetScrollOffsetY() : 0;
@@ -1746,6 +1759,7 @@ void HarnessApp::ToggleTurn(size_t foldIdx) {
             slotsBefore.push_back(k);
         }
     }
+    SyncRowViewState();
     RetagTurns();   // 返回值（可见性变没变）不用：点击必然翻可见性
     std::vector<size_t> slotsAfter;
     for (size_t k = 0; k < m_sess->timeline.size(); ++k) {
@@ -1755,7 +1769,7 @@ void HarnessApp::ToggleTurn(size_t foldIdx) {
         }
     }
     if (slotsBefore != slotsAfter) {
-        RebuildTranscriptView();
+        RebuildTranscriptView(nullptr, false);
         RequestRepaint();
         return;
     }
@@ -1794,6 +1808,7 @@ void HarnessApp::ToggleStep(size_t stepFoldIdx) {
             slotsBefore.push_back(k);
         }
     }
+    SyncRowViewState();
     RetagTurns();
     std::vector<size_t> slotsAfter;
     for (size_t k = 0; k < m_sess->timeline.size(); ++k) {
@@ -1803,7 +1818,7 @@ void HarnessApp::ToggleStep(size_t stepFoldIdx) {
         }
     }
     if (slotsBefore != slotsAfter) {
-        RebuildTranscriptView();
+        RebuildTranscriptView(nullptr, false);
         RequestRepaint();
         return;
     }

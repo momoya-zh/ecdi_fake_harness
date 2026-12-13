@@ -484,10 +484,17 @@ bool HarnessApp::HandleGlobalKeyDown(const ECDI::KeyDownEvent& event) {
         if (key == ECDI::KeyCode::Enter &&
             m_modelPopupSelIdx >= 0 &&
             static_cast<size_t>(m_modelPopupSelIdx) < m_modelPopupEntries.size()) {
-            const std::string pid = m_modelPopupEntries[static_cast<size_t>(m_modelPopupSelIdx)].providerId;
-            const std::string name = m_modelPopupEntries[static_cast<size_t>(m_modelPopupSelIdx)].modelName;
+            const auto& entry = m_modelPopupEntries[static_cast<size_t>(m_modelPopupSelIdx)];
+            const bool isOrch = entry.isOrchestrator;
+            const std::string pid = entry.providerId;
+            const std::string name = entry.modelName;
             SetModelPopupOpen(false);
-            RequestModelSwitch(pid, name);
+            if (isOrch) {
+                OpenSettingsPanel();
+                SetSettingsTab(1);
+            } else {
+                RequestModelSwitch(pid, name);
+            }
             return true;
         }
     }

@@ -249,6 +249,11 @@ void HarnessApp::OnReplayTick() {
         RebuildSettingsProviderList();
         RebuildSettingsModelList();
     }
+    if (m_orchListDirty) {
+        m_orchListDirty = false;
+        RefreshOrchControls();
+        RebuildSettingsOrchModelList();
+    }
     if (m_changesCardDirty) {
         m_changesCardDirty = false;
         RebuildChangesCard();
@@ -347,6 +352,13 @@ void HarnessApp::OnReplayTick() {
             if (m_liveUiDirty || m_liveStructuralDirty || (m_sess && !m_sess->dirtyTextRows.empty())) {
                 FlushLiveUi();
             }
+        }
+        if (m_relayoutPulse > 0) {
+            --m_relayoutPulse;
+            const bool wasPinned = IsPinnedToTail();
+            Relayout();
+            FollowTailIfPinned(wasPinned);
+            RequestRepaint();
         }
         // ★★ 2026-10-27：live 分支也要吃 `m_hudDirty`。
         //   以前只有下面「replay 已 settle」那条分支（`if (m_hudDirty) RefreshHud()`）
@@ -658,7 +670,7 @@ void HarnessApp::FlushPendingFolding() {
         }
     }
     if (slotsBefore != slotsAfter) {
-        RebuildTranscriptView();
+        RebuildTranscriptView(nullptr, false);
     } else {
         ApplyFoldVisibility();
         for (RowRec& r : m_sess->rows) {
@@ -1008,6 +1020,10 @@ void HarnessApp::RouteLastMessage() {
         }
         SyncPermissionControl();
         // spawn 时 GUI 已知道初始提供商（--provider-id 与配置一致）
+        if (m_sess->orchestratorEnabled && !m_sess->orchPlannerProvider.empty()) {
+            if (m_sess->providerId.empty()) m_sess->providerId = m_sess->orchPlannerProvider;
+            if (m_sess->modelName.empty()) m_sess->modelName = m_sess->orchPlannerModel;
+        }
         if (m_sess->providerId.empty()) {
             if (const auto* def = m_appConfig.DefaultProvider()) {
                 m_sess->providerId = def->id;
@@ -1124,7 +1140,7 @@ void HarnessApp::RouteLastMessage() {
             SyncRowViewState();   // 视图→模型：重建会清空 rows
             m_foldDirty = false;
             if (RetagTurns()) {
-                RebuildTranscriptView();
+                RebuildTranscriptView(nullptr, false);
                 FollowTailIfPinned();
                 RequestRepaint();
             }
@@ -1184,27 +1200,6 @@ void HarnessApp::RouteLastMessage() {
                     m_sess->checkpoints.clear();
                     m_sess->pendingRollbackId.clear();
                     m_sess->pendingRollbackTurn = 0;
-        m_sess->orchestratorEnabled = false;
-        m_sess->orchestratorPhase.clear();
-        m_sess->orchestratorApproval.clear();
-        m_sess->orchPlannerProvider.clear();
-        m_sess->orchPlannerModel.clear();
-        m_sess->orchExecutorProvider.clear();
-        m_sess->orchExecutorModel.clear();
-        m_sess->orchHandoffCount = 0;
-        if (const json::Value* orch = msg.Find("orchestrator"); orch && orch->IsObject()) {
-            m_sess->orchestratorEnabled = orch->GetBool("enabled", false);
-            m_sess->orchestratorPhase = orch->GetString("phase");
-            m_sess->orchestratorApproval = orch->GetString("approval");
-            if (const json::Value* pl = orch->Find("planner"); pl && pl->IsObject()) {
-                m_sess->orchPlannerProvider = pl->GetString("provider");
-                m_sess->orchPlannerModel = pl->GetString("model");
-            }
-            if (const json::Value* ex = orch->Find("executor"); ex && ex->IsObject()) {
-                m_sess->orchExecutorProvider = ex->GetString("provider");
-                m_sess->orchExecutorModel = ex->GetString("model");
-            }
-        }
                     m_pendingRollbackConfirmTurn = 0;
                     m_pendingForceRollbackTurn = 0;
                     m_changesCardDirty = true;
