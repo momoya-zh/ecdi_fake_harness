@@ -518,3 +518,73 @@ func TestCodecMultimodalImagePayloads(t *testing.T) {
 		t.Fatalf("unexpected anthropic image source: %v", src)
 	}
 }
+
+func TestSubagentMessages_MultiProtocolValid(t *testing.T) {
+	sess := &session{
+		cwd:    "/tmp/ws",
+		agents: agentOpts{maxTurns: 4},
+	}
+	sub := &subagent{
+		sess: sess,
+		id:   "a1",
+		task: "read mod_a/info.txt",
+	}
+
+	checkTurn := func(label string, msgs []chatMessage) {
+		t.Helper()
+		rawAnth, err := (anthropicCodec{}).BuildPayload(llmConfig{Model: "u2-flash"}, msgs, nil)
+		if err != nil {
+			t.Fatalf("%s anthropic BuildPayload: %v", label, err)
+		}
+		var anthBody map[string]any
+		if err := json.Unmarshal(rawAnth, &anthBody); err != nil {
+			t.Fatalf("%s anthropic unmarshal: %v", label, err)
+		}
+		if sys, _ := anthBody["system"].(string); strings.TrimSpace(sys) == "" {
+			t.Fatalf("%s anthropic system should be non-empty", label)
+		}
+		anthMsgs, _ := anthBody["messages"].([]any)
+		if len(anthMsgs) == 0 {
+			t.Fatalf("%s anthropic messages should be non-empty", label)
+		}
+		if firstRole, _ := anthMsgs[0].(map[string]any)["role"].(string); firstRole != "user" {
+			t.Fatalf("%s anthropic first message role = %q, want user", label, firstRole)
+		}
+
+		rawResp, err := (openaiResponsesCodec{}).BuildPayload(llmConfig{Model: "gpt-5"}, msgs, nil)
+		if err != nil {
+			t.Fatalf("%s responses BuildPayload: %v", label, err)
+		}
+		var respBody map[string]any
+		if err := json.Unmarshal(rawResp, &respBody); err != nil {
+			t.Fatalf("%s responses unmarshal: %v", label, err)
+		}
+		if instr, _ := respBody["instructions"].(string); strings.TrimSpace(instr) == "" {
+			t.Fatalf("%s responses instructions should be non-empty", label)
+		}
+		respInput, _ := respBody["input"].([]any)
+		if len(respInput) == 0 {
+			t.Fatalf("%s responses input should be non-empty", label)
+		}
+		if firstRole, _ := respInput[0].(map[string]any)["role"].(string); firstRole != "user" {
+			t.Fatalf("%s responses first input role = %q, want user", label, firstRole)
+		}
+	}
+
+	// Turn 1: empty history
+	checkTurn("turn1", sub.messages())
+
+	// Turn 2: after tool_call + tool result
+	sub.history = []chatMessage{
+		{
+			Role: "assistant",
+			ToolCalls: []apiToolCall{{
+				ID:       "call_1",
+				Type:     "function",
+				Function: funcSpec{Name: "read_file", Arguments: `{"path":"mod_a/info.txt"}`},
+			}},
+		},
+		{Role: "tool", ToolCallID: "call_1", Content: "KEY_A=111"},
+	}
+	checkTurn("turn2", sub.messages())
+}

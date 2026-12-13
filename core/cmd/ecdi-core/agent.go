@@ -411,16 +411,18 @@ func isReadOnlyTool(name string) bool {
 	return false
 }
 
-// messages：系统消息现建（与主代理同一条理由：工作区可能已切换）+ 本代理历史。
+// messages：系统消息现建（与主代理同一条理由：工作区可能已切换）+ 初始 user 任务 + 本代理历史。
 func (a *subagent) messages() []chatMessage {
 	sys := fmt.Sprintf("你是主代理委派出来的子代理，负责一个**只读**探查任务。当前工作区：%s。\n"+
-		"任务：%s\n"+
 		"你只能用 read_file / read_image / list_dir / find_files / grep（相对路径以工作区为根，越界会被拒绝），"+
 		"不能修改任何文件、不能执行命令、不能再派子代理。\n"+
 		"你的探查预算上限为 %d 轮（同一轮可并行调用多个只读工具）；请在预算内完成探查并用**简短结论**回答（不超过 200 字，不复述过程、不贴大段原文）；"+
-		"任务无法完成就直接说明原因。用用户的语言回答。", a.sess.cwd, a.task, a.sess.agents.maxTurns)
-	msgs := make([]chatMessage, 0, len(a.history)+1)
-	msgs = append(msgs, chatMessage{Role: "system", Content: sys})
+		"任务无法完成就直接说明原因。用用户的语言回答。", a.sess.cwd, a.sess.agents.maxTurns)
+	msgs := make([]chatMessage, 0, len(a.history)+2)
+	msgs = append(msgs,
+		chatMessage{Role: "system", Content: sys},
+		chatMessage{Role: "user", Content: a.task},
+	)
 	// ★ 子代理没有 API usage 锚点（它的 usage 只累加到 inTok/outTok），
 	//   所以只能做纯本地的“保留最近 2 条 tool 结果”折叠，零额外请求。
 	//   历史本身不动：每次组装请求时现算视图（与根代理同一条纪律）。
