@@ -10,9 +10,9 @@
 
 ### 30 Seconds in English
 
-A **tool-using LLM agent runtime in Go** (`ecdi-core`): streaming tool-call aggregation, `ask` permission gates with unified diff previews, workspace-pinned file tools, a Windows L1 command sandbox (Job Object + restricted token), parallel sub-agents, background jobs with incremental output, an MCP host (stdio + Streamable HTTP + legacy SSE), multi-provider switching with Windows Credential Manager storage, and a credential-free `--provider=script` mode. ~11.4k non-test lines of Go (plus 17 test files), **zero third-party dependencies**.
+A **tool-using LLM agent runtime in Go** (`ecdi-core`): multi-protocol LLM codecs (`openai-chat`, `openai-responses`, `anthropic`), streaming tool-call aggregation, `ask` / `ask_user` / `propose_plan` gates with unified diff previews, workspace-pinned file tools, SSRF-hardened `web_fetch` & multimodal `read_image`, turn-level file checkpoints & rollback, a Windows L1 command sandbox (Job Object + restricted token), parallel sub-agents, background jobs with incremental output, an MCP host (stdio + Streamable HTTP + legacy SSE), multi-provider switching with Windows Credential Manager storage, and a credential-free `--provider=script` mode. ~15.9k non-test lines of Go (39 files, plus 26 test files), **zero third-party dependencies**.
 
-The client (`harness_gui`) is a native Windows C++20 desktop app built externally against **ECDI**. The two halves communicate over a **versioned JSONL protocol** (`v7`, invariants `I1–I15`, executable validator). A scripted `fake-core` drives the exact same client for deterministic regression — **41 GUI probes, 26 protocol fixtures, and 160 archived eval readings** under [`evals/`](evals/).
+The client (`harness_gui`) is a native Windows C++20 desktop app built externally against **ECDI**. The two halves communicate over a **versioned JSONL protocol** (`v7`, invariants `I1–I16`, executable validator). A scripted `fake-core` drives the exact same client for deterministic regression — **45 GUI probes, 34 protocol fixtures, and 160 archived eval readings** under [`evals/`](evals/).
 
 **Honest limits:** Building `harness_gui` from source requires a self-built ECDI install prefix (`find_package(ECDI CONFIG REQUIRED)`, not vendored). Prebuilt Windows x64 binaries ([`docs/release-v0.1.0.md`](docs/release-v0.1.0.md)) avoid MSVC/ECDI setup, while live model runs require an OpenAI-compatible endpoint and API key. Protocol validation, Go tests, and `--provider=script` need neither ECDI nor an API key.
 
@@ -21,7 +21,7 @@ The client (`harness_gui`) is a native Windows C++20 desktop app built externall
 ## 架构一眼看懂
 
 ```text
-                    JSONL v7（1 行 = 1 JSON，I1–I15）
+                    JSONL v7（1 行 = 1 JSON，I1–I16）
 ┌───────────────────────────┐   stdin / stdout 管道   ┌───────────────────────────────┐
 │  harness_gui.exe          │ ◄─────────────────────► │ ChildSource: ecdi-core.exe    │
 │  (C++20 / ECDI 原生桌面端) │                         │ 真模型 / --provider=script    │
@@ -55,7 +55,7 @@ cd core && go test ./... && go build -o bin/ecdi-core.exe ./cmd/ecdi-core && cd 
 python tools/script-smoke/drive.py
 ```
 
-`validate.py` 退出码表示未符合预期的夹具数（`0` 为全绿；25 份夹具中 12 份 `hostile` 必须触发违规才算通过）。
+`validate.py` 退出码表示未符合预期的夹具数（`0` 为全绿；34 份夹具中 15 份 `hostile` 必须触发违规才算通过）。
 
 > 不想配置 MSVC 和 ECDI 编译桌面端？可使用 [`tools/make-dist.py`](tools/make-dist.py) 构建（或获取）预编译 Windows x64 压缩包，解压即可通过 `--replay` 或 `--provider=script` 体验完整 GUI。打包与运行说明见 [`docs/release-v0.1.0.md`](docs/release-v0.1.0.md) 与 [`docs/release-notes-v0.1.0.md`](docs/release-notes-v0.1.0.md)。
 
@@ -119,14 +119,16 @@ cd ..
 
 | 能力 | 落点 | 行为与边界 |
 |---|---|---|
-| **工具循环与传输容错** | `session.go` / `agent.go` / `llm.go` | 流式 `delta` 聚合为 `tool_calls` 回灌模型，支持单轮多工具调用；遇 HTTP/2 协议/帧错误自动降级 HTTP/1.1 重试 |
+| **多协议与工具循环** | `llm*.go` / `session.go` / `agent.go` | 支持 `openai-chat` / `openai-responses` / `anthropic` 三协议编解码与流式 `tool_calls` 聚合，支持单轮多工具调用；遇 HTTP/2 协议/帧错误自动降级 HTTP/1.1 重试 |
 | **权限模式** | `permission.go`（协议 v7 §3.15） | `plan` / `ask` / `edit` / `auto` 四档，运行期可切（仅 `idle`，GUI 排队）：`plan` 只读裁表并硬拒写/命令/MCP；`edit` 只放行工作区内非 `.git/` 写工具；`auto` 强绑 L1 沙盒 + 工作区 `cwd` + 破坏性/越界命令词法护栏（命中仍 ask，MCP 仍 ask）；默认值存 `config.json`（v6），新会话按它拉起 core |
+| **澄清、方案与网页/识图** | `ask_user.go` / `propose_plan.go` / `web_fetch.go` / `read_image.go` | `ask_user` 结构化澄清卡（`clarify`）；`propose_plan` 方案确认卡（`plan`，批准后 `askId` 轮内切档）；`web_fetch` 带 SSRF 防护的网页抓取；`read_image` 多模态图片读取与像素封顶 |
+| **检查点与变更追踪** | `session.go` / `diff.go`（协议 v7 §3.16） | 回合级文件检查点（`checkpoint` created/rollback），按栈序倒序撤销 `write_file`/`edit_file` 变更并检测外部漂移（`drifted`，`force:true` 可覆盖） |
 | **待办清单** | `todo.go`（协议零改动） | `todo_write` 整表覆盖（`pending` / `in_progress` / `completed`，≤50 项，`[]` = 清空）；**免 ask**且不进 `--allow-tools` 默认名单（纯显示，不扩大授权面）；非法输入整批 `ok:false`（`null` ≠ `[]`）；**core 零状态**——唯一真相是最后一条合法调用的 `args` |
 | **ask 权限门** | `tools.go` | 只读四件（`read_file` / `list_dir` / `find_files` / `grep`）默认免 ask，`--allow-tools` 可改写名单（`--allow-tools=` 恢复全 ask），写工具与命令留门内；`--allow-readonly-commands` 可再放行只读 git 查询（`status` / `rev-parse` / `ls-files` / `log`，纯字符串白名单、fail-closed），其余命令仍 ask；提案卡附 unified diff 与完整作用域 |
 | **路径约束** | `tools.go` | 按解析后的真实路径钉在工作区内，拒绝 `..` 逃逸、根外绝对路径及指向外部的符号链接 / junction |
 | **L1 命令沙盒** | `sandbox_windows.go` | Windows 下 `run_command` 默认进 Job Object + 受限令牌（整树强杀、内存 ≤1GB、进程 ≤32、特权剥离、fail-closed）；仅 `--sandbox=false` 可显式降级；非 Windows 退守进程组 |
 | **子代理委派** | `agent.go`（协议 v5 `--agents`） | `task` 工具，并行 ≤8（默认 2）、每代理 8 轮 / 120s、深度固定 1、上下文隔离（主历史只落一条结论）、**委派即授权**、子代理拿不到 MCP 外部工具 |
-| **后台长任务** | `jobs.go`（协议 v6） | `run_command` 后台模式 + `job_output` / `job_kill` / `job_list`（控制工具不过 ask）；256KB 环窗、并发 4、30min 上限、Windows GBK 控制台输出自动转 UTF-8、会话退出全杀 |
+| **后台长任务** | `jobs.go`（协议 v6） | `run_command` 后台模式 + `job_output` / `job_kill` / `job_list`（控制工具不过 ask）；256KB 环窗、并发 4、30min 上限（结束即停 timer、已结束作业最多保留 32 条）、Windows GBK 控制台输出自动转 UTF-8、会话退出全杀 |
 | **MCP Host** | `mcp*.go` | 支持 stdio JSON-RPC 2.0、Streamable HTTP（`2025-06-18`）与 legacy HTTP+SSE；三级配置发现（`--mcp-config` → `<ws>/.ecdi/mcp.json` 或 `<ws>/mcp.json` → `%APPDATA%\ecdi-fake-harness\mcp.json`）；工具名 `mcp__<srv>__<tool>`（含名称/schema 规约防 400）、默认全过 ask、24KB 输出上限、`--mcp-timeout`（默认 60s）与服务级 `timeout`、取消真发 `notifications/cancelled`、崩溃按需重启 ≤3 次、`--mcp-env=minimal`、`tools/list_changed` 热更新（详见 [`docs/mcp-host-plan.md`](docs/mcp-host-plan.md)） |
 | **多提供商热切换** | `session.go`（协议 v4） | 支持多家 OpenAI 兼容端点与上下文/输出挡位；输出中排队、本轮结束后切换不丢历史；密钥只进 Windows 凭据管理器（`ECDI.FakeHarness.v1.Provider.<id>`） |
 | **上下文与会话** | `session.go` / `core/internal/{memory,contextlog}` | 三级压缩（旧工具载荷折叠 → LLM 摘要 → 确定性兜底）；会话持久化、启动恢复、归档与冻结时钟 |
@@ -136,18 +138,18 @@ cd ..
 
 | 模块 | 能力 |
 |---|---|
-| **转录与富内容** | 流式增量渲染；Markdown 块级（标题 / 代码块 / 列表 / 引用 / 分隔线 / 表格）+ 行内**粗体 · 斜体 · 删除线 · 行内 code（带底色）· 链接（点击打开）** + **脚注** + **`$…$` 行内公式与 `$$…$$` 二维公式**；思维链默认折叠；回答结束后**回合级折叠**（`› 已完成 · N 步 · X.Xs`，展开/收起行数不变）；正文可选中复制（`--selectable-rows`）及按块 / 全部复制 |
-| **输入与审批交互** | **版心对齐的单行浮卡输入区**（随正文版心同宽、折行自动长高、按钮并排底对齐、提示行外置卡片下方）；文件导入暂存（拷入 `<ws>/.ecdi/imports/`，>10MB 或无工作区拒绝）；ask 提案卡（unified diff + 作用域 + 审批留痕）；顶栏模型 / 思考 chip 切换（窄窗 `<1000px` 自动收起思考 chip）与上下文用量环；全局快捷键（`Ctrl+B` 侧栏 / `Ctrl+I` 检视栏 / `Ctrl+,` 设置 / `Ctrl+N` 新建 / `Ctrl+M` 模型 / `Ctrl+Shift+D` 视图模式 / `Esc` 逐层退出） |
-| **多会话与检视** | 多会话创建、切换、归档、删除与持久化恢复；工作区租约、真实目录列表与文件只读预览；子代理缩进与连续归属轨道 + 检视栏代理 / MCP / 模型卡；浅色 / 深色运行期整树重建；**用户模式 ↔ 开发者模式**分流；最小窗口尺寸 880×460（框架拦截不回弹） |
+| **转录与富内容** | 流式增量渲染；Design System v2.1（Slate + Indigo）；Markdown 块级（标题 / 代码块 `TextSpan` 语法高亮 / 列表 / 引用 / 分隔线 / 表格）+ 行内**粗体 · 斜体 · 删除线 · 行内 code（带底色）· 链接（点击打开）** + **脚注** + **`$…$` 行内公式与 `$$…$$` 二维公式**；思维链默认折叠；回答结束后**回合级折叠**（`› 已完成 · N 步 · X.Xs`，展开/收起行数不变）；正文可选中复制（`--selectable-rows`）及按块 / 全部复制 |
+| **输入与审批交互** | **版心对齐的单行浮卡输入区**（随正文版心同宽、折行自动长高、按钮并排底对齐、提示行外置卡片下方）；文件导入暂存与**多模态图片粘贴/缩略图**（最多 4 张、像素封顶、>10MB 或无工作区拒绝）；`ask` 提案卡（unified diff + 作用域 + 审批留痕）、`clarify` 澄清卡与 `plan` 方案确认卡；顶栏模型 / 思考 chip 切换（窄窗 `<1000px` 自动收起思考 chip）与上下文用量环；全局快捷键（`Ctrl+B` 侧栏 / `Ctrl+I` 检视栏 / `Ctrl+,` 设置 / `Ctrl+N` 新建 / `Ctrl+M` 模型 / `Ctrl+Shift+D` 视图模式 / `Esc` 逐层退出） |
+| **多会话与检视** | 多会话创建、切换、归档、删除与持久化恢复（含 ID 白名单与路径穿越防护）；工作区租约、真实目录列表与文件只读预览；**变更文件 Diff 审阅抽屉与回合级检查点回退**；子代理缩进与连续归属轨道 + 检视栏代理 / MCP / 模型卡；浅色 / 深色运行期整树重建；**用户模式 ↔ 开发者模式**分流；最小窗口尺寸 880×460（框架拦截不回弹） |
 | **权限档位** | 输入卡下方提示行最左的 `模式：规划` / `写入：需确认` / `写入：自动` / `模式：全自动`——仅在 core 声明 `caps.permission` 时出现；点击弹出 4 档浮层 → `mode` 请求 → **收到确认后**才改文案（不乐观更新）；设置面板可配「默认权限模式」「只读 git 命令自动放行」与「运行中次级折叠默认（`b1`/`b2`）」 |
 | **待办与次级折叠** | 输入卡上方按需停靠的浮动待办条（T2：不用即隐，流内合法 `todo_write` 隐去、非法保留可见）；按 Agent Step 切分的次级折叠（方案 B：已完成步默认收起，当前步默认 `b1` 展开 / 可配 `b2` 收起，未决 `ask` 永不隐藏），嵌套于一级回合折叠内 |
-| **异步管线与可观测性** | 读线程经 `Application::PostToUi` 异步唤醒（UI 线程阻塞 `0µs`，取代旧 8ms 轮询）；`seq` 缺口（I4）与未知 `kind`（I8）显式提示；内建 41 个 `--*-probe` 机读探针与活树指针不变量校验 |
+| **异步管线与可观测性** | 读线程经 `Application::PostToUi` 异步唤醒（UI 线程阻塞 `0µs`，取代旧 8ms 轮询）；`seq` 缺口（I4）与未知 `kind`（I8）显式提示；内建 45 个 `--*-probe` 机读探针与活树指针不变量校验 |
 
 ### 协议要点与信任模型（JSONL v7）
 
 - **分帧与信封**：每行一个 JSON 对象并以 `\n`（LF）结尾，EOF 截断末行必须报错；信封为 `{t, seq, ts}`，双向 `seq` 独立从 0 严格递增。
-- **7 种 `kind` 与作者权**：`user` / `assistant` / `reasoning` / `tool_call` / `tool_result` / `system` / `error`。core 是规范转录的唯一作者；GUI 本地待确认气泡通过同一 `client_id` 原位确认。
-- **关键不变量（I1–I15）**：**I4**（`seq` 缺口显式报「消息丢失」，核心评估钩子）、**I8**（未知 `kind` 中性渲染，不伪装语义）、**I9/I10**（v3 `client_id` 唯一性与工作区租约应答）、**I12/I13**（v5 子代理生命周期与 `parent` 指向）、**I14**（v6 后台作业 `start/output/end` 序）、**I15**（v7 权限模式请求/确认：`id` 唯一、仅 `idle`、失败必带原因）。
+- **7 种 `kind` 与作者权**：`user` / `assistant` / `reasoning` / `tool_call` / `tool_result` / `system` / `error`。core 是规范转录的唯一作者；GUI 本地待确认气泡通过同一 `client_id` 原位确认（`user` 块支持 `images` 附图，至多 4 张工作区相对路径）。
+- **关键不变量（I1–I16）**：**I4**（`seq` 缺口显式报「消息丢失」，核心评估钩子）、**I8**（未知 `kind` 中性渲染，不伪装语义）、**I9/I10**（v3 `client_id` 唯一性、`images` 上限与工作区租约应答）、**I12/I13**（v5 子代理生命周期与 `parent` 指向）、**I14**（v6 后台作业 `start/output/end` 序）、**I15**（v7 权限模式请求/确认：`id` 唯一、仅 `idle` 或带 `askId` 推送、失败必带原因）、**I16**（v7 检查点 `created`/`rollback` 序与 `idle` 回退门控）。
 - **版本门控（`kProtocolMaxSupported = 7`）**：高于上限拒连并停止消费；低于上限兼容；缺失可选 `caps`（如 `workspace` / `agents` / `model`）仅隐藏对应交互，不拒连。
 - **信任模型（诚实边界）**：`PROTOCOL.md` 是**渲染契约**而非安全边界；`ask` 权限门是**人在环控制（合作性契约）**而非安全防线；命令隔离由 L1 沙盒（Windows Job Object + 受限令牌）与宿主环境共同承担（详见 [`docs/positioning.md`](docs/positioning.md) §4）。
 
@@ -157,9 +159,9 @@ cd ..
 
 | 目录 | 职责与规模 |
 |---|---|
-| [`protocol/`](protocol/) | **唯一协议契约**：[`PROTOCOL.md`](protocol/PROTOCOL.md)（v7）+ `fixtures/`（**26 份**夹具：14 正向 + 12 hostile）+ [`validate.py`](protocol/validate.py) + 4 个确定性生成脚本 |
-| [`gui/`](gui/) | 独立 CMake 工程 `harness_gui`——ECDI 外部消费者；**77 个源文件 / ~43.5k 行**（按主题拆分） |
-| [`core/`](core/) | [`cmd/ecdi-core`](core/cmd/ecdi-core) + `internal/{wire,memory,contextlog}` = **真 Core**（**~12.8k 行非测试 Go（35 文件）+ 20 份测试文件**）；根目录 `*.go` = **假 Core**（**~1k 行 / 3 文件**） |
+| [`protocol/`](protocol/) | **唯一协议契约**：[`PROTOCOL.md`](protocol/PROTOCOL.md)（v7，I1–I16）+ `fixtures/`（**34 份**夹具：19 正向 + 15 hostile）+ [`validate.py`](protocol/validate.py) + 4 个确定性生成脚本 |
+| [`gui/`](gui/) | 独立 CMake 工程 `harness_gui`——ECDI 外部消费者；**83 个源文件 / ~49.8k 行**（按主题拆分） |
+| [`core/`](core/) | [`cmd/ecdi-core`](core/cmd/ecdi-core) + `internal/{wire,memory,contextlog}` = **真 Core**（**~15.9k 行非测试 Go（39 文件）+ 26 份测试文件**）；根目录 `*.go` = **假 Core**（**~1k 行 / 3 文件**） |
 | [`evals/`](evals/) | **160 份**轮级机器可读 JSON 评估读数（唯一正式归档落点；临时调试读数在 gitignored `.scratch/`） |
 | [`docs/`](docs/) | 定位、规格、设计系统、专项方案、能力账本与 HTML 原型 |
 | [`tools/`](tools/) | 回归门、冒烟脚本、质量矩阵、pre-commit 检查、打包与崩溃 `.map` 符号化工具 |
@@ -183,8 +185,8 @@ cd ..
 
 | 命令 | 覆盖范围 |
 |---|---|
-| `python protocol/validate.py` | 校验 25 份夹具与 I1–I15 不变量（hostile 必须触发至少一条违规） |
-| `python tools/regress.py` | 全量回归门：夹具结构基线（只钉 `blocks/deltas/messages`）+ **41 个 GUI 探针** + live 各臂 + 各类冒烟；缺二进制记 `SKIP` 不记 `PASS`，探针分 `PASS` / `designed-red` / `skipped-*` / `INSTRUMENT` / `UNEXPECTED` |
+| `python protocol/validate.py` | 校验 34 份夹具与 I1–I16 不变量（hostile 必须触发至少一条违规） |
+| `python tools/regress.py` | 全量回归门：夹具结构基线（只钉 `blocks/deltas/messages`）+ **45 个 GUI 探针** + live 各臂 + 各类冒烟；缺二进制记 `SKIP` 不记 `PASS`，探针分 `PASS` / `designed-red` / `skipped-*` / `INSTRUMENT` / `UNEXPECTED` |
 | `python tools/script-smoke/drive.py` | 无凭据真 `ecdi-core` 冒烟（`--provider=script`，40 条断言 + 负对照） |
 | `python tools/mcp-smoke/drive.py` | 真链路 MCP 冒烟（stdio + Streamable HTTP + legacy SSE，A–H 八臂 119 条断言） |
 | `python tools/agent-eval/drive.py` | 16 任务端到端质量读数矩阵 + 5 条负对照变异体（支持 mock 校准与 `--mode=live`） |
@@ -193,7 +195,7 @@ cd ..
 [`evals/`](evals/) 目录已归档 **160 份**轮级 JSON 读数（涵盖拆分指纹、P4 各相、REQ-03 异步对照、v5 子代理、ask 提案卡、MCP、协议臂、质量矩阵校准等）；中间调试读数仅保留在 `.scratch/`（gitignored）。
 
 <details>
-<summary>展开查看：41 个 GUI 探针（--*-probe）与模式开关</summary>
+<summary>展开查看：45 个 GUI 探针（--*-probe）与模式开关</summary>
 
 所有探针默认全关（关闭时既有路径逐位不变）：
 
@@ -202,6 +204,8 @@ cd ..
 | `--agent-probe` | 子代理缩进 / 归属竖线 / 代理卡（v5，含无 agent 与缺 cap 负对照） |
 | `--answer-probe` | `ask` 决定入模型（重建后答案不丢） |
 | `--async-probe` | REQ-03：`PostToUi` 唤醒投递 vs 轮询 A/B 读数（live） |
+| `--checkpoint-probe` | 变更文件 Diff 审阅抽屉与回合级检查点/回退（I16） |
+| `--clarify-probe` | `ask_user` 结构化澄清卡（单选 / 多选 / 自定义输入） |
 | `--copy-probe` | 按块复制与复制全部 |
 | `--cull-probe` | 渲染命令分类 / 帧时 / 文本测量成本（`INSTRUMENT`） |
 | `--delprov-probe` | 删除提供商：拒绝删除最后一个（需带提供商的 `--config`） |
@@ -212,6 +216,7 @@ cd ..
 | `--history-probe` | 历史磁盘会话回放至末尾与恢复态 |
 | `--hit-probe` | REQ-04 边界：按钮禁用时点击不达 |
 | `--hud-probe` | HUD 指针读写配对（防只读不建的死分支） |
+| `--image-probe` | 多模态用户附图粘贴、像素封顶、缩略图渲染与协议回显 |
 | `--import-probe` | 文件导入暂存、发送附相对路径、>10MB 与无工作区拒绝（5 相） |
 | `--job-probe` | 后台作业卡片挂载、状态与尾部输出（v6，含负对照） |
 | `--jump-probe` | 「跳到最新」按钮显隐状态机与点击回底（短夹具自述 `skipped-short-fixture`） |
@@ -226,6 +231,7 @@ cd ..
 | `--order-probe` | 块到达序可从模型完整恢复 |
 | `--overlay-probe` | 注册式浮层拓扑、向下展开 / 右缘对齐、Rebuild 不叠套与 Light Dismiss |
 | `--persist-probe` | 会话持久化与启动恢复 7 相验收（建议配 `--config <隔离路径>`） |
+| `--plan-probe` | `propose_plan` 方案确认卡与批准后权限模式切换 |
 | `--preview-probe` | P4 I：转录路径可点与只读预览面板（8 相） |
 | `--proposal-probe` | ask 提案卡 unified diff / 作用域与无 detail 回落路径 |
 | `--reasoning-probe` | 协议 v2 §7：思维链默认折叠与展开交互 |
@@ -246,7 +252,7 @@ cd ..
 </details>
 
 <details>
-<summary>展开查看：26 份协议夹具（14 正向/基线 + 12 Hostile）与 4 个生成脚本</summary>
+<summary>展开查看：34 份协议夹具（19 正向/基线 + 15 Hostile）与 4 个生成脚本</summary>
 
 所有夹具位于 [`protocol/fixtures/`](protocol/fixtures/)。其中 `hostile` 夹具必须声明与其待测不变量匹配的协议版本，否则会被版本门豁免成空转：
 
@@ -277,6 +283,14 @@ cd ..
 | `fixtures/hostile/agent-after-end.jsonl` | Hostile | **I12 (v5)**：`agent` `phase=end` 后仍有归属块 |
 | `fixtures/hostile/parent-dangling.jsonl` | Hostile | **I13 (v5)**：`parent` 指向不存在的 `tool_call` |
 | `fixtures/hostile/job-output-before-start.jsonl` | Hostile | **I14 (v6)**：`job` 的 `output` 出现在 `start` 之前 |
+| `fixtures/checkpoint/checkpoint-session.jsonl` | v7 | 检查点创建与回退（`caps.checkpoints` / I16） |
+| `fixtures/clarify/clarify-session.jsonl` | v7 | `ask_user` 结构化澄清卡（`kind:"clarify"`） |
+| `fixtures/plan/plan-approve-session.jsonl` | v7 | `propose_plan` 方案确认与批准后模式切换（`kind:"plan"`） |
+| `fixtures/vision/user-images-session.jsonl` | v7 | 多模态用户附图（`images` 相对路径与回显） |
+| `fixtures/webfetch/webfetch-session.jsonl` | v7 | `web_fetch` 网页抓取工具调用 |
+| `fixtures/hostile/checkpoint-bad-ack.jsonl` | v7 Hostile | I16：检查点回退非法确认（`running` 态成功 / `id` 重复 / `ok` 非布尔 / 缺 `message`） |
+| `fixtures/hostile/mode-bad-plan-askid.jsonl` | v7 Hostile | I15：方案批准推送携带非法或复用 `askId` |
+| `fixtures/hostile/user-images-too-many.jsonl` | v7 Hostile | I9：用户块 `images` 超过 4 张上限 |
 | `fixtures/hostile/model-thinking-nonstring.jsonl` | Hostile | `model` 思考配置字段为非字符串类型校验 |
 
 确定性生成脚本：`gen_scale.py` · `gen_realistic.py` · `gen_cot.py` · `gen_blocks_fixture.py`。
@@ -310,14 +324,14 @@ cd ..
 
 ## 当前状态与下一步
 
-> 时点：**2026-12-05**。人向现状**只写本节**；机器向逐轮记录见 [`status.txt`](status.txt)。
+> 时点：**2026-12-13**。人向现状**只写本节**；机器向逐轮记录见 [`status.txt`](status.txt)。
 
 ### 已就绪
 
-- **协议与验证**：JSONL `v7`（I1–I15）、25 份正负夹具、41 个 GUI 探针、`tools/regress.py` 全量门（含 `deadWidgetRefs` 活树不变量硬门）与 160 份 [`evals/`](evals/) 归档读数全部就位。
-- **Agent Core**：OpenAI 兼容多提供商热切换、路径约束 + ask 权限门 + Windows L1 沙盒、v5 子代理委派、v6 后台作业（含 GBK→UTF-8 转码）、stdio/HTTP/SSE MCP Host、三级上下文压缩、会话持久化及无凭据 `--provider=script` 全链路打通。
-- **权限模式（协议 v7）**：`plan` / `ask` / `edit` / `auto` 四档已全部可用——`plan` 只读规划（裁表并硬拒写/命令/MCP）；`edit` 只放行工作区内非 `.git/` 写工具；`auto` 强绑 L1 沙盒 + 工作区 `cwd` + 破坏性/越界命令词法护栏（删除/破坏命令与 MCP 仍逐次确认）；输入卡提示行档位控件由 `caps.permission` 门控，点击弹出 4 档浮层，设置面板可配默认档（`config.json` v6），切换走 `mode` 请求 + 确认（I15），运行期只在 `idle` 生效。
-- **桌面 GUI**：P1 / P1.5 / P4（A–K）落地（版心对齐单行浮卡 Composer、顶栏模型/思考 chip、用户模式 ↔ 开发者模式分流、回合级折叠、Markdown 块级+内联+表格、文件导入暂存、ask 提案卡、子代理连续归属竖线、后台作业卡、MCP 状态面）；**富内容第三波**（脚注、`$…$` / `$$…$$` 公式的 2D 排版、删除线、行内链接与 span 点击）与**界面收口**（overlay 下拉菜单、矢量主题图标、键盘导航、用户模式可选中行）已上线；`TODO-06` / `TODO-07` 非拥有指针生命周期隐患已修复并通过 Release + ASAN 双构建验证。
+- **协议与验证**：JSONL `v7`（I1–I16）、34 份正负夹具、45 个 GUI 探针、`tools/regress.py` 全量门（含 `deadWidgetRefs` 活树不变量硬门）与 160 份 [`evals/`](evals/) 归档读数全部就位。
+- **Agent Core**：多协议 LLM（`openai-chat` / `openai-responses` / `anthropic`）、多提供商热切换、路径约束 + `ask`/`ask_user`/`propose_plan` 门 + Windows L1 沙盒、SSRF 防护 `web_fetch`、多模态 `read_image`、回合级检查点与回退、v5 子代理委派、v6 后台作业（含 GBK→UTF-8 转码与 timer/淘汰加固）、stdio/HTTP/SSE MCP Host、三级上下文压缩、会话持久化及无凭据 `--provider=script` 全链路打通。
+- **权限模式（协议 v7）**：`plan` / `ask` / `edit` / `auto` 四档已全部可用——`plan` 只读规划（裁表并硬拒写/命令/MCP）；`edit` 只放行工作区内非 `.git/` 写工具；`auto` 强绑 L1 沙盒 + 工作区 `cwd` + 破坏性/越界命令词法护栏（删除/破坏命令与 MCP 仍逐次确认）；输入卡提示行档位控件由 `caps.permission` 门控，点击弹出 4 档浮层，设置面板可配默认档（`config.json` v6），切换走 `mode` 请求 + 确认（I15），运行期只在 `idle` 生效（`propose_plan` 批准除外）。
+- **桌面 GUI**：P1 / P1.5 / P4（A–K）落地（版心对齐单行浮卡 Composer、Design System v2.1 Slate+Indigo、代码块 `TextSpan` 语法高亮、多模态用户附图粘贴与缩略图、变更文件 Diff 审阅抽屉与检查点回退、顶栏模型/思考 chip、用户模式 ↔ 开发者模式分流、回合级折叠、Markdown 块级+内联+表格+脚注+2D 公式、文件导入暂存、`ask`/`clarify`/`plan` 卡片、子代理连续归属竖线、后台作业卡、MCP 状态面）；`TODO-06` / `TODO-07` 非拥有指针生命周期隐患、JSON 递归深度/代理对兜底、会话 ID 路径穿越防护与 `ChildSource::Stop()` 队列唤醒加固已全部通过验证。
 - **预编译发布包**：`tools/make-dist.py` 可产出与校验 `dist/ecdi-harness-0.1.0-win64.zip`（含双 Core、GUI、样例夹具与许可证声明）。
 
 ### 尚未完成 / 下一步
