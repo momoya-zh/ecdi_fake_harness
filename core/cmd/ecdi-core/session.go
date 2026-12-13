@@ -708,7 +708,13 @@ func (l *turnListener) start() {
 					l.sess.log("cancel during turn — aborting current request")
 					l.cancel()
 				case "answer":
-					l.answers <- msg
+					select {
+					case l.answers <- msg:
+					case <-l.done:
+						return
+					default:
+						l.sess.log("answer channel full — dropping excess answer")
+					}
 				case "bye":
 					l.sess.log("bye during turn — will exit after this turn")
 					l.mu.Lock()

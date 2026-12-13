@@ -51,6 +51,9 @@ bool EnsureEcdiDir(const std::filesystem::path& workspacePath, std::string& erro
 // 生成形如 s-<utc>-<4hex> 的会话 ID（如 s-20261028-032000-a1b2）
 std::string GenerateSessionId();
 
+// 校验会话 ID 白名单（非空、<=128、仅 [A-Za-z0-9_-]，防路径穿越）
+bool IsValidSessionId(const std::string& sessionId);
+
 // 获取当前 ISO 8601 UTC 时间字符串（如 2026-10-28T03:20:00Z）
 std::string CurrentUtcTimestamp();
 

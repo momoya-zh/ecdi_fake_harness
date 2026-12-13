@@ -146,6 +146,35 @@ int main() {
     const auto afterDel = SessionStore::ScanSessionMetas(testWs, err);
     Check("6g 删除后扫描只剩 1 个会话", afterDel.size() == 1, std::to_string(afterDel.size()));
 
+    // ── 7. 会话 ID 白名单与路径穿越防护 ─────────────────────────
+    Check("7a 合法 ID 通过校验", SessionStore::IsValidSessionId(id1));
+    Check("7b 字母数字下划线连字符通过", SessionStore::IsValidSessionId("abc_123-XYZ"));
+    Check("7c 拒绝空 ID", !SessionStore::IsValidSessionId(""));
+    Check("7d 拒绝 . / ..", !SessionStore::IsValidSessionId(".") && !SessionStore::IsValidSessionId(".."));
+    Check("7e 拒绝路径穿越", !SessionStore::IsValidSessionId("../evil") && !SessionStore::IsValidSessionId("..\\evil"));
+    Check("7f 拒绝斜杠和冒号", !SessionStore::IsValidSessionId("a/b") && !SessionStore::IsValidSessionId("a:b"));
+
+    SessionMeta badMeta = meta2;
+    badMeta.id = "../../evil";
+    Check("7g SaveMetaAtomic 拒绝非法 ID", !SessionStore::SaveMetaAtomic(testWs, badMeta, err));
+
+    const fs::path evilMetaPath = SessionStore::SessionsDir(testWs) / "evil.meta.json";
+    {
+        std::ofstream(evilMetaPath, std::ios::binary)
+            << "{\"id\":\"../../victim\",\"label\":\"evil\",\"createdAt\":\"2026-10-28T00:00:00Z\"}";
+    }
+    SessionMeta evilLoaded;
+    Check("7h LoadMeta 拒绝穿越 ID", !SessionStore::LoadMeta(evilMetaPath, evilLoaded, err));
+    const auto afterEvilScan = SessionStore::ScanSessionMetas(testWs, err);
+    Check("7i ScanSessionMetas 跳过非法 meta", afterEvilScan.size() == 1, std::to_string(afterEvilScan.size()));
+
+    const fs::path victimOutside = testWs / "victim.jsonl";
+    {
+        std::ofstream(victimOutside, std::ios::binary) << "keep";
+    }
+    Check("7j DeleteSession 拒绝穿越 ID", !SessionStore::DeleteSession(testWs, "../../victim", err));
+    Check("7k 工作区外文件未被删除", fs::exists(victimOutside));
+
     fs::remove_all(testWs, ec);
     std::printf("\n%s (%d failure(s))\n", g_fail ? "FAILED" : "PASS", g_fail);
     return g_fail ? 1 : 0;

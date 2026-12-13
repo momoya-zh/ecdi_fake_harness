@@ -185,6 +185,7 @@ public:
     //   `m_hud.tooltip` / `m_hud.tooltipText` 只在**显示期间**有效（关闭即销毁）。
     void ShowTooltipFor(const ECDI::Widget* anchor, const std::string& text);
     void HideTooltip();
+    void HideTooltipIfInSubtree(const ECDI::Widget* subtree);
     // 关掉当前显示中的 tooltip 并把两个句柄置空（`HideOverlay` 帧末才析构，
     //   置空必须在同一处完成，否则中间态是悬空指针）。`HideTooltip` 会调它。
     void HideTooltipOverlay();

@@ -530,6 +530,9 @@ void PromptBar::ClearImageAttachments() {
 
 void PromptBar::RebuildImageStrip() {
     if (!m_imageStripPanel) return;
+    if (m_imageStripPanel->GetChildCount() > 0 && m_onImportLeave) {
+        m_onImportLeave(nullptr);
+    }
     while (m_imageStripPanel->GetChildCount() > 0) {
         m_imageStripPanel->RemoveChild(m_imageStripPanel->GetChildAt(0));
     }

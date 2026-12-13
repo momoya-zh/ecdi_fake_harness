@@ -8,9 +8,18 @@
 
 namespace json {
 
+inline constexpr int kMaxDepth = 256;
+
 class Value {
 public:
     enum class Type { Null, Bool, Number, String, Array, Object };
+
+    Value() = default;
+    Value(const Value&) = default;
+    Value& operator=(const Value&) = default;
+    Value(Value&&) noexcept = default;
+    Value& operator=(Value&&) noexcept = default;
+    ~Value();
 
     Type type = Type::Null;
     bool boolean = false;

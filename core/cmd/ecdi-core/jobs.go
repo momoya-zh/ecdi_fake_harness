@@ -19,9 +19,10 @@ import (
 )
 
 const (
-	jobOutWindow  = 256 << 10 // 每作业尾部窗口
-	jobMaxRunning = 4         // 并发上限
-	jobMaxAge     = 30 * time.Minute
+	jobOutWindow   = 256 << 10 // 每作业尾部窗口
+	jobMaxRunning  = 4         // 并发上限
+	jobMaxFinished = 32        // 已结束作业保留上限（淘汰最旧的）
+	jobMaxAge      = 30 * time.Minute
 	jobFlushTick  = 200 * time.Millisecond
 	jobEmitChunk  = 8 << 10 // 一条 output 最多带 8KB
 	jobReadLimit  = 16 << 10
@@ -69,6 +70,7 @@ type job struct {
 
 	kill  func()
 	close func()
+	timer *time.Timer
 
 	stopFlush chan struct{}
 }
@@ -180,6 +182,7 @@ func (h *jobHub) start(command, cwd, call string, cfg SandboxConfig) (*job, erro
 	j.id = fmt.Sprintf("j%d", h.nextID)
 	h.jobs[j.id] = j
 	h.order = append(h.order, j.id)
+	h.pruneFinishedLocked()
 	h.mu.Unlock()
 
 	// start 必须先于该 id 的任何 output/end（I14）。
@@ -196,7 +199,7 @@ func (h *jobHub) start(command, cwd, call string, cfg SandboxConfig) (*job, erro
 		err := proc.wait()
 		j.finish(err, proc)
 	}()
-	time.AfterFunc(jobMaxAge, func() {
+	t := time.AfterFunc(jobMaxAge, func() {
 		j.mu.Lock()
 		finished := j.done
 		if !finished {
@@ -207,7 +210,55 @@ func (h *jobHub) start(command, cwd, call string, cfg SandboxConfig) (*job, erro
 			j.terminate()
 		}
 	})
+	j.mu.Lock()
+	if j.done {
+		t.Stop()
+	} else {
+		j.timer = t
+	}
+	j.mu.Unlock()
 	return j, nil
+}
+
+// pruneFinishedLocked：淘汰最旧的已结束作业，保留最近 jobMaxFinished 条。
+// 调用方必须持有 h.mu（且未持有任何 j.mu，维持 h.mu → j.mu 锁序）。
+func (h *jobHub) pruneFinishedLocked() {
+	finished := 0
+	for _, id := range h.order {
+		j := h.jobs[id]
+		if j == nil {
+			continue
+		}
+		j.mu.Lock()
+		isDone := j.done && j.endSent
+		j.mu.Unlock()
+		if isDone {
+			finished++
+		}
+	}
+	if finished <= jobMaxFinished {
+		return
+	}
+	excess := finished - jobMaxFinished
+	kept := make([]string, 0, len(h.order)-excess)
+	for _, id := range h.order {
+		j := h.jobs[id]
+		if j == nil {
+			continue
+		}
+		if excess > 0 {
+			j.mu.Lock()
+			isDone := j.done && j.endSent
+			j.mu.Unlock()
+			if isDone {
+				delete(h.jobs, id)
+				excess--
+				continue
+			}
+		}
+		kept = append(kept, id)
+	}
+	h.order = kept
 }
 
 // emitControl：控制面事件（start/end）。暂停期只挂起 end；start 不会在暂停期发生
@@ -265,6 +316,8 @@ func (j *job) finish(err error, proc *bgProcess) {
 		return
 	}
 	j.done = true
+	timer := j.timer
+	j.timer = nil
 	switch {
 	case j.killed:
 		j.status = "killed"
@@ -282,6 +335,9 @@ func (j *job) finish(err error, proc *bgProcess) {
 		j.status = "exited"
 	}
 	j.mu.Unlock()
+	if timer != nil {
+		timer.Stop()
+	}
 
 	// ★ 解码器里可能还扣着 1-3 个字节（流在半个字符处结束/被杀）。
 	//   不 Flush 就是**静默丢字**——这里补进尾窗，后面的 flush 会完整发出去。
@@ -332,6 +388,7 @@ func (j *job) flushEndIfPending() {
 			"durationMs": time.Since(started).Milliseconds(),
 		})
 	}
+	h.pruneFinishedLocked()
 	h.mu.Unlock()
 }
 

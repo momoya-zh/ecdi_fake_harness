@@ -11,10 +11,18 @@
 //   本文件只用到这一个结构体，说明依赖就该写明白。
 #include "CliOptions.h"
 
+#include <exception>
 #include <filesystem>
 #include <string>
 
 namespace {
+
+struct ArgvGuard {
+    LPWSTR* ptr = nullptr;
+    ~ArgvGuard() {
+        if (ptr) LocalFree(ptr);
+    }
+};
 
 std::string Utf8FromWide(const std::wstring& text) {
     if (text.empty()) return std::string();
@@ -36,8 +44,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
     (void)lpCmdLine;
     (void)nCmdShow;
 
-    int argc = 0;
-    LPWSTR* const argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    bool headless = false;
+    try {
+        int argc = 0;
+        ArgvGuard argvGuard{CommandLineToArgvW(GetCommandLineW(), &argc)};
+        LPWSTR* const argv = argvGuard.ptr;
 
     CliOptions options;
     bool haveReplay = false;
@@ -192,7 +203,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
             options.anyProbeSeen = true;
         }
     }
-    if (argv) LocalFree(argv);
 
     // ★★ 2026-10-26（缺陷：settings 探针的 cleanup 相删配置文件）：
     //   `AppConfig::DefaultPath()` 是"本次进程生效路径"——传了 `--config` 就是隔离路径，
@@ -277,6 +287,26 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
         options.fixtureName = options.replayPath.filename().generic_string();
     }
 
+    headless = options.HasAnyProbe() || options.autoCloseMs > 0;
     HarnessApp app(std::move(options));
     return app.Run();
+    } catch (const std::exception& ex) {
+        const std::string msg = std::string("harness_gui: unhandled exception: ") + ex.what() + "\n";
+        DWORD written = 0;
+        WriteFile(GetStdHandle(STD_ERROR_HANDLE), msg.data(),
+                  static_cast<DWORD>(msg.size()), &written, nullptr);
+        if (!headless) {
+            MessageBoxA(nullptr, msg.c_str(), "harness_gui", MB_ICONERROR);
+        }
+        return 1;
+    } catch (...) {
+        static const char kUnknown[] = "harness_gui: unhandled unknown exception\n";
+        DWORD written = 0;
+        WriteFile(GetStdHandle(STD_ERROR_HANDLE), kUnknown,
+                  static_cast<DWORD>(sizeof(kUnknown) - 1), &written, nullptr);
+        if (!headless) {
+            MessageBoxA(nullptr, kUnknown, "harness_gui", MB_ICONERROR);
+        }
+        return 1;
+    }
 }

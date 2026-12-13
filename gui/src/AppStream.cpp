@@ -698,7 +698,10 @@ void HarnessApp::RouteLastMessage() {
                 const std::string clientId = block->clientId;
                 for (auto it = m_pendingPromptViews.begin(); it != m_pendingPromptViews.end(); ++it) {
                     if (it->clientId == clientId) {
-                        if (m_content && it->row.panel) m_content->RemoveChild(it->row.panel);
+                        if (m_content && it->row.panel) {
+                            HideTooltipIfInSubtree(it->row.panel);
+                            m_content->RemoveChild(it->row.panel);
+                        }
                         m_pendingPromptViews.erase(it);
                         break;
                     }
@@ -896,7 +899,7 @@ void HarnessApp::RouteLastMessage() {
     }
     if (t == "hello") {
         m_sess->coreInstanceId = msg.GetString("session");
-        if (m_sess->sessionId.empty()) {
+        if (m_sess->sessionId.empty() && SessionStore::IsValidSessionId(m_sess->coreInstanceId)) {
             m_sess->sessionId = m_sess->coreInstanceId;
         }
         m_sess->coreVer = msg.GetString("core");

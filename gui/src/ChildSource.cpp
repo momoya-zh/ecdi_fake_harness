@@ -29,7 +29,8 @@ ChildSource::~ChildSource() {
 
 bool ChildSource::Start(const std::filesystem::path& exePath,
                         const std::string& args, std::string& error) {
-    if (!std::filesystem::exists(exePath)) {
+    std::error_code existEc;
+    if (!std::filesystem::exists(exePath, existEc) || existEc) {
         error = "core executable not found: " + exePath.string();
         return false;
     }
@@ -64,13 +65,20 @@ bool ChildSource::Start(const std::filesystem::path& exePath,
     }
 
     // ③ core 的 stderr → 文件（诊断：core 崩溃/警告可见）
-    m_stderrPath = std::filesystem::temp_directory_path() / "harness-core-stderr.log";
-    SECURITY_ATTRIBUTES saFile = sa;
-    HANDLE stderrFile = CreateFileW(m_stderrPath.wstring().c_str(), GENERIC_WRITE,
-                                    FILE_SHARE_READ, &saFile, CREATE_ALWAYS,
-                                    FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (stderrFile == INVALID_HANDLE_VALUE) {
-        stderrFile = nullptr;   // 无 stderr 不致命——继续
+    std::error_code tmpEc;
+    const auto tmpDir = std::filesystem::temp_directory_path(tmpEc);
+    HANDLE stderrFile = nullptr;
+    if (!tmpEc && !tmpDir.empty()) {
+        m_stderrPath = tmpDir / "harness-core-stderr.log";
+        SECURITY_ATTRIBUTES saFile = sa;
+        stderrFile = CreateFileW(m_stderrPath.wstring().c_str(), GENERIC_WRITE,
+                                 FILE_SHARE_READ, &saFile, CREATE_ALWAYS,
+                                 FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (stderrFile == INVALID_HANDLE_VALUE) {
+            stderrFile = nullptr;   // 无 stderr 不致命——继续
+        }
+    } else {
+        m_stderrPath.clear();
     }
 
     // ④ 命令行（UTF-8 → UTF-16；core 路径含空格也不怕）
@@ -110,7 +118,13 @@ bool ChildSource::Start(const std::filesystem::path& exePath,
     CloseHandle(pi.hThread);
     m_stdoutRead = stdoutRead;
     m_stdinWrite = stdinWrite;
-    m_stderrFile = stderrFile;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_stopping = false;
+        m_eof = false;
+        m_exited = false;
+        m_exitCode = -1;
+    }
 
     m_reader = std::thread([this] { ReaderMain(); });
     return true;
@@ -121,6 +135,7 @@ void ChildSource::ReaderMain() {
     std::string pending;
     char buf[8192];
     DWORD read = 0;
+    bool stopping = false;
 
     while (ReadFile(h, buf, sizeof(buf), &read, nullptr) && read > 0) {
         pending.append(buf, read);
@@ -135,7 +150,11 @@ void ChildSource::ReaderMain() {
             if (line.empty()) continue;   // 空行忽略（协议 §1.2）
 
             std::unique_lock<std::mutex> lock(m_mutex);
-            m_cv.wait(lock, [this] { return m_queue.size() < kQueueLimit; });
+            m_cv.wait(lock, [this] { return m_stopping || m_queue.size() < kQueueLimit; });
+            if (m_stopping) {
+                stopping = true;
+                break;
+            }
             m_queue.push_back(std::move(line));
             // ★ REQ-03 探针：入队时刻（默认关闭 ⇒ 这条队列恒空，不改变任何可见行为）
             if (m_stampEnabled) m_stamps.push_back(std::chrono::steady_clock::now());
@@ -147,28 +166,32 @@ void ChildSource::ReaderMain() {
             //   （"唤醒到了但无事可做"，延迟一点没省）。
             NotifyDataArrived();
         }
+        if (stopping) break;
         pending.erase(0, start);
     }
 
     // EOF：残留的非空内容按截断处理（协议 §1.2 不得静默丢弃 → 作为最后一行下发，
     // 由 Transcript 的 PARSE 分支报错——与回放的截断行为一致）
-    if (!pending.empty()) {
+    if (!stopping && !pending.empty()) {
         std::unique_lock<std::mutex> lock(m_mutex);
-        m_queue.push_back(pending + "\n[truncated]");
-        if (m_stampEnabled) m_stamps.push_back(std::chrono::steady_clock::now());
-        ++m_lineCount;
-        lock.unlock();
-        m_cv.notify_all();
-        NotifyDataArrived();
+        if (!m_stopping) {
+            m_queue.push_back(pending + "\n[truncated]");
+            if (m_stampEnabled) m_stamps.push_back(std::chrono::steady_clock::now());
+            ++m_lineCount;
+            lock.unlock();
+            m_cv.notify_all();
+            NotifyDataArrived();
+        }
     }
 
     std::unique_lock<std::mutex> lock(m_mutex);
     m_eof = true;
+    stopping = m_stopping;
     lock.unlock();
     m_cv.notify_all();
     // ★ REQ-03：断连也要立刻通知——否则「core 退了」这件事要等下一个 tick 才被看见，
     //   而那时 UI 还显示着"发送中"。tick 兜底仍在，这只是把它从 33ms 缩到 ~0。
-    NotifyDataArrived();
+    if (!stopping) NotifyDataArrived();
 }
 
 // ── ★★ REQ-03：唤醒通路 ────────────────────────────────────────────
@@ -330,6 +353,12 @@ void ChildSource::Stop(int graceMs) {
         std::lock_guard<std::mutex> writeLock(m_writeMutex);
         CloseIfValid(m_stdinWrite);
     }
+    // 唤醒可能卡在 kQueueLimit 上的读线程（如冻结会话未 drain 时）
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_stopping = true;
+    }
+    m_cv.notify_all();
 
     // ② 宽限等待
     if (m_process != nullptr) {

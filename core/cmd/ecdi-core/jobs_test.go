@@ -519,3 +519,65 @@ func TestJobOutput_SkippedBytesAccounted(t *testing.T) {
 		t.Fatalf("应在正文前给出「已丢弃最早 …」，got:\n%.200s", res.Output)
 	}
 }
+
+func TestJobHub_TimerStoppedOnFinish(t *testing.T) {
+	h, f, l := newFakeHub(t)
+	defer h.shutdown()
+	j, err := h.start("echo ok", ".", "b1", SandboxConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := f.last(t)
+	p.exit(0)
+	l.wait(t, "job end", isPhase("end"))
+
+	j.mu.Lock()
+	timer := j.timer
+	j.mu.Unlock()
+	if timer != nil {
+		t.Fatal("作业结束后 timer 应已停止并置 nil")
+	}
+}
+
+func TestJobHub_PrunesOldFinishedJobs(t *testing.T) {
+	h, f, l := newFakeHub(t)
+	defer h.shutdown()
+
+	totalFinished := jobMaxFinished + 8
+	for i := 0; i < totalFinished; i++ {
+		j, err := h.start("echo", ".", fmt.Sprintf("b%d", i), SandboxConfig{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.last(t).exit(0)
+		wantID := j.id
+		l.wait(t, "end "+wantID, func(m map[string]any) bool {
+			return m["t"] == "job" && m["phase"] == "end" && m["id"] == wantID
+		})
+	}
+	// 再起一个仍在跑的作业，不能被淘汰
+	runningJob, err := h.start("sleep", ".", "b-run", SandboxConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	h.mu.Lock()
+	jobCount := len(h.jobs)
+	orderCount := len(h.order)
+	_, oldestStillThere := h.jobs["j1"]
+	_, newestFinishedThere := h.jobs[fmt.Sprintf("j%d", totalFinished)]
+	_, runningStillThere := h.jobs[runningJob.id]
+	h.mu.Unlock()
+
+	wantCount := jobMaxFinished + 1
+	if jobCount != wantCount || orderCount != wantCount {
+		t.Fatalf("淘汰后应保留 %d 个作业（%d 已完成 + 1 运行中），got jobs=%d order=%d",
+			wantCount, jobMaxFinished, jobCount, orderCount)
+	}
+	if oldestStillThere {
+		t.Fatal("最旧的已完成作业 j1 应已被淘汰")
+	}
+	if !newestFinishedThere || !runningStillThere {
+		t.Fatal("最新的已完成作业和运行中作业应保留")
+	}
+}

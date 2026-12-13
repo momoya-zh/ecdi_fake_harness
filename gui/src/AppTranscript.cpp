@@ -1156,6 +1156,7 @@ void HarnessApp::MaterializeRows() {
 //     评估读数不中断（整树重建才会打死计数器，那是 Level 2，留给 0e）。
 //   ★ 拆之前必须先把视图状态同步进模型，否则等于"照着一份更旧的模型重建"。
 void HarnessApp::RebuildTranscriptView(const std::vector<std::string>* orderOverride) {
+    HideTooltip();
     SyncRowViewState();
     m_pendingPromptViews.clear();
 
@@ -2595,7 +2596,10 @@ void HarnessApp::MaterializePendingPrompts() {
     if (!m_content || !m_sess) return;
     // Transient rows are intentionally rebuilt rather than inserted into canonical row/timeline state.
     for (const PendingPromptView& view : m_pendingPromptViews) {
-        if (view.row.panel) m_content->RemoveChild(view.row.panel);
+        if (view.row.panel) {
+            HideTooltipIfInSubtree(view.row.panel);
+            m_content->RemoveChild(view.row.panel);
+        }
     }
     m_pendingPromptViews.clear();
 
@@ -4337,6 +4341,7 @@ void HarnessApp::UpgradeAssistantRowToMarkdown(RowRec& rec, const Block& block,
     auto* panel = dynamic_cast<ECDI::Panel*>(rec.panel);
     if (!panel) return;
 
+    HideTooltipIfInSubtree(panel);
     while (panel->GetChildCount() > 0) {
         panel->RemoveChild(panel->GetChildAt(0));
     }

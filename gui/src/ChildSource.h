@@ -120,6 +120,7 @@ private:
     bool m_stampEnabled = false;
     size_t m_lineCount = 0;
     bool m_eof = false;
+    bool m_stopping = false;
     bool m_exited = false;
     int m_exitCode = -1;
 
@@ -136,7 +137,6 @@ private:
     void* m_process = nullptr;
     void* m_stdinWrite = nullptr;
     void* m_stdoutRead = nullptr;
-    void* m_stderrFile = nullptr;         // core 的 stderr 重定向到文件（诊断用）
     std::filesystem::path m_stderrPath;
     std::mutex m_writeMutex;              // Send 序列化（防未来多写者）
 };

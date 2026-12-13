@@ -14,7 +14,7 @@ public:
 
     bool Run(Value& out) {
         SkipWs();
-        if (!ParseValue(out)) return false;
+        if (!ParseValue(out, 0)) return false;
         SkipWs();
         if (m_pos != m_text.size()) {
             return Fail("trailing characters after JSON value");
@@ -46,12 +46,12 @@ private:
         return true;
     }
 
-    bool ParseValue(Value& out) {
+    bool ParseValue(Value& out, int depth) {
         char c = 0;
         if (!Peek(c)) return Fail("unexpected end of input");
         switch (c) {
-            case '{': return ParseObject(out);
-            case '[': return ParseArray(out);
+            case '{': return ParseObject(out, depth);
+            case '[': return ParseArray(out, depth);
             case '"': out.type = Value::Type::String; return ParseString(out.text);
             case 't': return ParseLiteral(out, "true", Value::Type::Bool, true);
             case 'f': return ParseLiteral(out, "false", Value::Type::Bool, false);
@@ -123,12 +123,18 @@ private:
                     // 代理对 → UTF-8（协议文本可能含 BMP 外字符）
                     if (cp >= 0xD800 && cp <= 0xDBFF && m_pos + 1 < m_text.size() &&
                         m_text[m_pos] == '\\' && m_text[m_pos + 1] == 'u') {
+                        const size_t savedPos = m_pos;
                         m_pos += 2;
                         uint32_t low = 0;
                         if (!ParseHex4(low)) return false;
                         if (low >= 0xDC00 && low <= 0xDFFF) {
                             cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
+                        } else {
+                            m_pos = savedPos;
+                            cp = 0xFFFD;
                         }
+                    } else if (cp >= 0xD800 && cp <= 0xDFFF) {
+                        cp = 0xFFFD;
                     }
                     AppendUtf8(out, cp);
                     break;
@@ -155,6 +161,9 @@ private:
     }
 
     static void AppendUtf8(std::string& out, uint32_t cp) {
+        if ((cp >= 0xD800 && cp <= 0xDFFF) || cp > 0x10FFFF) {
+            cp = 0xFFFD;
+        }
         if (cp < 0x80) {
             out.push_back(static_cast<char>(cp));
         } else if (cp < 0x800) {
@@ -172,7 +181,8 @@ private:
         }
     }
 
-    bool ParseObject(Value& out) {
+    bool ParseObject(Value& out, int depth) {
+        if (depth >= kMaxDepth) return Fail("nesting too deep");
         out.type = Value::Type::Object;
         ++m_pos;   // '{'
         SkipWs();
@@ -189,7 +199,7 @@ private:
             ++m_pos;
             SkipWs();
             Value item;
-            if (!ParseValue(item)) return false;
+            if (!ParseValue(item, depth + 1)) return false;
             out.object.emplace(std::move(key), std::move(item));
             SkipWs();
             if (!Peek(sep)) return Fail("unterminated object");
@@ -199,7 +209,8 @@ private:
         }
     }
 
-    bool ParseArray(Value& out) {
+    bool ParseArray(Value& out, int depth) {
+        if (depth >= kMaxDepth) return Fail("nesting too deep");
         out.type = Value::Type::Array;
         ++m_pos;   // '['
         SkipWs();
@@ -209,7 +220,7 @@ private:
         while (true) {
             SkipWs();
             Value item;
-            if (!ParseValue(item)) return false;
+            if (!ParseValue(item, depth + 1)) return false;
             out.array.push_back(std::move(item));
             SkipWs();
             char sep = 0;
@@ -243,7 +254,11 @@ void AppendEscaped(std::string& out, const std::string& text) {
 void AppendPretty(const Value& value, int indent, int depth, std::string& out);
 
 // 紧凑序列化（协议 §1.2：流里不允许 pretty-print；一行一个 JSON 对象）
-void AppendCompact(const Value& value, std::string& out) {
+void AppendCompact(const Value& value, int depth, std::string& out) {
+    if (depth >= kMaxDepth) {
+        out += "null";
+        return;
+    }
     switch (value.type) {
         case Value::Type::Null: out += "null"; break;
         case Value::Type::Bool: out += value.boolean ? "true" : "false"; break;
@@ -258,7 +273,7 @@ void AppendCompact(const Value& value, std::string& out) {
             out += '[';
             for (size_t i = 0; i < value.array.size(); ++i) {
                 if (i) out += ',';
-                AppendCompact(value.array[i], out);
+                AppendCompact(value.array[i], depth + 1, out);
             }
             out += ']';
             break;
@@ -270,7 +285,7 @@ void AppendCompact(const Value& value, std::string& out) {
                 if (i++) out += ',';
                 AppendEscaped(out, key);
                 out += ':';
-                AppendCompact(item, out);
+                AppendCompact(item, depth + 1, out);
             }
             out += '}';
             break;
@@ -279,6 +294,31 @@ void AppendCompact(const Value& value, std::string& out) {
 }
 
 }   // namespace
+
+Value::~Value() {
+    if (array.empty() && object.empty()) return;
+    std::vector<Value> stack;
+    auto drainChildren = [&stack](Value& v) {
+        for (auto& elem : v.array) {
+            if (!elem.array.empty() || !elem.object.empty()) {
+                stack.push_back(std::move(elem));
+            }
+        }
+        v.array.clear();
+        for (auto& kv : v.object) {
+            if (!kv.second.array.empty() || !kv.second.object.empty()) {
+                stack.push_back(std::move(kv.second));
+            }
+        }
+        v.object.clear();
+    };
+    drainChildren(*this);
+    while (!stack.empty()) {
+        Value cur = std::move(stack.back());
+        stack.pop_back();
+        drainChildren(cur);
+    }
+}
 
 const Value* Value::Find(const char* key) const {
     if (type != Type::Object) return nullptr;
@@ -317,8 +357,13 @@ bool Parse(const std::string& input, Value& out, std::string& error) {
 namespace {
 
 void AppendPretty(const Value& value, int indent, int depth, std::string& out) {
-    const std::string pad(static_cast<size_t>(indent * (depth + 1)), ' ');
-    const std::string padEnd(static_cast<size_t>(indent * depth), ' ');
+    if (depth >= kMaxDepth) {
+        out += "null";
+        return;
+    }
+    const int safeIndent = indent > 0 ? indent : 0;
+    const std::string pad(static_cast<size_t>(safeIndent * (depth + 1)), ' ');
+    const std::string padEnd(static_cast<size_t>(safeIndent * depth), ' ');
     switch (value.type) {
         case Value::Type::Null: out += "null"; break;
         case Value::Type::Bool: out += value.boolean ? "true" : "false"; break;
@@ -363,7 +408,7 @@ void AppendPretty(const Value& value, int indent, int depth, std::string& out) {
 
 std::string Value::Dump() const {
     std::string out;
-    AppendCompact(*this, out);
+    AppendCompact(*this, 0, out);
     return out;
 }
 

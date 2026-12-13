@@ -622,8 +622,11 @@ std::vector<MarkdownSegment> ParseMarkdownSegments(const std::string& text) {
     std::string pendingParagraph;
 
     auto flushParagraph = [&]() {
-        while (!pendingParagraph.empty() && (pendingParagraph.front() == '\n' || pendingParagraph.front() == '\r')) {
-            pendingParagraph.erase(pendingParagraph.begin());
+        const size_t lead = pendingParagraph.find_first_not_of("\r\n");
+        if (lead == std::string::npos) {
+            pendingParagraph.clear();
+        } else if (lead > 0) {
+            pendingParagraph.erase(0, lead);
         }
         while (!pendingParagraph.empty() && (pendingParagraph.back() == '\n' || pendingParagraph.back() == '\r')) {
             pendingParagraph.pop_back();
@@ -1096,7 +1099,12 @@ bool TryParseLinkAt(const std::string& text, size_t pos,
 
     // 剥离 URL 末尾空白并检查可选 title 或直接闭合 ')'
     while (!url.empty() && (url.back() == ' ' || url.back() == '\t')) url.pop_back();
-    while (!url.empty() && (url.front() == ' ' || url.front() == '\t')) url.erase(url.begin());
+    const size_t urlLead = url.find_first_not_of(" \t");
+    if (urlLead == std::string::npos) {
+        url.clear();
+    } else if (urlLead > 0) {
+        url.erase(0, urlLead);
+    }
 
     size_t r = afterUrl;
     size_t wsCount = 0;

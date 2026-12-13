@@ -90,6 +90,7 @@ func (t *stdioTransport) Start(_ context.Context) error {
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		_ = stdin.Close()
+		t.stdin = nil
 		return fmt.Errorf("打开 stdout 失败: %w", err)
 	}
 
@@ -109,6 +110,8 @@ func (t *stdioTransport) Start(_ context.Context) error {
 		t.killTree = killTree
 	case !started:
 		_ = stdin.Close()
+		t.stdin = nil
+		_ = stdout.Close()
 		return containErr
 	default:
 		fmt.Fprintf(stderrW, "整树纳管失败，降级为只杀直系子进程：%v\n", containErr)

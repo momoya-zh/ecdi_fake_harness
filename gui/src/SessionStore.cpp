@@ -23,6 +23,12 @@ std::string WideToUtf8(const std::wstring& w) {
     return s;
 }
 
+bool IsDirectChildOfSessionsDir(const std::filesystem::path& workspacePath,
+                                  const std::filesystem::path& target) {
+    return target.parent_path().lexically_normal() ==
+           SessionStore::SessionsDir(workspacePath).lexically_normal();
+}
+
 }  // namespace
 
 json::Value SessionMeta::ToJson() const {
@@ -74,6 +80,10 @@ bool SessionMeta::FromJson(const json::Value& val, SessionMeta& out, std::string
         error = "session meta missing required 'id' field";
         return false;
     }
+    if (!SessionStore::IsValidSessionId(out.id)) {
+        error = "session meta has invalid 'id' field";
+        return false;
+    }
     out.label = val.GetString("label");
     out.providerId = val.GetString("providerId");
     out.modelName = val.GetString("modelName");
@@ -118,6 +128,16 @@ std::filesystem::path UiStatePath(const std::filesystem::path& workspacePath, co
 
 std::filesystem::path ContextPath(const std::filesystem::path& workspacePath, const std::string& sessionId) {
     return SessionsDir(workspacePath) / (sessionId + ".context.jsonl");
+}
+
+bool IsValidSessionId(const std::string& sessionId) {
+    if (sessionId.empty() || sessionId.size() > 128) return false;
+    for (unsigned char c : sessionId) {
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                        (c >= '0' && c <= '9') || c == '_' || c == '-';
+        if (!ok) return false;
+    }
+    return true;
 }
 
 bool EnsureEcdiDir(const std::filesystem::path& workspacePath, std::string& error) {
@@ -191,11 +211,19 @@ bool SaveMetaAtomic(const std::filesystem::path& workspacePath, const SessionMet
         error = "cannot save meta with empty session id";
         return false;
     }
+    if (!IsValidSessionId(meta.id)) {
+        error = "cannot save meta with invalid session id";
+        return false;
+    }
+    const fs::path dest = MetaPath(workspacePath, meta.id);
+    if (!IsDirectChildOfSessionsDir(workspacePath, dest)) {
+        error = "meta path escapes sessions directory";
+        return false;
+    }
     if (!EnsureEcdiDir(workspacePath, error)) {
         return false;
     }
 
-    const fs::path dest = MetaPath(workspacePath, meta.id);
     const fs::path tmp = dest.wstring() + L".tmp";
 
     {
@@ -253,14 +281,25 @@ bool LoadMeta(const std::filesystem::path& metaPath, SessionMeta& meta, std::str
 
 bool DeleteSession(const std::filesystem::path& workspacePath, const std::string& sessionId, std::string& error) {
     if (sessionId.empty()) return true;
+    if (!IsValidSessionId(sessionId)) {
+        error = "invalid session id";
+        return false;
+    }
     namespace fs = std::filesystem;
     std::error_code ec;
 
-    fs::remove(JournalPath(workspacePath, sessionId), ec);
-    fs::remove(MetaPath(workspacePath, sessionId), ec);
-    fs::remove(UiStatePath(workspacePath, sessionId), ec);
-    fs::remove(ContextPath(workspacePath, sessionId), ec);
-    fs::remove(SessionsDir(workspacePath) / (sessionId + ".context.json"), ec);
+    const fs::path candidates[] = {
+        JournalPath(workspacePath, sessionId),
+        MetaPath(workspacePath, sessionId),
+        UiStatePath(workspacePath, sessionId),
+        ContextPath(workspacePath, sessionId),
+        SessionsDir(workspacePath) / (sessionId + ".context.json"),
+    };
+    for (const fs::path& p : candidates) {
+        if (IsDirectChildOfSessionsDir(workspacePath, p)) {
+            fs::remove(p, ec);
+        }
+    }
     return true;
 }
 

@@ -1459,6 +1459,26 @@ void HarnessApp::HideTooltipOverlay() {
     m_hud.tooltipText = nullptr;
 }
 
+namespace {
+
+bool IsWidgetInSubtree(const ECDI::Widget* root, const ECDI::Widget* target) {
+    if (!root || !target) return false;
+    if (root == target) return true;
+    const size_t n = root->GetChildCount();
+    for (size_t i = 0; i < n; ++i) {
+        if (IsWidgetInSubtree(root->GetChildAt(i), target)) return true;
+    }
+    return false;
+}
+
+}   // namespace
+
+void HarnessApp::HideTooltipIfInSubtree(const ECDI::Widget* subtree) {
+    if (m_tooltipAnchor && subtree && IsWidgetInSubtree(subtree, m_tooltipAnchor)) {
+        HideTooltip();
+    }
+}
+
 void HarnessApp::HideTooltip() {
     if (m_window) m_window->GetPlatformWindow().StopTimer(kTooltipTimer);
     m_tooltipAnchor = nullptr;
@@ -1468,6 +1488,13 @@ void HarnessApp::HideTooltip() {
 
 void HarnessApp::OnTooltipFire() {
     if (!m_window || !m_tooltipAnchor) {
+        return;
+    }
+    const bool anchorAlive =
+        IsWidgetInSubtree(&m_window->GetRootWidget(), m_tooltipAnchor) ||
+        IsWidgetInSubtree(&m_window->GetOverlayRoot(), m_tooltipAnchor);
+    if (!anchorAlive) {
+        HideTooltip();
         return;
     }
     m_window->GetPlatformWindow().StopTimer(kTooltipTimer);
