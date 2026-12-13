@@ -59,4 +59,6 @@ python tools/agent-eval/drive.py --mode=mock --self-test --out evals/agent-eval-
 :: 接真模型跑端到端质量基线（密钥走环境变量或 --key）
 set ECDI_CORE_KEY=sk-...
 python tools/agent-eval/drive.py --mode=live --base-url=https://.../v1 --model=... --out evals/agent-eval-live.json
+:: 指定协议格式（默认 openai-chat，可选 openai-responses / anthropic）
+python tools/agent-eval/drive.py --mode=live --api-format=anthropic --base-url=https://.../anthropic --model=... --out evals/agent-eval-live-anthropic.json
 ```

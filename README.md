@@ -12,7 +12,7 @@
 
 A **tool-using LLM agent runtime in Go** (`ecdi-core`): multi-protocol LLM codecs (`openai-chat`, `openai-responses`, `anthropic`), streaming tool-call aggregation, `ask` / `ask_user` / `propose_plan` gates with unified diff previews, workspace-pinned file tools, SSRF-hardened `web_fetch` & multimodal `read_image`, turn-level file checkpoints & rollback, a Windows L1 command sandbox (Job Object + restricted token), parallel sub-agents, background jobs with incremental output, an MCP host (stdio + Streamable HTTP + legacy SSE), multi-provider switching with Windows Credential Manager storage, and a credential-free `--provider=script` mode. ~15.9k non-test lines of Go (39 files, plus 26 test files), **zero third-party dependencies**.
 
-The client (`harness_gui`) is a native Windows C++20 desktop app built externally against **ECDI**. The two halves communicate over a **versioned JSONL protocol** (`v7`, invariants `I1–I16`, executable validator). A scripted `fake-core` drives the exact same client for deterministic regression — **45 GUI probes, 34 protocol fixtures, and 160 archived eval readings** under [`evals/`](evals/).
+The client (`harness_gui`) is a native Windows C++20 desktop app built externally against **ECDI**. The two halves communicate over a **versioned JSONL protocol** (`v7`, invariants `I1–I16`, executable validator). A scripted `fake-core` drives the exact same client for deterministic regression — **45 GUI probes, 34 protocol fixtures, and 162 archived eval readings** under [`evals/`](evals/).
 
 **Honest limits:** Building `harness_gui` from source requires a self-built ECDI install prefix (`find_package(ECDI CONFIG REQUIRED)`, not vendored). Prebuilt Windows x64 binaries ([`docs/release-v0.1.0.md`](docs/release-v0.1.0.md)) avoid MSVC/ECDI setup, while live model runs require an OpenAI-compatible endpoint and API key. Protocol validation, Go tests, and `--provider=script` need neither ECDI nor an API key.
 
@@ -162,7 +162,7 @@ cd ..
 | [`protocol/`](protocol/) | **唯一协议契约**：[`PROTOCOL.md`](protocol/PROTOCOL.md)（v7，I1–I16）+ `fixtures/`（**34 份**夹具：19 正向 + 15 hostile）+ [`validate.py`](protocol/validate.py) + 4 个确定性生成脚本 |
 | [`gui/`](gui/) | 独立 CMake 工程 `harness_gui`——ECDI 外部消费者；**83 个源文件 / ~49.8k 行**（按主题拆分） |
 | [`core/`](core/) | [`cmd/ecdi-core`](core/cmd/ecdi-core) + `internal/{wire,memory,contextlog}` = **真 Core**（**~15.9k 行非测试 Go（39 文件）+ 26 份测试文件**）；根目录 `*.go` = **假 Core**（**~1k 行 / 3 文件**） |
-| [`evals/`](evals/) | **160 份**轮级机器可读 JSON 评估读数（唯一正式归档落点；临时调试读数在 gitignored `.scratch/`） |
+| [`evals/`](evals/) | **162 份**轮级机器可读 JSON 评估读数（唯一正式归档落点；临时调试读数在 gitignored `.scratch/`） |
 | [`docs/`](docs/) | 定位、规格、设计系统、专项方案、能力账本与 HTML 原型 |
 | [`tools/`](tools/) | 回归门、冒烟脚本、质量矩阵、pre-commit 检查、打包与崩溃 `.map` 符号化工具 |
 
@@ -192,7 +192,7 @@ cd ..
 | `python tools/agent-eval/drive.py` | 16 任务端到端质量读数矩阵 + 5 条负对照变异体（支持 mock 校准与 `--mode=live`） |
 | `python tools/precommit-check.py` | 提交前核对：BOM 相对 `HEAD` 零漂移、禁入目录/残留锁、`validate.py` 与产物时间戳 |
 
-[`evals/`](evals/) 目录已归档 **160 份**轮级 JSON 读数（涵盖拆分指纹、P4 各相、REQ-03 异步对照、v5 子代理、ask 提案卡、MCP、协议臂、质量矩阵校准等）；中间调试读数仅保留在 `.scratch/`（gitignored）。
+[`evals/`](evals/) 目录已归档 **162 份**轮级 JSON 读数（涵盖拆分指纹、P4 各相、REQ-03 异步对照、v5 子代理、ask 提案卡、MCP、协议臂、质量矩阵校准与真模型基线等）；中间调试读数仅保留在 `.scratch/`（gitignored）。
 
 <details>
 <summary>展开查看：45 个 GUI 探针（--*-probe）与模式开关</summary>
@@ -328,7 +328,7 @@ cd ..
 
 ### 已就绪
 
-- **协议与验证**：JSONL `v7`（I1–I16）、34 份正负夹具、45 个 GUI 探针、`tools/regress.py` 全量门（含 `deadWidgetRefs` 活树不变量硬门）与 160 份 [`evals/`](evals/) 归档读数全部就位。
+- **协议与验证**：JSONL `v7`（I1–I16）、34 份正负夹具、45 个 GUI 探针、`tools/regress.py` 全量门（含 `deadWidgetRefs` 活树不变量硬门）与 162 份 [`evals/`](evals/) 归档读数全部就位。
 - **Agent Core**：多协议 LLM（`openai-chat` / `openai-responses` / `anthropic`）、多提供商热切换、路径约束 + `ask`/`ask_user`/`propose_plan` 门 + Windows L1 沙盒、SSRF 防护 `web_fetch`、多模态 `read_image`、回合级检查点与回退、v5 子代理委派、v6 后台作业（含 GBK→UTF-8 转码与 timer/淘汰加固）、stdio/HTTP/SSE MCP Host、三级上下文压缩、会话持久化及无凭据 `--provider=script` 全链路打通。
 - **权限模式（协议 v7）**：`plan` / `ask` / `edit` / `auto` 四档已全部可用——`plan` 只读规划（裁表并硬拒写/命令/MCP）；`edit` 只放行工作区内非 `.git/` 写工具；`auto` 强绑 L1 沙盒 + 工作区 `cwd` + 破坏性/越界命令词法护栏（删除/破坏命令与 MCP 仍逐次确认）；输入卡提示行档位控件由 `caps.permission` 门控，点击弹出 4 档浮层，设置面板可配默认档（`config.json` v6），切换走 `mode` 请求 + 确认（I15），运行期只在 `idle` 生效（`propose_plan` 批准除外）。
 - **桌面 GUI**：P1 / P1.5 / P4（A–K）落地（版心对齐单行浮卡 Composer、Design System v2.1 Slate+Indigo、代码块 `TextSpan` 语法高亮、多模态用户附图粘贴与缩略图、变更文件 Diff 审阅抽屉与检查点回退、顶栏模型/思考 chip、用户模式 ↔ 开发者模式分流、回合级折叠、Markdown 块级+内联+表格+脚注+2D 公式、文件导入暂存、`ask`/`clarify`/`plan` 卡片、子代理连续归属竖线、后台作业卡、MCP 状态面）；`TODO-06` / `TODO-07` 非拥有指针生命周期隐患、JSON 递归深度/代理对兜底、会话 ID 路径穿越防护与 `ChildSource::Stop()` 队列唤醒加固已全部通过验证。
@@ -340,7 +340,7 @@ cd ..
 |---|---|
 | **演示物料（截图 / GIF）** | 仓库内尚未入库实机截图，待补充到 README 与 GitHub Release 页面 |
 | **GitHub Release 上传** | `v0.1.0` 打包与本地自检已就绪，上传对外发布由人工执行 |
-| **真模型质量基线读数** | [`tools/agent-eval/`](tools/agent-eval/) 16 任务矩阵 + 5 负对照变异体已完成 mock 校准，待接真实 API Key 跑 `--mode=live` 归档真模型读数 |
+| **真模型质量基线读数** | ✅ **首轮双协议基线已归档**：[`tools/agent-eval/`](tools/agent-eval/) 16 任务矩阵（`u2-flash`）：`openai-chat` **16/16 PASS**（`protocol_ok=16/16`）、`anthropic` **16/16 PASS**（`protocol_ok=16/16`），读数已归档至 [`evals/agent-eval-live-u2-flash-openai.json`](evals/agent-eval-live-u2-flash-openai.json) 与 [`evals/agent-eval-live-u2-flash-anthropic.json`](evals/agent-eval-live-u2-flash-anthropic.json)（并顺带发现及修复了子代理缺初始 `user` 消息导致 Anthropic 报 `400 Bad Request: messages is required` 的缺陷） |
 | **后续功能与框架对齐** | MCP `notifications/progress` 进度往返与 GUI 进度面待做（OAuth 动态注册已拍板不做）；ECDI 侧仅剩 `REQ-19-B`（shell 打开文件）待框架排期，`REQ-21`~`REQ-25` 已全部闭合 |
 | **权限模式后续档位** | ✅ **已补齐（2026-12-06）**：`plan`（只读裁表+硬拒）与 `auto`（L1 沙盒硬前置+工作区监禁+破坏性命令回 ask）已与 `PermissionPopup` 浮层一并落地 |
 | **`evals/` 归档口径** | 最新归档为 2026-12-01（160 份）；12-02 / 12-04 两轮（REQ-21~25、公式渲染）只有账本 §6 的文字读数，未落 JSON —— 归档口径仍待拍板 |

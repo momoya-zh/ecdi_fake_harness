@@ -185,6 +185,7 @@ def run_core_task(
     context_tokens: int,
     thinking_style: str,
     thinking_effort: str,
+    api_format: str = "",
     ask_policy_override=None,
     mock_respond_override=None,
 ):
@@ -230,6 +231,8 @@ def run_core_task(
                 f"--workspace={ws}",
                 "--quiet",
             ]
+            if api_format:
+                argv.append(f"--api-format={api_format}")
             if context_tokens > 0:
                 argv.append(f"--context={context_tokens}")
             if thinking_style:
@@ -496,6 +499,7 @@ def main():
     parser.add_argument("--deadline", type=float, default=0.0)
     parser.add_argument("--task-timeout", type=float, default=0.0)
     parser.add_argument("--base-url", default="")
+    parser.add_argument("--api-format", choices=["", "openai-chat", "openai-responses", "anthropic"], default="")
     parser.add_argument("--model", default="")
     parser.add_argument("--key", default="")
     parser.add_argument("--context", type=int, default=0)
@@ -555,6 +559,7 @@ def main():
             context_tokens=args.context,
             thinking_style=args.thinking_style,
             thinking_effort=args.thinking_effort,
+            api_format=args.api_format,
         )
         rec["cost_usd"] = compute_cost(rec, args.price_in, args.price_out)
         results.append(rec)
@@ -647,6 +652,8 @@ def main():
         "summary": summary,
         "tasks": results,
     }
+    if args.mode == "live":
+        report["api_format"] = args.api_format or "openai-chat"
     if self_test_report is not None:
         report["self_test"] = self_test_report
 
