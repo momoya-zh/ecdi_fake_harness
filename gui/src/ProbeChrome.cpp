@@ -1173,17 +1173,18 @@ void HarnessApp::RunModelProbe() {
         r2.matched = (r2.listRows == allRows);
         if (!r2.matched) r2.note = "clearing filter did not restore rows";
     }
-    // ⑤ 合成点击第一行 ⇒ 浮窗关 ∧ 回放会话被如实拒绝（writer==null ⇒ notice）。
-    if (allRows > 0 && m_hud.modelPopupList) {
-        for (size_t i = 0; i < m_hud.modelPopupList->GetChildCount(); ++i) {
-            ECDI::Button* row =
-                dynamic_cast<ECDI::Button*>(m_hud.modelPopupList->GetChildAt(i));
-            if (!row) continue;
-            const ECDI::Point abs = row->GetAbsolutePosition();
-            SynthesizeClickAt(static_cast<int>(abs.x) + row->GetWidth() / 2,
-                              static_cast<int>(abs.y) + row->GetHeight() / 2);
+    // ⑤ 合成点击第一行非编排器的模型项 ⇒ 浮窗关 ∧ 回放会话被如实拒绝（writer==null ⇒ notice）。
+    ECDI::Button* targetRow = nullptr;
+    for (const ModelPopupEntry& entry : m_modelPopupEntries) {
+        if (!entry.isOrchestrator && entry.btn) {
+            targetRow = entry.btn;
             break;
         }
+    }
+    if (targetRow) {
+        const ECDI::Point abs = targetRow->GetAbsolutePosition();
+        SynthesizeClickAt(static_cast<int>(abs.x) + targetRow->GetWidth() / 2,
+                          static_cast<int>(abs.y) + targetRow->GetHeight() / 2);
         ModelProbeRec& r = snap("click-row");
         bool noticed = false;
         for (size_t i = noticeBefore; i < m_sess->timeline.size(); ++i) {

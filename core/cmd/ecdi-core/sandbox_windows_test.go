@@ -12,14 +12,18 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+	"unsafe"
 )
 
 func sandboxProbeAlive(pid int) bool {
@@ -141,5 +145,296 @@ func TestSandbox_MemoryLimitEnforced(t *testing.T) {
 	}
 	if !strings.Contains(res.Output, "OutOfMemory") {
 		t.Errorf("失败原因不是内存上限（缺 OutOfMemory）：%s", res.Output)
+	}
+}
+
+// ── 引号保真 / 断链逃逸 / 嵌套作业（2026-12-13）──────────────────
+
+var (
+	procIsProcessInJob            = modkernel32.NewProc("IsProcessInJob")
+	procQueryInformationJobObject = modkernel32.NewProc("QueryInformationJobObject")
+	procGetCurrentProcess         = modkernel32.NewProc("GetCurrentProcess")
+	procGetPriorityClass          = modkernel32.NewProc("GetPriorityClass")
+	procSetPriorityClass          = modkernel32.NewProc("SetPriorityClass")
+	procCreateProcessW            = modkernel32.NewProc("CreateProcessW")
+)
+
+const (
+	createBreakawayFromJob = 0x01000000
+	normalPriorityClass    = 0x00000020
+)
+
+func probeSelfInJob() (inJob bool, flags uint32, prio uint32, err error) {
+	cur, _, _ := procGetCurrentProcess.Call()
+	var flag int32
+	r, _, e := procIsProcessInJob.Call(cur, 0, uintptr(unsafe.Pointer(&flag)))
+	if r == 0 {
+		return false, 0, 0, e
+	}
+	pr, _, _ := procGetPriorityClass.Call(cur)
+	var ext jobObjectExtendedLimitInformation
+	var ret uint32
+	q, _, _ := procQueryInformationJobObject.Call(
+		0, jobObjectExtendedLimitInformationClass,
+		uintptr(unsafe.Pointer(&ext)), uintptr(unsafe.Sizeof(ext)),
+		uintptr(unsafe.Pointer(&ret)),
+	)
+	if q != 0 {
+		flags = ext.BasicLimitInformation.LimitFlags
+	}
+	return flag != 0, flags, uint32(pr), nil
+}
+
+func probeFileSize(path string) int64 {
+	st, err := os.Stat(path)
+	if err != nil {
+		return 0
+	}
+	return st.Size()
+}
+
+func TestSandboxProbeHeartbeat(t *testing.T) {
+	hb := os.Getenv("ECDI_SANDBOX_PROBE_HEARTBEAT")
+	if hb == "" {
+		return
+	}
+	f, err := os.OpenFile(hb, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		t.Fatalf("open heartbeat file: %v", err)
+	}
+	defer f.Close()
+	for i := 0; i < 60; i++ {
+		if _, err := fmt.Fprintln(f, "tick"); err != nil {
+			return
+		}
+		_ = f.Sync()
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+func TestSandboxProbeBreakaway(t *testing.T) {
+	hb := os.Getenv("ECDI_SANDBOX_PROBE_BREAKAWAY")
+	if hb == "" {
+		return
+	}
+	inJob, flags, prio, err := probeSelfInJob()
+	if err != nil {
+		t.Fatalf("probeSelfInJob: %v", err)
+	}
+	inInt := 0
+	if inJob {
+		inInt = 1
+	}
+	fmt.Printf("SELFJOB is_in_job=%d flags=0x%x prio=0x%x\n", inInt, flags, prio)
+	if !inJob {
+		t.Fatalf("meta-assertion failed: process not in Job Object")
+	}
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	_ = os.Setenv("ECDI_SANDBOX_PROBE_HEARTBEAT", hb)
+	_ = os.Unsetenv("ECDI_SANDBOX_PROBE_BREAKAWAY")
+
+	cmdline := `"` + exe + `" -test.run=^TestSandboxProbeHeartbeat$`
+	buf, err := syscall.UTF16FromString(cmdline)
+	if err != nil {
+		t.Fatalf("UTF16FromString: %v", err)
+	}
+	var si syscall.StartupInfo
+	si.Cb = uint32(unsafe.Sizeof(si))
+	var pi syscall.ProcessInformation
+	r, _, e := procCreateProcessW.Call(
+		0,
+		uintptr(unsafe.Pointer(&buf[0])),
+		0, 0, 0, // bInheritHandles=0：孙进程不继承 stdout 管道，避免拖住 WaitDelay
+		uintptr(createBreakawayFromJob|createNoWindow),
+		0, 0,
+		uintptr(unsafe.Pointer(&si)),
+		uintptr(unsafe.Pointer(&pi)),
+	)
+	if r == 0 {
+		fmt.Printf("BREAKAWAY_DENIED err=%v\n", e)
+		return
+	}
+	syscall.CloseHandle(syscall.Handle(pi.Process))
+	syscall.CloseHandle(syscall.Handle(pi.Thread))
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if probeFileSize(hb) > 0 {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	fmt.Printf("BREAKAWAY_SPAWNED pid=%d size=%d\n", pi.ProcessId, probeFileSize(hb))
+}
+
+func TestSandboxProbeNested(t *testing.T) {
+	if os.Getenv("ECDI_SANDBOX_PROBE_NESTED") == "" {
+		return
+	}
+	inJob, flags, prio, err := probeSelfInJob()
+	if err != nil {
+		t.Fatalf("probeSelfInJob: %v", err)
+	}
+	inInt := 0
+	if inJob {
+		inInt = 1
+	}
+	fmt.Printf("SELFJOB is_in_job=%d flags=0x%x prio=0x%x\n", inInt, flags, prio)
+	if !inJob || prio != belowNormalPriorityClass {
+		t.Fatalf("meta-assertion failed: inJob=%v prio=0x%x", inJob, prio)
+	}
+
+	hNestedRaw, _, err := procCreateJobObjectW.Call(0, 0)
+	if hNestedRaw == 0 {
+		t.Fatalf("CreateJobObjectW: %v", err)
+	}
+	hNested := syscall.Handle(hNestedRaw)
+	defer syscall.CloseHandle(hNested)
+
+	cur, _, _ := procGetCurrentProcess.Call()
+	r, _, _ := procAssignProcessToJobObject.Call(uintptr(hNested), cur)
+	if r == 0 {
+		fmt.Println("NESTED_ASSIGN_DENIED")
+		return
+	}
+	_, _, _ = procSetPriorityClass.Call(cur, uintptr(normalPriorityClass))
+	pr, _, _ := procGetPriorityClass.Call(cur)
+	fmt.Printf("NESTED_OK prio=0x%x\n", pr)
+}
+
+func TestSandbox_QuotingFidelity(t *testing.T) {
+	dir := t.TempDir()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	// 1. cmd 沙盒路径
+	cfgCmd := defaultSandboxConfig()
+	cfgCmd.Shell = "cmd"
+	res := runCommandInSandbox(ctx, `echo "hello world"`, dir, 20, cfgCmd)
+	if !res.OK || strings.TrimSpace(res.Output) != `"hello world"` || strings.Contains(res.Output, `\"`) {
+		t.Fatalf("cmd 沙盒引号保真失败：ok=%v out=%q", res.OK, res.Output)
+	}
+	res = runCommandInSandbox(ctx, `for %i in ("hello world") do @echo [%~i]`, dir, 20, cfgCmd)
+	if !res.OK || !strings.Contains(res.Output, "[hello world]") {
+		t.Fatalf("cmd 沙盒 for 引号保真失败：ok=%v out=%q", res.OK, res.Output)
+	}
+	res = runCommandInSandbox(ctx, `echo "a b" && echo "c d"`, dir, 20, cfgCmd)
+	if !res.OK || !strings.Contains(res.Output, `"a b"`) || !strings.Contains(res.Output, `"c d"`) || strings.Contains(res.Output, `\"`) {
+		t.Fatalf("cmd 沙盒多段引号保真失败：ok=%v out=%q", res.OK, res.Output)
+	}
+
+	// 2. cmd 无沙盒回退路径（验证 hideChildWindow 保留 CmdLine）
+	cfgUnsandboxed := SandboxConfig{Enabled: false, Shell: "cmd"}
+	res = runCommandInSandbox(ctx, `echo "hello world"`, dir, 20, cfgUnsandboxed)
+	if !res.OK || strings.TrimSpace(res.Output) != `"hello world"` || strings.Contains(res.Output, `\"`) {
+		t.Fatalf("cmd 无沙盒引号保真失败：ok=%v out=%q", res.OK, res.Output)
+	}
+
+	// 3. cmd 后台作业路径（沙盒开/关）
+	for _, enabled := range []bool{true, false} {
+		cfgBg := defaultSandboxConfig()
+		cfgBg.Enabled = enabled
+		cfgBg.Shell = "cmd"
+		var sink bytes.Buffer
+		bp, err := startBackgroundProcess(`echo "hello world"`, dir, cfgBg, &sink)
+		if err != nil {
+			t.Fatalf("startBackgroundProcess(enabled=%v): %v", enabled, err)
+		}
+		waitErr := bp.wait()
+		bp.close()
+		out := strings.TrimSpace(decodeProcessOutput(sink.Bytes()))
+		if waitErr != nil || out != `"hello world"` || strings.Contains(out, `\"`) {
+			t.Fatalf("cmd 后台(enabled=%v)引号保真失败：err=%v out=%q", enabled, waitErr, out)
+		}
+	}
+
+	// 4. pwsh / powershell（若本机存在）
+	for _, sh := range []string{"pwsh", "powershell"} {
+		if _, err := exec.LookPath(sh); err != nil {
+			continue
+		}
+		cfgPS := defaultSandboxConfig()
+		cfgPS.Shell = sh
+		res = runCommandInSandbox(ctx, `Write-Output "hello world"`, dir, 20, cfgPS)
+		if !res.OK || strings.TrimSpace(res.Output) != "hello world" || strings.Contains(res.Output, `\"`) {
+			t.Fatalf("%s 引号保真失败：ok=%v out=%q", sh, res.OK, res.Output)
+		}
+	}
+}
+
+func TestSandbox_BreakawayCannotEscapeJob(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	dir := t.TempDir()
+	hb := filepath.Join(dir, "breakaway-hb.txt")
+	t.Setenv("ECDI_SANDBOX_PROBE_BREAKAWAY", hb)
+
+	cfg := defaultSandboxConfig()
+	cfg.Shell = "cmd"
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	res := runCommandInSandbox(ctx, `"`+exe+`" -test.run=^TestSandboxProbeBreakaway$`, dir, 20, cfg)
+	if !res.OK {
+		t.Fatalf("breakaway 探针执行失败：%s", res.Output)
+	}
+	if !strings.Contains(res.Output, "is_in_job=1") {
+		t.Fatalf("元断言失败（进程不在 Job Object 内）：%s", res.Output)
+	}
+	if strings.Contains(res.Output, "BREAKAWAY_DENIED") {
+		return
+	}
+	if !strings.Contains(res.Output, "BREAKAWAY_SPAWNED") {
+		t.Fatalf("未见预期输出：%s", res.Output)
+	}
+	pid := 0
+	for _, f := range strings.Fields(res.Output) {
+		if strings.HasPrefix(f, "pid=") {
+			pid, _ = strconv.Atoi(strings.TrimPrefix(f, "pid="))
+		}
+	}
+	if pid <= 0 {
+		t.Fatalf("未解析到孙进程 pid：%s", res.Output)
+	}
+	if probeFileSize(hb) == 0 {
+		t.Fatalf("孙进程未写出心跳文件（无法证明其曾存活）：%s", res.Output)
+	}
+	time.Sleep(400 * time.Millisecond)
+	s1 := probeFileSize(hb)
+	time.Sleep(700 * time.Millisecond)
+	s2 := probeFileSize(hb)
+	if s2 != s1 {
+		t.Fatalf("作业关闭后孙进程仍在写心跳（s1=%d s2=%d），breakaway 逃逸成功！", s1, s2)
+	}
+	if sandboxProbeAlive(pid) {
+		t.Fatalf("作业关闭后孙进程 pid=%d 仍存活", pid)
+	}
+}
+
+func TestSandbox_NestedJobPreservesOuterLimits(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	t.Setenv("ECDI_SANDBOX_PROBE_NESTED", "1")
+
+	cfg := defaultSandboxConfig()
+	cfg.Shell = "cmd"
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	res := runCommandInSandbox(ctx, `"`+exe+`" -test.run=^TestSandboxProbeNested$`, t.TempDir(), 20, cfg)
+	if !res.OK {
+		t.Fatalf("nested 探针执行失败：%s", res.Output)
+	}
+	if !strings.Contains(res.Output, "is_in_job=1") {
+		t.Fatalf("元断言失败（进程不在 Job Object 内）：%s", res.Output)
+	}
+	if !strings.Contains(res.Output, "NESTED_ASSIGN_DENIED") && !strings.Contains(res.Output, "NESTED_OK prio=0x4000") {
+		t.Fatalf("嵌套作业后外层优先级限制未保持：%s", res.Output)
 	}
 }

@@ -920,8 +920,8 @@ func TestLoopE2E_AskDetailProposal(t *testing.T) {
 		t.Fatalf("timeoutSeconds 缺省应为 60，got %v", d["timeoutSeconds"])
 	}
 	note, _ := d["note"].(string)
-	if !strings.Contains(note, "ECDI_CORE_KEY") {
-		t.Fatalf("note 应说明密钥剔除，got %q", note)
+	if !strings.Contains(note, "ECDI_*_KEY") || !strings.Contains(note, "不隔离凭据库") {
+		t.Fatalf("note 应说明密钥环境变量剔除与不隔离凭据库，got %q", note)
 	}
 	// 提案卡行不折行 ⇒ 单行 note 会被裁切；core 必须发两行（GUI 逐行建行）。
 	if strings.Count(note, "\n") != 1 {

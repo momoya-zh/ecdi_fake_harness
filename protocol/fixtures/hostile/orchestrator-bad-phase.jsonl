@@ -1,5 +1,5 @@
 {"t":"hello","seq":0,"ts":0,"protocol":7,"core":"0.7.0","session":"s-orch-bad","caps":["tools","orchestrator"]}
 {"t":"state","seq":1,"ts":10,"value":"running"}
-{"t":"orchestrator","seq":2,"ts":20,"phase":"review","provider":"unisound","model":"","handoffCount":-1}
+{"t":"orchestrator","seq":2,"ts":20,"phase":"review","provider":"unisound","model":"","handoffCount":-1,"thinkingEffort":1}
 {"t":"state","seq":3,"ts":30,"value":"idle"}
 {"t":"bye","seq":4,"ts":40,"reason":"eof","code":0}

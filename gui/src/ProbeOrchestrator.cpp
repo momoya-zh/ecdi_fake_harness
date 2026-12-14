@@ -142,6 +142,9 @@ void HarnessApp::RunOrchestratorProbe() {
             (pSum.find("glm-5.2") != std::string::npos) &&
             (eSum.find("u2-flash") != std::string::npos);
         const bool listOk = m_hud.orchModelList && m_hud.orchModelList->GetChildCount() >= 4;
+        const bool effortBtnsOk =
+            m_hud.orchPlannerEffortBtns.size() == 5 &&
+            m_hud.orchExecutorEffortBtns.size() == 5;
 
         m_appConfig = savedCfg;
         m_draftOrchEnabled = savedOrch;
@@ -155,11 +158,33 @@ void HarnessApp::RunOrchestratorProbe() {
         RefreshOrchControls();
         RebuildSettingsOrchModelList();
 
-        add("orch-tab-ui", tab0Ok && tab1Ok && summaryOk && listOk,
+        add("orch-tab-ui", tab0Ok && tab1Ok && summaryOk && listOk && effortBtnsOk,
             "tab0=" + std::to_string(tab0Ok ? 1 : 0) +
             " tab1=" + std::to_string(tab1Ok ? 1 : 0) +
             " sum=" + std::to_string(summaryOk ? 1 : 0) +
-            " list=" + std::to_string(listOk ? 1 : 0));
+            " list=" + std::to_string(listOk ? 1 : 0) +
+            " effortBtns=" + std::to_string(effortBtnsOk ? 1 : 0));
+    }
+
+    // 7. thinking-sync：hello 与 orchestrator 事件回显的思考参数同步到 Session 与 thinkingChip
+    {
+        UpdateThinkingChip();
+        const std::string chipText = m_hud.thinkingChip ? m_hud.thinkingChip->GetText() : std::string();
+        const bool thinkSyncOk =
+            m_sess->hasActiveThinkingFromCore &&
+            m_sess->orchPlannerThinkingStyle == "thinking" &&
+            m_sess->orchPlannerThinkingEffort == "high" &&
+            m_sess->orchExecutorThinkingStyle == "reasoning_effort" &&
+            m_sess->orchExecutorThinkingEffort == "low" &&
+            m_sess->activeThinkingStyle == "reasoning_effort" &&
+            m_sess->activeThinkingEffort == "low" &&
+            chipText.find("思考: 低") != std::string::npos &&
+            chipText.find("未启用") == std::string::npos;
+        add("thinking-sync", thinkSyncOk,
+            "plan=" + m_sess->orchPlannerThinkingStyle + "/" + m_sess->orchPlannerThinkingEffort +
+            " exec=" + m_sess->orchExecutorThinkingStyle + "/" + m_sess->orchExecutorThinkingEffort +
+            " active=" + m_sess->activeThinkingStyle + "/" + m_sess->activeThinkingEffort +
+            " chip=" + chipText);
     }
 }
 

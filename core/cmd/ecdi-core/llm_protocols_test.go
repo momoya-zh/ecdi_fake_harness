@@ -588,3 +588,38 @@ func TestSubagentMessages_MultiProtocolValid(t *testing.T) {
 	}
 	checkTurn("turn2", sub.messages())
 }
+
+func TestLLMCodecs_ParseFinishReason(t *testing.T) {
+	chatSSE := "data: " + deltaChunk("partial", "", "") + "\n\n" +
+		`data: {"choices":[{"delta":{},"finish_reason":"length"}]}` + "\n\n" +
+		"data: [DONE]\n\n"
+	resChat, _, err := (openaiChatCodec{}).ParseSSE(t.Context(), strings.NewReader(chatSSE), nil, nil)
+	if err != nil {
+		t.Fatalf("openaiChatCodec.ParseSSE: %v", err)
+	}
+	if resChat.FinishReason != "length" || !isTruncatedFinishReason(resChat.FinishReason) {
+		t.Fatalf("openaiChat FinishReason = %q, want length (truncated=true)", resChat.FinishReason)
+	}
+
+	anthSSE := "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":10,\"output_tokens\":1}}}\n\n" +
+		"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"half\"}}\n\n" +
+		"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"},\"usage\":{\"output_tokens\":5}}\n\n" +
+		"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+	resAnth, _, err := (anthropicCodec{}).ParseSSE(t.Context(), strings.NewReader(anthSSE), nil, nil)
+	if err != nil {
+		t.Fatalf("anthropicCodec.ParseSSE: %v", err)
+	}
+	if resAnth.FinishReason != "max_tokens" || !isTruncatedFinishReason(resAnth.FinishReason) {
+		t.Fatalf("anthropic FinishReason = %q, want max_tokens (truncated=true)", resAnth.FinishReason)
+	}
+
+	respSSE := "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"half\"}\n\n" +
+		"event: response.incomplete\ndata: {\"type\":\"response.incomplete\",\"response\":{\"incomplete_details\":{\"reason\":\"max_output_tokens\"},\"usage\":{\"input_tokens\":10,\"output_tokens\":5}}}\n\n"
+	resResp, _, err := (openaiResponsesCodec{}).ParseSSE(t.Context(), strings.NewReader(respSSE), nil, nil)
+	if err != nil {
+		t.Fatalf("openaiResponsesCodec.ParseSSE: %v", err)
+	}
+	if resResp.FinishReason != "max_output_tokens" || !isTruncatedFinishReason(resResp.FinishReason) {
+		t.Fatalf("openaiResponses FinishReason = %q, want max_output_tokens (truncated=true)", resResp.FinishReason)
+	}
+}

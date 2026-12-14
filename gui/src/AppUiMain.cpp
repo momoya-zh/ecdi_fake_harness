@@ -1234,8 +1234,11 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildSettingsSheet() {
             }
 
             {
+                m_hud.orchPlannerEffortBtns.clear();
+                m_hud.orchExecutorEffortBtns.clear();
+
                 auto card = std::make_unique<ECDI::Panel>();
-                card->SetSize(500, 56);
+                card->SetSize(500, 118);
                 card->SetStyle(ECDI::PanelStyleOverride{
                     .background = kPanel2,
                     .cornerRadius = kRadiusBtn,
@@ -1243,12 +1246,58 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildSettingsSheet() {
                     .borderColor = kLine});
                 card->SetLayout(std::make_unique<ECDI::VerticalLayout>(4, false, 8));
 
+                auto addEffortRow = [&](const char* role,
+                                        std::vector<ECDI::Button*>& outBtns) {
+                    auto row = std::make_unique<ECDI::Panel>();
+                    row->SetSize(484, 24);
+                    row->SetLayout(std::make_unique<ECDI::HorizontalLayout>(6, false, 0));
+
+                    auto lbl = std::make_unique<ECDI::Label>("思考强度");
+                    lbl->SetTextColor(kDarkMuted);
+                    lbl->SetFont(harness::SansFont(harness::kFontMicro));
+                    lbl->SetSize(54, 22);
+                    row->AddChild(std::move(lbl));
+
+                    struct Opt {
+                        const char* val;
+                        const char* text;
+                        int w;
+                    };
+                    static constexpr Opt kOpts[] = {
+                        {"", "跟随模型", 68},
+                        {"off", "关", 44},
+                        {"low", "低", 44},
+                        {"medium", "中", 44},
+                        {"high", "高", 44},
+                    };
+                    for (const auto& o : kOpts) {
+                        auto btn = std::make_unique<ECDI::Button>(o.text);
+                        btn->SetFont(harness::SansFont(harness::kFontMicro));
+                        btn->SetSize(o.w, 22);
+                        std::string roleStr(role);
+                        std::string valStr(o.val);
+                        btn->SetOnClick([this, roleStr, valStr] {
+                            if (roleStr == "executor") {
+                                m_draftExecutorThinkingEffort = valStr;
+                            } else {
+                                m_draftPlannerThinkingEffort = valStr;
+                            }
+                            RefreshOrchControls();
+                            RequestRepaint();
+                        });
+                        outBtns.push_back(btn.get());
+                        row->AddChild(std::move(btn));
+                    }
+                    card->AddChild(std::move(row));
+                };
+
                 auto pLbl = std::make_unique<ECDI::Label>("规划模型（Planner）：未选择");
                 m_hud.orchPlannerSummary = pLbl.get();
                 pLbl->SetTextColor(kDarkInk);
                 pLbl->SetFont(harness::SansFont(harness::kFontSmall));
                 pLbl->SetSize(484, 18);
                 card->AddChild(std::move(pLbl));
+                addEffortRow("planner", m_hud.orchPlannerEffortBtns);
 
                 auto eLbl = std::make_unique<ECDI::Label>("执行模型（Executor）：未选择");
                 m_hud.orchExecutorSummary = eLbl.get();
@@ -1256,6 +1305,7 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildSettingsSheet() {
                 eLbl->SetFont(harness::SansFont(harness::kFontSmall));
                 eLbl->SetSize(484, 18);
                 card->AddChild(std::move(eLbl));
+                addEffortRow("executor", m_hud.orchExecutorEffortBtns);
 
                 orchContent->AddChild(std::move(card));
             }

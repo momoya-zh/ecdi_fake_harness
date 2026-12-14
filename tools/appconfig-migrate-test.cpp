@@ -330,6 +330,8 @@ int main() {
         cfg.plannerModel = "glm-4.6";
         cfg.executorProviderId = "unisound";
         cfg.executorModel = "u2-flash";
+        cfg.plannerThinkingEffort = "high";
+        cfg.executorThinkingEffort = "low";
         Check("11b Save orchestrator", cfg.Save(err), err);
         AppConfig back;
         Check("11c Reload orchestrator",
@@ -338,7 +340,9 @@ int main() {
               back.plannerProviderId == "zhipu" &&
               back.plannerModel == "glm-4.6" &&
               back.executorProviderId == "unisound" &&
-              back.executorModel == "u2-flash",
+              back.executorModel == "u2-flash" &&
+              back.plannerThinkingEffort == "high" &&
+              back.executorThinkingEffort == "low",
               err);
         std::string raw = ReadFile(path);
         const size_t pos = raw.find("\"orchestratorApproval\":\"ask\"");

@@ -444,8 +444,11 @@ bool HarnessApp::ResolveCoreLaunchConfig(std::string& outArgs, std::string& outA
     if (!primaryModel->thinkingStyle.empty()) {
         outArgs += " --thinking-style=" + primaryModel->thinkingStyle;
     }
-    if (!primaryModel->thinkingEffort.empty()) {
-        outArgs += " --thinking-effort=" + primaryModel->thinkingEffort;
+    const std::string primaryEffort = useOrch
+        ? EffectiveRoleThinkingEffort("planner", primaryModel)
+        : primaryModel->thinkingEffort;
+    if (!primaryEffort.empty()) {
+        outArgs += " --thinking-effort=" + primaryEffort;
     }
     outArgs += kCoreAgentArgs;   // ★ v5：子代理默认开（见 kCoreAgentArgs 注释）
     // ★ v7：默认权限模式随 spawn 下发（会话内切换走 `mode` 请求，不改这里）。
@@ -467,8 +470,9 @@ bool HarnessApp::ResolveCoreLaunchConfig(std::string& outArgs, std::string& outA
         if (!execModel->thinkingStyle.empty()) {
             outArgs += " --executor-thinking-style=" + execModel->thinkingStyle;
         }
-        if (!execModel->thinkingEffort.empty()) {
-            outArgs += " --executor-thinking-effort=" + execModel->thinkingEffort;
+        const std::string execEffort = EffectiveRoleThinkingEffort("executor", execModel);
+        if (!execEffort.empty()) {
+            outArgs += " --executor-thinking-effort=" + execEffort;
         }
     }
     return true;
@@ -505,8 +509,9 @@ void HarnessApp::AppendOrchestratorArgs(std::string& args) const {
         if (!execModel->thinkingStyle.empty()) {
             args += " --executor-thinking-style=" + execModel->thinkingStyle;
         }
-        if (!execModel->thinkingEffort.empty()) {
-            args += " --executor-thinking-effort=" + execModel->thinkingEffort;
+        const std::string execEffort = EffectiveRoleThinkingEffort("executor", execModel);
+        if (!execEffort.empty()) {
+            args += " --executor-thinking-effort=" + execEffort;
         }
     }
 }
@@ -1874,6 +1879,10 @@ void HarnessApp::RequestModelSwitch(const std::string& providerId, const std::st
         // ★ I11 排队语义：running/waiting 时**不发**——等上一个模型完整输出完。
         m_sess->queuedModelProvider = providerId;
         m_sess->queuedModelName = target;
+        m_sess->queuedModelRole.clear();
+        m_sess->queuedHasThinkingOverride = false;
+        m_sess->queuedThinkingStyle.clear();
+        m_sess->queuedThinkingEffort.clear();
         AddNoticeRow("[模型切换已排队：" + providerId + " / " + target + "（本轮结束后生效）]",
                      kDarkMuted);
         return;
@@ -1881,7 +1890,11 @@ void HarnessApp::RequestModelSwitch(const std::string& providerId, const std::st
     SendModelSwitch(providerId, target);
 }
 
-void HarnessApp::SendModelSwitch(const std::string& providerId, const std::string& modelName) {
+void HarnessApp::SendModelSwitch(const std::string& providerId, const std::string& modelName,
+                                 const std::string& role,
+                                 bool hasThinkingOverride,
+                                 const std::string& thinkingStyleOverride,
+                                 const std::string& thinkingEffortOverride) {
     const ProviderConfig* pc = m_appConfig.Find(providerId);
     if (!pc) {
         AddNoticeRow("[切换目标不在配置中] " + providerId, kErrorDark);
@@ -1902,15 +1915,23 @@ void HarnessApp::SendModelSwitch(const std::string& providerId, const std::strin
         thinkingEffort = m.thinkingEffort;
         break;
     }
+    if (hasThinkingOverride) {
+        thinkingStyle = thinkingStyleOverride;
+        thinkingEffort = thinkingEffortOverride;
+    }
     const std::string id = "m" + std::to_string(m_sess->writer->LastSeqSent() + 1);
     m_sess->pendingModelId = id;
     if (!m_sess->writer->Model(id, providerId, model, context, maxOutput,
-                               thinkingStyle, thinkingEffort)) {
+                               thinkingStyle, thinkingEffort, role)) {
         m_sess->pendingModelId.clear();
         AddNoticeRow("[切换请求发送失败]", kErrorDark);
         return;
     }
-    AddNoticeRow("[切换请求已发送] " + providerId + " / " + model, kDarkMuted);
+    if (role == "executor") {
+        AddNoticeRow("[执行模型更新请求已发送] " + providerId + " / " + model, kDarkMuted);
+    } else {
+        AddNoticeRow("[切换请求已发送] " + providerId + " / " + model, kDarkMuted);
+    }
 }
 
 void HarnessApp::SendPendingModelSwitchIfIdle() {
@@ -1918,9 +1939,27 @@ void HarnessApp::SendPendingModelSwitchIfIdle() {
     if (m_sess->coreState != "idle" || !m_sess->pendingWorkspaceId.empty()) return;
     const std::string provider = m_sess->queuedModelProvider;
     const std::string model = m_sess->queuedModelName;
+    const std::string role = m_sess->queuedModelRole;
+    const bool hasOv = m_sess->queuedHasThinkingOverride;
+    const std::string ts = m_sess->queuedThinkingStyle;
+    const std::string te = m_sess->queuedThinkingEffort;
     m_sess->queuedModelProvider.clear();
     m_sess->queuedModelName.clear();
-    SendModelSwitch(provider, model);
+    m_sess->queuedModelRole.clear();
+    m_sess->queuedHasThinkingOverride = false;
+    m_sess->queuedThinkingStyle.clear();
+    m_sess->queuedThinkingEffort.clear();
+    SendModelSwitch(provider, model, role, hasOv, ts, te);
+}
+
+std::string HarnessApp::EffectiveRoleThinkingEffort(const std::string& role,
+                                                    const ModelConfig* model) const {
+    const std::string& ov = (role == "executor")
+        ? m_appConfig.executorThinkingEffort
+        : m_appConfig.plannerThinkingEffort;
+    if (ov == "default") return std::string();
+    if (!ov.empty()) return ov;
+    return model ? model->thinkingEffort : std::string();
 }
 
 namespace {
@@ -1941,17 +1980,25 @@ void HarnessApp::UpdateThinkingChip() {
     if (!m_hud.thinkingChip || !m_sess) return;
     std::string style;
     std::string effort;
-    const ProviderConfig* pc = !m_sess->providerId.empty()
-        ? m_appConfig.Find(m_sess->providerId)
-        : m_appConfig.DefaultProvider();
-    if (pc) {
-        const std::string targetModel =
-            m_sess->modelName.empty() ? pc->ActiveModelName() : m_sess->modelName;
-        for (const auto& m : pc->models) {
-            if (m.name == targetModel) {
-                style = m.thinkingStyle;
-                effort = m.thinkingEffort;
-                break;
+    if (m_sess->hasActiveThinkingFromCore) {
+        style = m_sess->activeThinkingStyle;
+        effort = m_sess->activeThinkingEffort;
+    } else {
+        const ProviderConfig* pc = !m_sess->providerId.empty()
+            ? m_appConfig.Find(m_sess->providerId)
+            : m_appConfig.DefaultProvider();
+        if (pc) {
+            const std::string targetModel =
+                m_sess->modelName.empty() ? pc->ActiveModelName() : m_sess->modelName;
+            for (const auto& m : pc->models) {
+                if (m.name == targetModel) {
+                    style = m.thinkingStyle;
+                    effort = m_sess->orchestratorEnabled
+                        ? EffectiveRoleThinkingEffort(
+                              m_sess->orchestratorPhase == "execute" ? "executor" : "planner", &m)
+                        : m.thinkingEffort;
+                    break;
+                }
             }
         }
     }
@@ -1992,20 +2039,60 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildThinkingPopup() {
     const int kRowH = 26;
     const int kGapY = 2;
 
+    const bool orchOn = m_sess && m_sess->orchestratorEnabled;
+    std::string targetRole;
+    if (orchOn) {
+        if (m_thinkingPopupRole == "planner" || m_thinkingPopupRole == "executor") {
+            targetRole = m_thinkingPopupRole;
+        } else {
+            targetRole = (m_sess->orchestratorPhase == "execute") ? "executor" : "planner";
+        }
+    }
+
     std::string curStyle;
     std::string curEffort;
     if (m_sess) {
-        const ProviderConfig* pc = !m_sess->providerId.empty()
-            ? m_appConfig.Find(m_sess->providerId)
-            : m_appConfig.DefaultProvider();
-        if (pc) {
-            const std::string targetModel =
-                m_sess->modelName.empty() ? pc->ActiveModelName() : m_sess->modelName;
-            for (const auto& m : pc->models) {
-                if (m.name == targetModel) {
-                    curStyle = m.thinkingStyle;
-                    curEffort = m.thinkingEffort;
-                    break;
+        if (orchOn) {
+            if (m_sess->hasActiveThinkingFromCore) {
+                curStyle = (targetRole == "executor")
+                    ? m_sess->orchExecutorThinkingStyle
+                    : m_sess->orchPlannerThinkingStyle;
+                curEffort = (targetRole == "executor")
+                    ? m_sess->orchExecutorThinkingEffort
+                    : m_sess->orchPlannerThinkingEffort;
+            } else {
+                const std::string pid = (targetRole == "executor")
+                    ? (!m_sess->orchExecutorProvider.empty() ? m_sess->orchExecutorProvider : m_appConfig.executorProviderId)
+                    : (!m_sess->orchPlannerProvider.empty() ? m_sess->orchPlannerProvider : m_appConfig.plannerProviderId);
+                const std::string mod = (targetRole == "executor")
+                    ? (!m_sess->orchExecutorModel.empty() ? m_sess->orchExecutorModel : m_appConfig.executorModel)
+                    : (!m_sess->orchPlannerModel.empty() ? m_sess->orchPlannerModel : m_appConfig.plannerModel);
+                if (const ProviderConfig* pc = m_appConfig.Find(pid)) {
+                    for (const auto& m : pc->models) {
+                        if (m.name == mod) {
+                            curStyle = m.thinkingStyle;
+                            curEffort = EffectiveRoleThinkingEffort(targetRole, &m);
+                            break;
+                        }
+                    }
+                }
+            }
+        } else if (m_sess->hasActiveThinkingFromCore) {
+            curStyle = m_sess->activeThinkingStyle;
+            curEffort = m_sess->activeThinkingEffort;
+        } else {
+            const ProviderConfig* pc = !m_sess->providerId.empty()
+                ? m_appConfig.Find(m_sess->providerId)
+                : m_appConfig.DefaultProvider();
+            if (pc) {
+                const std::string targetModel =
+                    m_sess->modelName.empty() ? pc->ActiveModelName() : m_sess->modelName;
+                for (const auto& m : pc->models) {
+                    if (m.name == targetModel) {
+                        curStyle = m.thinkingStyle;
+                        curEffort = m.thinkingEffort;
+                        break;
+                    }
                 }
             }
         }
@@ -2034,9 +2121,10 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildThinkingPopup() {
     }
 
     const int titleH = 20;
+    const int roleRowH = orchOn ? 28 : 0;
     const int listH = static_cast<int>(opts.size()) * (kRowH + kGapY);
     const int footH = curStyle.empty() ? 18 : 0;
-    const int popH = 8 + titleH + 4 + listH + (footH > 0 ? footH + 4 : 0) + 6;
+    const int popH = 8 + titleH + 4 + roleRowH + listH + (footH > 0 ? footH + 4 : 0) + 6;
 
     auto pop = std::make_unique<ECDI::Panel>();
     m_hud.thinkingPopup = pop.get();
@@ -2046,18 +2134,56 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildThinkingPopup() {
         .borderWidth = 1.0f,
         .borderColor = kCardBorder});
 
-    auto title = std::make_unique<ECDI::Label>(
-        curStyle.empty() ? "思考设置" : ("思考 · " + curStyle));
+    std::string titleText = curStyle.empty() ? "思考设置" : ("思考 · " + curStyle);
+    if (orchOn) {
+        titleText = (targetRole == "executor") ? "执行思考" : "规划思考";
+        if (!curStyle.empty()) {
+            titleText += " · " + ClampDisplay(curStyle, 10);
+        }
+    }
+    auto title = std::make_unique<ECDI::Label>(titleText);
     title->SetTextColor(kDarkInk);
     title->SetFont(harness::SansFont(harness::kFontSmall));
     title->SetSize(kPopW - 2 * kPadX, titleH);
     title->SetPosition(kPadX, 8);
     pop->AddChild(std::move(title));
 
+    if (orchOn) {
+        auto roleRow = std::make_unique<ECDI::Panel>();
+        roleRow->SetSize(kPopW - 2 * kPadX, 24);
+        roleRow->SetPosition(kPadX, 8 + titleH + 4);
+        auto makeRoleBtn = [&](const char* rVal, const char* rLabel, int xPos) {
+            const bool active = (targetRole == rVal);
+            auto b = std::make_unique<ECDI::Button>(rLabel);
+            b->SetFont(harness::SansFont(harness::kFontMicro));
+            b->SetTextColor(active ? kAccentInk : kDarkMuted);
+            b->SetStyle(ECDI::ButtonStyleOverride{
+                .background = active ? kUserBg : kPanel2,
+                .border = active ? kDarkAccent : kLine,
+                .borderWidth = 1.0f,
+                .cornerRadius = 6.0f,
+                .pressedBackground = active ? kUserBg : kToolHeaderPressed,
+                .hoverBackground = active ? kUserBg : kToolHeaderHover,
+                .textAlignment = ECDI::TextAlignment::Center});
+            b->SetSize(89, 24);
+            b->SetPosition(xPos, 0);
+            std::string rv(rVal);
+            b->SetOnClick([this, rv] {
+                m_thinkingPopupRole = rv;
+                m_thinkingPopupDirty = true;
+                RequestRepaint();
+            });
+            return b;
+        };
+        roleRow->AddChild(makeRoleBtn("planner", "规划", 0));
+        roleRow->AddChild(makeRoleBtn("executor", "执行", 95));
+        pop->AddChild(std::move(roleRow));
+    }
+
     auto list = std::make_unique<ECDI::Panel>();
     m_hud.thinkingPopupList = list.get();
     list->SetSize(kPopW - 2 * kPadX, listH);
-    list->SetPosition(kPadX, 8 + titleH + 4);
+    list->SetPosition(kPadX, 8 + titleH + 4 + roleRowH);
 
     int y = 0;
     for (const auto& o : opts) {
@@ -2075,9 +2201,9 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildThinkingPopup() {
             .textAlignment = ECDI::TextAlignment::Left});
         btn->SetSize(kPopW - 2 * kPadX, kRowH);
         btn->SetPosition(0, y);
-        btn->SetOnClick([this, val = o.value] {
+        btn->SetOnClick([this, val = o.value, targetRole] {
             SetThinkingPopupOpen(false);
-            ApplyThinkingEffort(val);
+            ApplyThinkingEffort(val, targetRole);
         });
         list->AddChild(std::move(btn));
         y += kRowH + kGapY;
@@ -2089,7 +2215,7 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildThinkingPopup() {
         foot->SetTextColor(kDarkMuted);
         foot->SetFont(harness::SansFont(harness::kFontMicro));
         foot->SetSize(kPopW - 2 * kPadX, footH);
-        foot->SetPosition(kPadX, 8 + titleH + 4 + listH + 2);
+        foot->SetPosition(kPadX, 8 + titleH + 4 + roleRowH + listH + 2);
         pop->AddChild(std::move(foot));
     }
 
@@ -2138,6 +2264,7 @@ void HarnessApp::SetThinkingPopupOpen(bool open) {
     }
     if (!open) {
         m_thinkingPopupOpen = false;
+        m_thinkingPopupRole.clear();
         CloseThinkingPopup();
         RequestRepaint();
         return;
@@ -2158,6 +2285,7 @@ void HarnessApp::SetThinkingPopupOpen(bool open) {
     options.onClosed = [this, thisPopup] {
         if (m_hud.thinkingPopup != thisPopup) return;
         m_thinkingPopupOpen = false;
+        m_thinkingPopupRole.clear();
         m_hud.thinkingPopup = nullptr;
         m_hud.thinkingPopupList = nullptr;
     };
@@ -2172,8 +2300,76 @@ void HarnessApp::SetThinkingPopupOpen(bool open) {
 }
 
 
-void HarnessApp::ApplyThinkingEffort(const std::string& effort) {
+void HarnessApp::ApplyThinkingEffort(const std::string& effort, const std::string& role) {
     if (!m_sess) return;
+    if (m_sess->orchestratorEnabled && (role == "planner" || role == "executor")) {
+        const std::string pid = (role == "executor")
+            ? (!m_sess->orchExecutorProvider.empty() ? m_sess->orchExecutorProvider : m_appConfig.executorProviderId)
+            : (!m_sess->orchPlannerProvider.empty() ? m_sess->orchPlannerProvider : m_appConfig.plannerProviderId);
+        const std::string targetModel = (role == "executor")
+            ? (!m_sess->orchExecutorModel.empty() ? m_sess->orchExecutorModel : m_appConfig.executorModel)
+            : (!m_sess->orchPlannerModel.empty() ? m_sess->orchPlannerModel : m_appConfig.plannerModel);
+        const ProviderConfig* pc = m_appConfig.Find(pid);
+        const ModelConfig* mc = nullptr;
+        if (pc) {
+            for (const auto& m : pc->models) {
+                if (m.name == targetModel) { mc = &m; break; }
+            }
+        }
+        const std::string cfgVal = (effort.empty() && mc && !mc->thinkingEffort.empty())
+            ? std::string("default")
+            : effort;
+        const std::string oldPlannerEff = m_appConfig.plannerThinkingEffort;
+        const std::string oldExecEff = m_appConfig.executorThinkingEffort;
+        if (role == "executor") {
+            m_appConfig.executorThinkingEffort = cfgVal;
+        } else {
+            m_appConfig.plannerThinkingEffort = cfgVal;
+        }
+        std::string saveError;
+        if (!m_appConfig.Save(saveError)) {
+            m_appConfig.plannerThinkingEffort = oldPlannerEff;
+            m_appConfig.executorThinkingEffort = oldExecEff;
+            AddNoticeRow("[思考设置保存失败：" + saveError + "]", kErrorDark);
+            return;
+        }
+        const std::string style = mc ? mc->thinkingStyle
+            : (role == "executor" ? m_sess->orchExecutorThinkingStyle : m_sess->orchPlannerThinkingStyle);
+        if (role == "executor") {
+            m_sess->orchExecutorThinkingEffort = effort;
+            if (m_sess->orchestratorPhase == "execute") {
+                m_sess->hasActiveThinkingFromCore = true;
+                m_sess->activeThinkingStyle = style;
+                m_sess->activeThinkingEffort = effort;
+            }
+        } else {
+            m_sess->orchPlannerThinkingEffort = effort;
+            if (m_sess->orchestratorPhase != "execute") {
+                m_sess->hasActiveThinkingFromCore = true;
+                m_sess->activeThinkingStyle = style;
+                m_sess->activeThinkingEffort = effort;
+            }
+        }
+        UpdateThinkingChip();
+        if (m_sess->writer && m_sess->hasModelCap && pc) {
+            if (m_sess->coreState != "idle" || !m_sess->pendingWorkspaceId.empty()) {
+                m_sess->queuedModelProvider = pid;
+                m_sess->queuedModelName = targetModel;
+                m_sess->queuedModelRole = role;
+                m_sess->queuedHasThinkingOverride = true;
+                m_sess->queuedThinkingStyle = style;
+                m_sess->queuedThinkingEffort = effort;
+                AddNoticeRow(std::string("[") + (role == "executor" ? "执行" : "规划") +
+                                 "思考设置已排队（本轮结束后生效）]",
+                             kDarkMuted);
+            } else {
+                SendModelSwitch(pid, targetModel, role, true, style, effort);
+            }
+        }
+        RequestRepaint();
+        return;
+    }
+
     const std::string pid = !m_sess->providerId.empty()
         ? m_sess->providerId
         : (m_appConfig.DefaultProvider() ? m_appConfig.DefaultProvider()->id : std::string());
@@ -2203,11 +2399,18 @@ void HarnessApp::ApplyThinkingEffort(const std::string& effort) {
         AddNoticeRow("[思考设置保存失败：" + saveError + "]", kErrorDark);
         return;
     }
+    m_sess->hasActiveThinkingFromCore = true;
+    m_sess->activeThinkingStyle = mc->thinkingStyle;
+    m_sess->activeThinkingEffort = effort;
     UpdateThinkingChip();
     if (m_sess->writer && m_sess->hasModelCap) {
         if (m_sess->coreState != "idle" || !m_sess->pendingWorkspaceId.empty()) {
             m_sess->queuedModelProvider = pc->id;
             m_sess->queuedModelName = mc->name;
+            m_sess->queuedModelRole.clear();
+            m_sess->queuedHasThinkingOverride = false;
+            m_sess->queuedThinkingStyle.clear();
+            m_sess->queuedThinkingEffort.clear();
             AddNoticeRow("[思考设置已排队（本轮结束后生效）]", kDarkMuted);
         } else {
             SendModelSwitch(pc->id, mc->name);
@@ -2225,6 +2428,8 @@ void HarnessApp::SyncOrchDraftFromConfig() {
     m_draftPlannerModel = m_appConfig.plannerModel;
     m_draftExecutorProvider = m_appConfig.executorProviderId;
     m_draftExecutorModel = m_appConfig.executorModel;
+    m_draftPlannerThinkingEffort = (m_appConfig.plannerThinkingEffort == "default") ? std::string() : m_appConfig.plannerThinkingEffort;
+    m_draftExecutorThinkingEffort = (m_appConfig.executorThinkingEffort == "default") ? std::string() : m_appConfig.executorThinkingEffort;
     if (m_draftOrchEnabled && (m_draftPlannerProvider.empty() || m_draftPlannerModel.empty())) {
         if (const ProviderConfig* def = m_appConfig.DefaultProvider()) {
             m_draftPlannerProvider = def->id;
@@ -2312,6 +2517,13 @@ void HarnessApp::RefreshOrchControls() {
     if (m_hud.orchExecutorSummary) {
         m_hud.orchExecutorSummary->SetText("执行模型（Executor）：" +
                                            formatTarget(m_draftExecutorProvider, m_draftExecutorModel));
+    }
+    static constexpr const char* kEffortVals[] = {"", "off", "low", "medium", "high"};
+    for (size_t i = 0; i < m_hud.orchPlannerEffortBtns.size() && i < 5; ++i) {
+        stylePill(m_hud.orchPlannerEffortBtns[i], m_draftPlannerThinkingEffort == kEffortVals[i]);
+    }
+    for (size_t i = 0; i < m_hud.orchExecutorEffortBtns.size() && i < 5; ++i) {
+        stylePill(m_hud.orchExecutorEffortBtns[i], m_draftExecutorThinkingEffort == kEffortVals[i]);
     }
 }
 
@@ -2487,7 +2699,9 @@ void HarnessApp::OnOrchestratorSave() {
         (m_appConfig.plannerProviderId != m_draftPlannerProvider) ||
         (m_appConfig.plannerModel != m_draftPlannerModel) ||
         (m_appConfig.executorProviderId != m_draftExecutorProvider) ||
-        (m_appConfig.executorModel != m_draftExecutorModel);
+        (m_appConfig.executorModel != m_draftExecutorModel) ||
+        (m_appConfig.plannerThinkingEffort != m_draftPlannerThinkingEffort) ||
+        (m_appConfig.executorThinkingEffort != m_draftExecutorThinkingEffort);
 
     const bool orchBefore = m_appConfig.orchestratorEnabled;
     const std::string appBefore = m_appConfig.orchestratorApproval;
@@ -2495,6 +2709,8 @@ void HarnessApp::OnOrchestratorSave() {
     const std::string pmBefore = m_appConfig.plannerModel;
     const std::string epBefore = m_appConfig.executorProviderId;
     const std::string emBefore = m_appConfig.executorModel;
+    const std::string pEffBefore = m_appConfig.plannerThinkingEffort;
+    const std::string eEffBefore = m_appConfig.executorThinkingEffort;
 
     m_appConfig.orchestratorEnabled = m_draftOrchEnabled;
     m_appConfig.orchestratorApproval = approval;
@@ -2502,6 +2718,8 @@ void HarnessApp::OnOrchestratorSave() {
     m_appConfig.plannerModel = m_draftPlannerModel;
     m_appConfig.executorProviderId = m_draftExecutorProvider;
     m_appConfig.executorModel = m_draftExecutorModel;
+    m_appConfig.plannerThinkingEffort = m_draftPlannerThinkingEffort;
+    m_appConfig.executorThinkingEffort = m_draftExecutorThinkingEffort;
 
     std::string saveError;
     if (!m_appConfig.Save(saveError)) {
@@ -2511,6 +2729,8 @@ void HarnessApp::OnOrchestratorSave() {
         m_appConfig.plannerModel = pmBefore;
         m_appConfig.executorProviderId = epBefore;
         m_appConfig.executorModel = emBefore;
+        m_appConfig.plannerThinkingEffort = pEffBefore;
+        m_appConfig.executorThinkingEffort = eEffBefore;
         setHint("配置写入失败：" + saveError, kErrorDark);
         return;
     }

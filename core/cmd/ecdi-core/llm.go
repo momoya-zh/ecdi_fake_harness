@@ -79,6 +79,7 @@ type llmConfig struct {
 type llmStreamResult struct {
 	Calls              []aggregatedCall
 	Usage              *chatUsage
+	FinishReason       string
 	ReasoningSignature string
 	RedactedThinking   []string
 }
@@ -270,6 +271,7 @@ type chatMessage struct {
 	ReasoningSignature string        `json:"-"`
 	RedactedThinking   []string      `json:"-"`
 	ModelTag           string        `json:"-"`
+	OrchPhase          string        `json:"-"`
 	ToolCalls          []apiToolCall `json:"tool_calls,omitempty"`
 	ToolCallID         string        `json:"tool_call_id,omitempty"`
 }
@@ -881,6 +883,15 @@ func (openaiChatCodec) BuildPayload(cfg llmConfig, msgs []chatMessage, tools []t
 	return json.Marshal(body)
 }
 
+func isTruncatedFinishReason(reason string) bool {
+	switch strings.ToLower(strings.TrimSpace(reason)) {
+	case "length", "max_tokens", "max_output_tokens", "incomplete", "pause_turn":
+		return true
+	default:
+		return false
+	}
+}
+
 func (openaiChatCodec) ParseSSE(ctx context.Context, r io.Reader,
 	onDelta func(content, reasoning string), log func(string, ...any)) (*llmStreamResult, bool, error) {
 
@@ -888,6 +899,7 @@ func (openaiChatCodec) ParseSSE(ctx context.Context, r io.Reader,
 	order := []int{}                 // index 首现顺序（保证返回列表稳定）
 	var usage *chatUsage
 	var hadPartial bool
+	var finishReason string
 
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
@@ -948,17 +960,18 @@ func (openaiChatCodec) ParseSSE(ctx context.Context, r io.Reader,
 		if chunk.Choices[0].Finish != "" {
 			// finish_reason 出现不代表流结束（后面还有 usage 块），
 			// 记录但继续读到 [DONE] / EOF。
+			finishReason = chunk.Choices[0].Finish
 			continue
 		}
 	}
 	if err := sc.Err(); err != nil {
-		return &llmStreamResult{Usage: usage}, hadPartial, err
+		return &llmStreamResult{Usage: usage, FinishReason: finishReason}, hadPartial, err
 	}
 	calls := make([]aggregatedCall, 0, len(order))
 	for _, i := range order {
 		calls = append(calls, *agg[i])
 	}
-	return &llmStreamResult{Calls: calls, Usage: usage}, hadPartial, nil
+	return &llmStreamResult{Calls: calls, Usage: usage, FinishReason: finishReason}, hadPartial, nil
 }
 
 // streamChunk = SSE data 行的解析目标（只取需要的字段）。

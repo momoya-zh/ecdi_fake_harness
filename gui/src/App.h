@@ -246,8 +246,8 @@ private:
         ECDI::Label* previewBadge = nullptr;     // 预览头徽标（[只读] / [Diff]）
         ECDI::Label* previewTitle = nullptr;     // 文件名行
         ECDI::Panel* previewDiffBar = nullptr;   // Diff 模式顶部回合/文件条
-        ECDI::Panel* previewDiffTurns = nullptr; // Diff 模式回合胶囊行
-        ECDI::Panel* previewDiffFiles = nullptr; // Diff 模式文件胶囊行
+        ECDI::ScrollView* previewDiffTurns = nullptr; // Diff 模式回合胶囊行
+        ECDI::ScrollView* previewDiffFiles = nullptr; // Diff 模式文件胶囊行
         ECDI::Button* previewRollbackBtn = nullptr; // Diff 模式一键撤销钮
         ECDI::Widget* previewBody = nullptr;     // 行容器（GetContentView，OpenPreview 后重建）
         ECDI::Button* previewRawBtn = nullptr;   // 预览底栏：「查看原文」
@@ -278,6 +278,8 @@ private:
         ECDI::Button* orchApprovalAskBtn = nullptr;
         ECDI::Label* orchPlannerSummary = nullptr;
         ECDI::Label* orchExecutorSummary = nullptr;
+        std::vector<ECDI::Button*> orchPlannerEffortBtns;
+        std::vector<ECDI::Button*> orchExecutorEffortBtns;
         ECDI::Panel* orchModelList = nullptr;
         ECDI::TextBox* settingsThinkingEffort = nullptr; // 默认思考开关/强度（off / on / low / medium / high）
         ECDI::Panel* settingsProviderList = nullptr; // 提供商行容器（RebuildSettingsProviderList）
@@ -1086,6 +1088,13 @@ private:
         std::string orchPlannerModel;
         std::string orchExecutorProvider;
         std::string orchExecutorModel;
+        std::string orchPlannerThinkingStyle;
+        std::string orchPlannerThinkingEffort;
+        std::string orchExecutorThinkingStyle;
+        std::string orchExecutorThinkingEffort;
+        bool hasActiveThinkingFromCore = false;
+        std::string activeThinkingStyle;
+        std::string activeThinkingEffort;
         int orchHandoffCount = 0;
         std::string liveStepFold = "b1";   // 次级折叠模式：b1（当前步展开）/ b2（连当前步也收起）
         bool todoBarExpanded = false;      // T2：浮动待办条是否展开完整清单
@@ -1098,6 +1107,10 @@ private:
         //   同一家下连点两个模型，后一次会覆盖前一次的 provider 而丢掉模型名
         //   ——排队语义就退化成"随便切到那家的某个模型"。
         std::string queuedModelName;
+        std::string queuedModelRole;            // "" / "planner" / "executor"
+        bool queuedHasThinkingOverride = false;
+        std::string queuedThinkingStyle;
+        std::string queuedThinkingEffort;
 
         // ── 权限询问历史（右栏三行）──
         std::deque<std::pair<std::string, std::string>> askHist;   // {choice, question}
@@ -1625,7 +1638,11 @@ private:
     void ClosePermissionPopup();
     void RepositionPermissionPopup();
     void RequestModelSwitch(const std::string& providerId, const std::string& modelName);
-    void SendModelSwitch(const std::string& providerId, const std::string& modelName);
+    void SendModelSwitch(const std::string& providerId, const std::string& modelName = "",
+                         const std::string& role = "",
+                         bool hasThinkingOverride = false,
+                         const std::string& thinkingStyleOverride = "",
+                         const std::string& thinkingEffortOverride = "");
     void SendPendingModelSwitchIfIdle();                   // state=idle 时的排队兑现点
     void CacheProviderKeys();           // 凭据库 → m_providerKeys（全部提供商；env 兜底见下）
     // ── ★★ §9.5（2026-10-27）：识别名（id）/ 显示名（name）分离 ──────────
@@ -1661,7 +1678,8 @@ private:
     void CloseThinkingPopup();
     void RepositionThinkingPopup();
     void UpdateThinkingChip();
-    void ApplyThinkingEffort(const std::string& effort);
+    void ApplyThinkingEffort(const std::string& effort, const std::string& role = "");
+    std::string EffectiveRoleThinkingEffort(const std::string& role, const ModelConfig* model) const;
 
     // ── ★★ Step 5（2026-10-19）：打开历史会话 ────────────────────────────
     // 历史 = 磁盘上的 `protocol/fixtures/**/*.jsonl`。点开 = **新建一个 replay 会话**
@@ -1995,9 +2013,13 @@ private:
     std::string m_draftPlannerModel;
     std::string m_draftExecutorProvider;
     std::string m_draftExecutorModel;
+    std::string m_draftPlannerThinkingEffort;
+    std::string m_draftExecutorThinkingEffort;
     // ★★ P4 H：模型浮窗开合（模型侧状态——重建后按它恢复，同 m_moreMenuOpen）。
     bool m_modelPopupOpen = false;
     bool m_thinkingPopupOpen = false;
+    std::string m_thinkingPopupRole;        // "" = follow active phase; "planner" | "executor"
+    bool m_thinkingPopupDirty = false;      // deferred rebuild in tick (safe outside OnClick stack)
     bool m_permissionPopupOpen = false;
     int m_lastThinkingChipMaxW = 0;
     std::string m_editingProviderId; // 设置面板当前编辑的提供商（空 = 新增）

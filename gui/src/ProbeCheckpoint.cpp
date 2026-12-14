@@ -9,6 +9,7 @@
 #include "ECDI/Widget/Button.h"
 #include "ECDI/Widget/Label.h"
 #include "ECDI/Widget/Panel.h"
+#include "ECDI/Widget/ScrollView.h"
 
 #include <cstdio>
 #include <string>
@@ -69,6 +70,46 @@ void HarnessApp::RunCheckpointProbe() {
         add("open-diff-drawer", ok,
             "opened=" + std::to_string(opened) + " modeOk=" + std::to_string(modeOk) +
             " bodyChildren=" + std::to_string(bodyChildren));
+    }
+
+    // 3b. diff-drawer-layout：校验全宽填充、底栏不裁切、胶囊可滚动与行宽一致
+    {
+        const int panelW = m_hud.previewPanel ? m_hud.previewPanel->GetWidth() : 0;
+        const int innerW = panelW - 28;
+        const int svW = m_hud.previewSv ? m_hud.previewSv->GetWidth() : 0;
+        const int barW = m_hud.previewDiffBar ? m_hud.previewDiffBar->GetWidth() : 0;
+        const int filesW = m_hud.previewDiffFiles ? m_hud.previewDiffFiles->GetWidth() : 0;
+        ECDI::Widget* head = (m_hud.previewPanel && m_hud.previewPanel->GetChildCount() > 0)
+                                 ? m_hud.previewPanel->GetChildAt(0)
+                                 : nullptr;
+        ECDI::Widget* foot = (m_hud.previewPanel && m_hud.previewPanel->GetChildCount() > 3)
+                                 ? m_hud.previewPanel->GetChildAt(3)
+                                 : nullptr;
+        const bool widthsOk = (panelW >= 440 && svW == innerW && barW == innerW &&
+                               filesW == innerW && head && head->GetWidth() == innerW &&
+                               foot && foot->GetWidth() == innerW);
+        auto btnFits = [foot](ECDI::Button* b) {
+            return b && b->IsVisible() && foot && (b->GetX() + b->GetWidth() <= foot->GetWidth());
+        };
+        const bool footOk = btnFits(m_hud.previewRawBtn) && btnFits(m_hud.previewRevealBtn) &&
+                            btnFits(m_hud.previewCopyBtn) && btnFits(m_hud.previewCopyDiffBtn);
+        int uniformRowW = -1;
+        bool rowsOk = true;
+        if (m_hud.previewBody) {
+            for (size_t i = 0; i < m_hud.previewBody->GetChildCount(); ++i) {
+                if (auto* rp = dynamic_cast<ECDI::Panel*>(m_hud.previewBody->GetChildAt(i))) {
+                    if (uniformRowW < 0) uniformRowW = rp->GetWidth();
+                    if (rp->GetWidth() != uniformRowW) rowsOk = false;
+                }
+            }
+        }
+        rowsOk = rowsOk && (uniformRowW >= svW - 12);
+        const bool extentsOk = m_hud.previewDiffTurns && m_hud.previewDiffTurns->GetContentExtent().width > 0 &&
+                               m_hud.previewDiffFiles && m_hud.previewDiffFiles->GetContentExtent().width > 0;
+        add("diff-drawer-layout", widthsOk && footOk && rowsOk && extentsOk,
+            "panelW=" + std::to_string(panelW) + " innerW=" + std::to_string(innerW) +
+            " widthsOk=" + std::to_string(widthsOk) + " footOk=" + std::to_string(footOk) +
+            " rowsOk=" + std::to_string(rowsOk) + " extentsOk=" + std::to_string(extentsOk));
     }
 
     // 4. diff-syntax-coloring：验证 BuildDiffLineSpans 与 LangFromFilePath

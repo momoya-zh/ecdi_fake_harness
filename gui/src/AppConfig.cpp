@@ -245,6 +245,8 @@ bool AppConfig::Load(std::string& error) {
     plannerModel = root.GetString("plannerModel");
     executorProviderId = root.GetString("executorProviderId");
     executorModel = root.GetString("executorModel");
+    plannerThinkingEffort = root.GetString("plannerThinkingEffort");
+    executorThinkingEffort = root.GetString("executorThinkingEffort");
     if (const auto* iw = root.Find("inspectorWidth"); iw && iw->IsNumber()) {
         inspectorWidth = std::clamp(static_cast<int>(iw->number), 180, 450);
     }
@@ -433,6 +435,18 @@ bool AppConfig::Save(std::string& error) const {
         v.type = json::Value::Type::String;
         v.text = executorModel;
         root.object["executorModel"] = std::move(v);
+    }
+    if (!plannerThinkingEffort.empty()) {
+        json::Value v;
+        v.type = json::Value::Type::String;
+        v.text = plannerThinkingEffort;
+        root.object["plannerThinkingEffort"] = std::move(v);
+    }
+    if (!executorThinkingEffort.empty()) {
+        json::Value v;
+        v.type = json::Value::Type::String;
+        v.text = executorThinkingEffort;
+        root.object["executorThinkingEffort"] = std::move(v);
     }
     json::Value arr;
     arr.type = json::Value::Type::Array;

@@ -71,6 +71,29 @@ const std::regex& PathPattern() {
 constexpr size_t kPreviewMaxBytes = 512 * 1024;
 constexpr size_t kPreviewMaxLines = 2000;
 
+int DisplayCols(const std::string& text) {
+    int cols = 0;
+    for (size_t i = 0; i < text.size();) {
+        const unsigned char c = static_cast<unsigned char>(text[i]);
+        if (c == '\t') {
+            cols += 4;
+            ++i;
+            continue;
+        }
+        const size_t len = (c < 0x80) ? 1 : ((c & 0xE0) == 0xC0 ? 2 : ((c & 0xF0) == 0xE0 ? 3 : 4));
+        cols += (len == 1) ? 1 : 2;
+        i += std::min(len, text.size() - i);
+    }
+    return cols;
+}
+
+int MeasureTextW(ECDI::Window* win, const ECDI::Font& font, const std::string& text) {
+    if (win) {
+        return static_cast<int>(win->GetTextMeasurer().MeasureText(font, text).width + 0.999f);
+    }
+    return DisplayCols(text) * 7;
+}
+
 }  // namespace
 
 // ── 判定：文本里抽第一个路径形态匹配 ─────────────────────────────
@@ -101,17 +124,32 @@ bool HarnessApp::OpenPreview(const std::string& rawPath) {
     m_previewImageOrigH = 0;
     m_previewPath = rawPath;
 
+    auto showPreview = [&]() {
+        if (m_hud.previewSv) {
+            m_hud.previewSv->SetContentOffset(0, 0);
+        }
+        if (!m_previewOpen) {
+            SetPreviewVisible(true);
+        } else {
+            LayoutPreviewOverlay();
+            RebuildPreviewContent();
+            LayoutPreviewOverlay();
+            Relayout();
+            RequestRepaint();
+        }
+    };
+
     // ① 只允许当前会话 workspace（core 确认过的规范化路径，协议 §3.9）之下。
     if (!m_sess || m_sess->workspacePath.empty()) {
         m_previewError = "无工作区：预览只读 core 确认过的路径之下";
-        SetPreviewVisible(true);
+        showPreview();
         return false;
     }
     std::error_code ec;
     const fs::path root = fs::weakly_canonical(WideFromUtf8Path(m_sess->workspacePath), ec);
     if (ec) {
         m_previewError = "工作区路径无法解析";
-        SetPreviewVisible(true);
+        showPreview();
         return false;
     }
     fs::path target = WideFromUtf8Path(rawPath);
@@ -119,7 +157,7 @@ bool HarnessApp::OpenPreview(const std::string& rawPath) {
     const fs::path canon = fs::weakly_canonical(target, ec);
     if (ec) {
         m_previewError = "路径无法解析：" + rawPath;
-        SetPreviewVisible(true);
+        showPreview();
         return false;
     }
     // ② weakly_canonical 必须仍在 workspace 之内（防 `..` 逃逸）。
@@ -134,18 +172,18 @@ bool HarnessApp::OpenPreview(const std::string& rawPath) {
          (canonStr[rootStr.size()] == L'\\' || canonStr[rootStr.size()] == L'/'));
     if (!inside) {
         m_previewError = "路径越出工作区，拒绝读取";
-        SetPreviewVisible(true);
+        showPreview();
         return false;
     }
     if (!fs::exists(canon, ec) || !fs::is_regular_file(canon, ec)) {
         m_previewError = "文件不存在或不是常规文件";
-        SetPreviewVisible(true);
+        showPreview();
         return false;
     }
     const uintmax_t size = fs::file_size(canon, ec);
     if (ec) {
         m_previewError = "文件大小不可读";
-        SetPreviewVisible(true);
+        showPreview();
         return false;
     }
 
@@ -153,7 +191,7 @@ bool HarnessApp::OpenPreview(const std::string& rawPath) {
         constexpr uintmax_t kMaxPreviewImageBytes = 20 * 1024 * 1024;
         if (size == 0 || size > kMaxPreviewImageBytes) {
             m_previewError = "图片为空或超过 20MB 预览上限";
-            SetPreviewVisible(true);
+            showPreview();
             return false;
         }
         const std::string canonUtf8 = PathToUtf8(canon);
@@ -162,7 +200,7 @@ bool HarnessApp::OpenPreview(const std::string& rawPath) {
             canon, kMaxPreviewImageBytes, harness::img::kMaxImagePixels, imgErr);
         if (decoded.width <= 0 || decoded.height <= 0 || decoded.pixels.empty()) {
             m_previewError = imgErr.empty() ? "图片解码失败" : imgErr;
-            SetPreviewVisible(true);
+            showPreview();
             return false;
         }
         m_previewIsImage = true;
@@ -172,8 +210,7 @@ bool HarnessApp::OpenPreview(const std::string& rawPath) {
         m_previewPath = canonUtf8;
         m_previewLines.push_back(std::to_string(decoded.width) + "×" + std::to_string(decoded.height) +
                                  " · " + harness::internal::JobHumanBytes(static_cast<long long>(size)));
-        SetPreviewVisible(true);
-        RebuildPreviewContent();
+        showPreview();
         return true;
     }
 
@@ -182,7 +219,7 @@ bool HarnessApp::OpenPreview(const std::string& rawPath) {
     std::ifstream f(canon, std::ios::binary);
     if (!f) {
         m_previewError = "文件打开失败";
-        SetPreviewVisible(true);
+        showPreview();
         return false;
     }
     std::string blob(static_cast<size_t>(std::min<uintmax_t>(size, kPreviewMaxBytes)), '\0');
@@ -203,8 +240,7 @@ bool HarnessApp::OpenPreview(const std::string& rawPath) {
         start = end + 1;
     }
     m_previewPath = PathToUtf8(canon);   // 显示/复制用规范化后的实际路径
-    SetPreviewVisible(true);
-    RebuildPreviewContent();
+    showPreview();
     return true;
 }
 
@@ -214,14 +250,14 @@ bool HarnessApp::OpenPreview(const std::string& rawPath) {
 std::unique_ptr<ECDI::Widget> HarnessApp::BuildPreviewSheet() {
     auto panel = std::make_unique<ECDI::Panel>();
     m_hud.previewPanel = panel.get();
-    panel->SetLayout(std::make_unique<ECDI::VerticalLayout>(6, false, 14));
+    panel->SetLayout(std::make_unique<ECDI::VerticalLayout>(6, true, 14));
     // 尺寸基准值；实际几何由 LayoutPreviewOverlay 按视口钳制（同设置 sheet）。
     panel->SetSize(420, 480);
     panel->SetStyle(ECDI::PanelStyleOverride{
         .background = Pick(m_options.probeContrast, kCardBg, kProbeBg),
         .cornerRadius = kRadiusBtn,
         .borderWidth = 1.0f,
-        .borderColor = Pick(m_options.probeContrast, kProbeBg, kCardBorder)});
+        .borderColor = Pick(m_options.probeContrast, kCardBorder, kProbeBg)});
 
     // ── 头：[只读] · 文件名（弹性） · × ──
     auto head = std::make_unique<ECDI::Panel>();
@@ -229,28 +265,28 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildPreviewSheet() {
     head->SetLayout(std::make_unique<ECDI::HorizontalLayout>(8, true, 0));
     auto badge = std::make_unique<ECDI::Label>("[只读]");
     m_hud.previewBadge = badge.get();
-    badge->SetTextColor(Pick(m_options.probeContrast, kProbeInk, kOkDark));
+    badge->SetTextColor(Pick(m_options.probeContrast, kOkDark, kProbeInk));
     badge->SetFont(harness::SansFont(14.0f));
     badge->SetSize(46, 22);
     head->AddChild(std::move(badge));
     auto title = std::make_unique<ECDI::Label>("（未打开）");
     m_hud.previewTitle = title.get();
-    title->SetTextColor(Pick(m_options.probeContrast, kProbeInk, kDarkInk));
+    title->SetTextColor(Pick(m_options.probeContrast, kDarkInk, kProbeInk));
     title->SetFont(harness::SansFont(14.0f));
     title->SetSize(300, 22);
     title->SetStretch(1);   // 弹性吃掉剩余宽度，× 靠右
     head->AddChild(std::move(title));
     auto close = std::make_unique<ECDI::Button>("×");
-    close->SetTextColor(Pick(m_options.probeContrast, kProbeInk, kDarkMuted));
+    close->SetTextColor(Pick(m_options.probeContrast, kDarkMuted, kProbeInk));
     close->SetFont(harness::SansFont(15.0f));
     close->SetSize(26, 26);
     close->SetStyle(ECDI::ButtonStyleOverride{
-        .background = Pick(m_options.probeContrast, kProbeBg, kCardBg),
-        .border = Pick(m_options.probeContrast, kProbeBg, kCardBorder),
+        .background = Pick(m_options.probeContrast, kCardBg, kProbeBg),
+        .border = Pick(m_options.probeContrast, kCardBorder, kProbeBg),
         .borderWidth = 0.0f,
         .cornerRadius = kRadiusBtn,
-        .pressedBackground = Pick(m_options.probeContrast, kProbeBg, kToolHeaderPressed),
-        .hoverBackground = Pick(m_options.probeContrast, kProbeBg, kToolHeaderHover)});
+        .pressedBackground = Pick(m_options.probeContrast, kToolHeaderPressed, kProbeBg),
+        .hoverBackground = Pick(m_options.probeContrast, kToolHeaderHover, kProbeBg)});
     close->SetOnClick([this] { SetPreviewVisible(false); });
     head->AddChild(std::move(close));
     panel->AddChild(std::move(head));
@@ -259,18 +295,20 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildPreviewSheet() {
     auto diffBar = std::make_unique<ECDI::Panel>();
     m_hud.previewDiffBar = diffBar.get();
     diffBar->SetVisible(false);
-    diffBar->SetSize(390, 56);
+    diffBar->SetSize(390, 62);
     diffBar->SetLayout(std::make_unique<ECDI::VerticalLayout>(4, true, 0));
     {
         auto turnRow = std::make_unique<ECDI::Panel>();
-        turnRow->SetSize(390, 26);
-        turnRow->SetLayout(std::make_unique<ECDI::HorizontalLayout>(6, true, 0));
-        auto turns = std::make_unique<ECDI::Panel>();
-        m_hud.previewDiffTurns = turns.get();
-        turns->SetSize(260, 26);
-        turns->SetStretch(1);
-        turns->SetLayout(std::make_unique<ECDI::HorizontalLayout>(6, true, 0));
-        turnRow->AddChild(std::move(turns));
+        turnRow->SetSize(390, 30);
+        turnRow->SetLayout(std::make_unique<ECDI::HorizontalLayout>(6, false, 0));
+        auto turnsSv = std::make_unique<ECDI::ScrollView>();
+        m_hud.previewDiffTurns = turnsSv.get();
+        turnsSv->SetSize(260, 30);
+        turnsSv->SetStretch(1);
+        turnsSv->SetScrollStep(28);
+        ApplyCompactScrollBars(*turnsSv);
+        turnsSv->SetContentExtent(1, 24);
+        turnRow->AddChild(std::move(turnsSv));
 
         auto rbBtn = std::make_unique<ECDI::Button>("撤销本轮");
         m_hud.previewRollbackBtn = rbBtn.get();
@@ -287,11 +325,13 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildPreviewSheet() {
         turnRow->AddChild(std::move(rbBtn));
         diffBar->AddChild(std::move(turnRow));
 
-        auto files = std::make_unique<ECDI::Panel>();
-        m_hud.previewDiffFiles = files.get();
-        files->SetSize(390, 24);
-        files->SetLayout(std::make_unique<ECDI::HorizontalLayout>(6, true, 0));
-        diffBar->AddChild(std::move(files));
+        auto filesSv = std::make_unique<ECDI::ScrollView>();
+        m_hud.previewDiffFiles = filesSv.get();
+        filesSv->SetSize(390, 28);
+        filesSv->SetScrollStep(28);
+        ApplyCompactScrollBars(*filesSv);
+        filesSv->SetContentExtent(1, 22);
+        diffBar->AddChild(std::move(filesSv));
     }
     panel->AddChild(std::move(diffBar));
 
@@ -315,15 +355,15 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildPreviewSheet() {
     m_hud.previewRawBtn = rawBtn.get();
     rawBtn->SetVisible(false);
     rawBtn->SetFont(harness::SansFont(13.0f));
-    rawBtn->SetSize(84, 28);
-    rawBtn->SetTextColor(Pick(m_options.probeContrast, kProbeInk, kDarkInk));
+    rawBtn->SetSize(78, 28);
+    rawBtn->SetTextColor(Pick(m_options.probeContrast, kDarkInk, kProbeInk));
     rawBtn->SetStyle(ECDI::ButtonStyleOverride{
-        .background = Pick(m_options.probeContrast, kProbeBg, kToolHeaderBg),
-        .border = Pick(m_options.probeContrast, kProbeBg, kCardBorder),
+        .background = Pick(m_options.probeContrast, kToolHeaderBg, kProbeBg),
+        .border = Pick(m_options.probeContrast, kCardBorder, kProbeBg),
         .borderWidth = 1.0f,
         .cornerRadius = kRadiusBtn,
-        .pressedBackground = Pick(m_options.probeContrast, kProbeBg, kToolHeaderPressed),
-        .hoverBackground = Pick(m_options.probeContrast, kProbeBg, kToolHeaderHover)});
+        .pressedBackground = Pick(m_options.probeContrast, kToolHeaderPressed, kProbeBg),
+        .hoverBackground = Pick(m_options.probeContrast, kToolHeaderHover, kProbeBg)});
     rawBtn->SetOnClick([this] {
         if (!m_previewDiffPath.empty()) {
             OpenPreview(m_previewDiffPath);
@@ -335,16 +375,16 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildPreviewSheet() {
 
     auto reveal = std::make_unique<ECDI::Button>("在资源管理器中显示");
     m_hud.previewRevealBtn = reveal.get();
-    reveal->SetFont(harness::SansFont(14.0f));
-    reveal->SetSize(148, 28);
-    reveal->SetTextColor(Pick(m_options.probeContrast, kProbeInk, kDarkInk));
+    reveal->SetFont(harness::SansFont(13.0f));
+    reveal->SetSize(144, 28);
+    reveal->SetTextColor(Pick(m_options.probeContrast, kDarkInk, kProbeInk));
     reveal->SetStyle(ECDI::ButtonStyleOverride{
-        .background = Pick(m_options.probeContrast, kProbeBg, kToolHeaderBg),
-        .border = Pick(m_options.probeContrast, kProbeBg, kCardBorder),
+        .background = Pick(m_options.probeContrast, kToolHeaderBg, kProbeBg),
+        .border = Pick(m_options.probeContrast, kCardBorder, kProbeBg),
         .borderWidth = 1.0f,
         .cornerRadius = kRadiusBtn,
-        .pressedBackground = Pick(m_options.probeContrast, kProbeBg, kToolHeaderPressed),
-        .hoverBackground = Pick(m_options.probeContrast, kProbeBg, kToolHeaderHover)});
+        .pressedBackground = Pick(m_options.probeContrast, kToolHeaderPressed, kProbeBg),
+        .hoverBackground = Pick(m_options.probeContrast, kToolHeaderHover, kProbeBg)});
     // ★ 本仓首个 shell 调用：explorer /select 定位文件。失败（返回 ≤32）不弹
     //   窗——把原因写进预览体 notice（与 IO 错误同一条显示路径）。
     reveal->SetOnClick([this] {
@@ -360,16 +400,16 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildPreviewSheet() {
     foot->AddChild(std::move(reveal));
     auto copy = std::make_unique<ECDI::Button>("复制路径");
     m_hud.previewCopyBtn = copy.get();
-    copy->SetFont(harness::SansFont(14.0f));
-    copy->SetSize(84, 28);
-    copy->SetTextColor(Pick(m_options.probeContrast, kProbeInk, kDarkInk));
+    copy->SetFont(harness::SansFont(13.0f));
+    copy->SetSize(78, 28);
+    copy->SetTextColor(Pick(m_options.probeContrast, kDarkInk, kProbeInk));
     copy->SetStyle(ECDI::ButtonStyleOverride{
-        .background = Pick(m_options.probeContrast, kProbeBg, kToolHeaderBg),
-        .border = Pick(m_options.probeContrast, kProbeBg, kCardBorder),
+        .background = Pick(m_options.probeContrast, kToolHeaderBg, kProbeBg),
+        .border = Pick(m_options.probeContrast, kCardBorder, kProbeBg),
         .borderWidth = 1.0f,
         .cornerRadius = kRadiusBtn,
-        .pressedBackground = Pick(m_options.probeContrast, kProbeBg, kToolHeaderPressed),
-        .hoverBackground = Pick(m_options.probeContrast, kProbeBg, kToolHeaderHover)});
+        .pressedBackground = Pick(m_options.probeContrast, kToolHeaderPressed, kProbeBg),
+        .hoverBackground = Pick(m_options.probeContrast, kToolHeaderHover, kProbeBg)});
     // 复制走 ECDI 口（PlatformWindow.h:76 SetClipboardText），不直调 Win32 剪贴板。
     copy->SetOnClick([this, copyRaw = copy.get()] {
         if (m_window) {
@@ -395,15 +435,15 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildPreviewSheet() {
     m_hud.previewCopyDiffBtn = copyDiff.get();
     copyDiff->SetVisible(false);
     copyDiff->SetFont(harness::SansFont(13.0f));
-    copyDiff->SetSize(84, 28);
-    copyDiff->SetTextColor(Pick(m_options.probeContrast, kProbeInk, kDarkInk));
+    copyDiff->SetSize(82, 28);
+    copyDiff->SetTextColor(Pick(m_options.probeContrast, kDarkInk, kProbeInk));
     copyDiff->SetStyle(ECDI::ButtonStyleOverride{
-        .background = Pick(m_options.probeContrast, kProbeBg, kToolHeaderBg),
-        .border = Pick(m_options.probeContrast, kProbeBg, kCardBorder),
+        .background = Pick(m_options.probeContrast, kToolHeaderBg, kProbeBg),
+        .border = Pick(m_options.probeContrast, kCardBorder, kProbeBg),
         .borderWidth = 1.0f,
         .cornerRadius = kRadiusBtn,
-        .pressedBackground = Pick(m_options.probeContrast, kProbeBg, kToolHeaderPressed),
-        .hoverBackground = Pick(m_options.probeContrast, kProbeBg, kToolHeaderHover)});
+        .pressedBackground = Pick(m_options.probeContrast, kToolHeaderPressed, kProbeBg),
+        .hoverBackground = Pick(m_options.probeContrast, kToolHeaderHover, kProbeBg)});
     copyDiff->SetOnClick([this, copyRaw = copyDiff.get()] {
         if (m_window && !m_previewDiffRawText.empty()) {
             m_window->GetPlatformWindow().SetClipboardText(m_previewDiffRawText);
@@ -460,24 +500,22 @@ void HarnessApp::RebuildPreviewContent() {
 
     const int rowH = uikit::LineBox(14.0f);
     const int baseW = m_hud.previewSv ? std::max(360, m_hud.previewSv->GetWidth() - 12) : 360;
-    const auto mkRow = [&](const std::string& text, const ECDI::Color& color) {
+    const auto mkRow = [&](const std::string& text, const ECDI::Color& color,
+                           float fontSize = 14.0f, bool mono = true, int minW = 0) {
         auto row = std::make_unique<ECDI::Label>(text);
         row->SetTextColor(color);
-        row->SetFont(harness::MonoFont(14.0f));   // §11：等宽（kMonoFamily=Consolas）
+        const ECDI::Font font = mono ? harness::MonoFont(fontSize) : harness::SansFont(fontSize);
+        row->SetFont(font);
         row->SetWordWrap(false);
-        int cols = 0;
-        for (size_t i = 0; i < text.size();) {
-            const unsigned char c = static_cast<unsigned char>(text[i]);
-            const size_t len = (c < 0x80) ? 1 : ((c & 0xE0) == 0xC0 ? 2 : ((c & 0xF0) == 0xE0 ? 3 : 4));
-            cols += (len == 1) ? 1 : 2;
-            i += len;
-        }
-        row->SetSize(std::max(baseW, cols * 8 + 16), rowH);
+        const int textW = mono
+                              ? (DisplayCols(text) * 8 + 16)
+                              : (MeasureTextW(m_window, font, text) + 12);
+        row->SetSize(std::max({baseW, minW, textW}), uikit::LineBox(fontSize));
         body.AddChild(std::move(row));
     };
 
     if (!m_previewError.empty()) {
-        mkRow("[错误] " + m_previewError, Pick(m_options.probeContrast, kProbeInk, kErrorDark));
+        mkRow("[错误] " + m_previewError, Pick(m_options.probeContrast, kErrorDark, kProbeInk));
     } else if (isDiff) {
         // ── Diff 模式：渲染回合胶囊、文件胶囊与语法+增删着色的 Unified Diff ──
         const Session::TurnCheckpoint* activeCp = nullptr;
@@ -493,10 +531,13 @@ void HarnessApp::RebuildPreviewContent() {
             }
         }
         if (m_hud.previewDiffTurns) {
-            while (m_hud.previewDiffTurns->GetChildCount() > 0) {
-                m_hud.previewDiffTurns->RemoveChild(m_hud.previewDiffTurns->GetChildAt(0));
+            ECDI::Widget& turnsView = m_hud.previewDiffTurns->GetContentView();
+            while (turnsView.GetChildCount() > 0) {
+                turnsView.RemoveChild(turnsView.GetChildAt(0));
             }
+            int curX = 0;
             if (m_sess && !m_sess->checkpoints.empty()) {
+                const ECDI::Font turnFont = harness::SansFont(11.5f);
                 for (auto it = m_sess->checkpoints.rbegin(); it != m_sess->checkpoints.rend(); ++it) {
                     const auto& cp = *it;
                     const bool sel = (cp.turn == m_previewDiffTurn);
@@ -506,9 +547,11 @@ void HarnessApp::RebuildPreviewContent() {
                     } else {
                         lbl += " · " + std::to_string(cp.files.size()) + " 文件";
                     }
+                    const int btnW = std::clamp(MeasureTextW(m_window, turnFont, lbl) + 20, 64, 180);
                     auto tBtn = std::make_unique<ECDI::Button>(lbl);
-                    tBtn->SetFont(harness::SansFont(11.5f));
-                    tBtn->SetSize(std::clamp(static_cast<int>(lbl.size()) * 7 + 16, 76, 140), 24);
+                    tBtn->SetFont(turnFont);
+                    tBtn->SetPosition(curX, 0);
+                    tBtn->SetSize(btnW, 24);
                     tBtn->SetTextColor(cp.reverted ? kDarkMuted : (sel ? kAccentInk : kDarkInk));
                     tBtn->SetStyle(ECDI::ButtonStyleOverride{
                         .background = sel ? kAccentSoft : kPanel2,
@@ -522,14 +565,21 @@ void HarnessApp::RebuildPreviewContent() {
                         m_previewDiffTurn = turnVal;
                         m_pendingRollbackConfirmTurn = 0;
                         m_pendingForceRollbackTurn = 0;
+                        if (m_hud.previewSv) {
+                            m_hud.previewSv->SetContentOffset(0, 0);
+                        }
                         m_previewDiffRebuildDirty = true;
                     });
-                    m_hud.previewDiffTurns->AddChild(std::move(tBtn));
+                    turnsView.AddChild(std::move(tBtn));
+                    curX += btnW + 6;
                 }
             } else {
                 auto lbl = uikit::Label("会话变更（无回合快照）", 180, 22, kDarkMuted, 11.5f);
-                m_hud.previewDiffTurns->AddChild(std::move(lbl));
+                lbl->SetPosition(0, 1);
+                turnsView.AddChild(std::move(lbl));
+                curX = 186;
             }
+            m_hud.previewDiffTurns->SetContentExtent(std::max(1, curX - (curX > 0 ? 6 : 0)), 24);
         }
         if (m_hud.previewRollbackBtn) {
             const bool canRollback = (activeCp != nullptr && !activeCp->reverted &&
@@ -537,12 +587,18 @@ void HarnessApp::RebuildPreviewContent() {
                                       m_sess->writer != nullptr);
             m_hud.previewRollbackBtn->SetVisible(activeCp != nullptr);
             if (activeCp) {
+                const ECDI::Font rbFont = harness::SansFont(12.0f);
+                auto setRbLabel = [&](const std::string& text) {
+                    m_hud.previewRollbackBtn->SetText(text);
+                    m_hud.previewRollbackBtn->SetSize(
+                        std::clamp(MeasureTextW(m_window, rbFont, text) + 22, 80, 176), 24);
+                };
                 if (activeCp->reverted) {
-                    m_hud.previewRollbackBtn->SetText("已撤销");
+                    setRbLabel("已撤销");
                     m_hud.previewRollbackBtn->SetEnabled(false);
                     m_hud.previewRollbackBtn->SetTextColor(kDarkMuted);
                 } else if (!canRollback) {
-                    m_hud.previewRollbackBtn->SetText("回放只读");
+                    setRbLabel("回放只读");
                     m_hud.previewRollbackBtn->SetEnabled(false);
                     m_hud.previewRollbackBtn->SetTextColor(kDarkMuted);
                 } else {
@@ -559,7 +615,7 @@ void HarnessApp::RebuildPreviewContent() {
                     } else if (confirming) {
                         rbText = "确认覆盖撤销？";
                     }
-                    m_hud.previewRollbackBtn->SetText(rbText);
+                    setRbLabel(rbText);
                     m_hud.previewRollbackBtn->SetOnClick([this, t] {
                         if (m_pendingForceRollbackTurn == t) {
                             m_pendingForceRollbackTurn = 0;
@@ -579,8 +635,9 @@ void HarnessApp::RebuildPreviewContent() {
             }
         }
         if (m_hud.previewDiffFiles) {
-            while (m_hud.previewDiffFiles->GetChildCount() > 0) {
-                m_hud.previewDiffFiles->RemoveChild(m_hud.previewDiffFiles->GetChildAt(0));
+            ECDI::Widget& filesView = m_hud.previewDiffFiles->GetContentView();
+            while (filesView.GetChildCount() > 0) {
+                filesView.RemoveChild(filesView.GetChildAt(0));
             }
             struct FileTabItem { std::string path; std::string label; };
             std::vector<FileTabItem> fileTabs;
@@ -606,9 +663,16 @@ void HarnessApp::RebuildPreviewContent() {
             for (const auto& ft : fileTabs) {
                 if (ft.path == m_previewDiffPath) { pathFound = true; break; }
             }
-            if (!pathFound && !fileTabs.empty()) {
-                m_previewDiffPath = fileTabs[0].path;
+            if (!pathFound) {
+                if (!fileTabs.empty()) {
+                    m_previewDiffPath = fileTabs[0].path;
+                } else {
+                    m_previewDiffPath.clear();
+                }
             }
+            if (m_hud.previewRawBtn) m_hud.previewRawBtn->SetVisible(!m_previewDiffPath.empty());
+            if (m_hud.previewRevealBtn) m_hud.previewRevealBtn->SetVisible(!m_previewDiffPath.empty());
+            if (m_hud.previewCopyBtn) m_hud.previewCopyBtn->SetVisible(!m_previewDiffPath.empty());
             if (m_hud.previewTitle) {
                 m_hud.previewTitle->SetText(m_previewDiffPath.empty() ? "变更 Diff 审阅" : m_previewDiffPath);
             }
@@ -621,11 +685,15 @@ void HarnessApp::RebuildPreviewContent() {
             } else {
                 m_previewPath = m_previewDiffPath;
             }
+            int curX = 0;
+            const ECDI::Font fileFont = harness::MonoFont(11.5f);
             for (const auto& ft : fileTabs) {
                 const bool sel = (ft.path == m_previewDiffPath);
+                const int btnW = std::clamp(MeasureTextW(m_window, fileFont, ft.label) + 20, 72, 260);
                 auto fBtn = std::make_unique<ECDI::Button>(ft.label);
-                fBtn->SetFont(harness::MonoFont(11.5f));
-                fBtn->SetSize(std::clamp(static_cast<int>(ft.label.size()) * 7 + 16, 72, 180), 22);
+                fBtn->SetFont(fileFont);
+                fBtn->SetPosition(curX, 0);
+                fBtn->SetSize(btnW, 22);
                 fBtn->SetTextColor(sel ? kAccentInk : kDarkInk);
                 fBtn->SetStyle(ECDI::ButtonStyleOverride{
                     .background = sel ? kAccentSoft : kPanel2,
@@ -637,10 +705,15 @@ void HarnessApp::RebuildPreviewContent() {
                 const std::string p = ft.path;
                 fBtn->SetOnClick([this, p] {
                     m_previewDiffPath = p;
+                    if (m_hud.previewSv) {
+                        m_hud.previewSv->SetContentOffset(0, 0);
+                    }
                     m_previewDiffRebuildDirty = true;
                 });
-                m_hud.previewDiffFiles->AddChild(std::move(fBtn));
+                filesView.AddChild(std::move(fBtn));
+                curX += btnW + 6;
             }
+            m_hud.previewDiffFiles->SetContentExtent(std::max(1, curX - (curX > 0 ? 6 : 0)), 22);
         }
 
         // 获取当前选中文件的 Diff 文本
@@ -656,14 +729,19 @@ void HarnessApp::RebuildPreviewContent() {
             m_previewDiffRawText = SynthesizeFallbackDiff(m_previewDiffPath);
         }
 
+        if (m_hud.previewCopyDiffBtn) {
+            m_hud.previewCopyDiffBtn->SetEnabled(!m_previewDiffRawText.empty());
+        }
+
         if (activeCp && !activeCp->skipped.empty()) {
             for (const auto& sk : activeCp->skipped) {
                 mkRow("[未快照·回退跳过] " + sk.path + "（" + sk.reason + "）",
-                      Pick(m_options.probeContrast, kProbeInk, kWarn));
+                      Pick(m_options.probeContrast, kWarn, kProbeInk));
             }
         }
+        int maxRowW = baseW;
         if (m_previewDiffRawText.empty()) {
-            mkRow("（当前无 Diff 内容可展示）", Pick(m_options.probeContrast, kProbeInk, kDarkMuted));
+            mkRow("（当前无 Diff 内容可展示）", Pick(m_options.probeContrast, kDarkMuted, kProbeInk));
         } else {
             const std::string lang = LangFromFilePath(m_previewDiffPath);
             const CodeSyntaxPalette pal{kSynKw, kSynType, kSynStr, kSynNum, kSynCmt};
@@ -672,6 +750,7 @@ void HarnessApp::RebuildPreviewContent() {
             const ECDI::Color hunkCol = Pick(m_options.probeContrast, kAccentInk, kProbeInk);
             const ECDI::Color mutedCol = Pick(m_options.probeContrast, kDarkMuted, kProbeInk);
 
+            std::vector<ECDI::Panel*> rowPanels;
             std::istringstream iss(m_previewDiffRawText);
             std::string rawLine;
             int oldLineNo = 0;
@@ -716,14 +795,8 @@ void HarnessApp::RebuildPreviewContent() {
                 }
 
                 const std::string fullText = prefix + rawLine;
-                int cols = 0;
-                for (size_t i = 0; i < fullText.size();) {
-                    const unsigned char c = static_cast<unsigned char>(fullText[i]);
-                    const size_t len = (c < 0x80) ? 1 : ((c & 0xE0) == 0xC0 ? 2 : ((c & 0xF0) == 0xE0 ? 3 : 4));
-                    cols += (len == 1) ? 1 : 2;
-                    i += len;
-                }
-                const int rowW = std::max(baseW, cols * 8 + 20);
+                const int rowW = std::max(baseW, DisplayCols(fullText) * 8 + 20);
+                maxRowW = std::max(maxRowW, rowW);
                 auto rowPanel = std::make_unique<ECDI::Panel>();
                 rowPanel->SetSize(rowW, rowH);
                 rowPanel->SetStyle(ECDI::PanelStyleOverride{.background = rowBg, .borderWidth = 0.0f});
@@ -740,12 +813,19 @@ void HarnessApp::RebuildPreviewContent() {
                     lbl->SetText(fullText);
                 }
                 rowPanel->AddChild(std::move(lbl));
+                rowPanels.push_back(rowPanel.get());
                 body.AddChild(std::move(rowPanel));
+            }
+            for (ECDI::Panel* rp : rowPanels) {
+                rp->SetSize(maxRowW, rowH);
+                if (rp->GetChildCount() > 0) {
+                    rp->GetChildAt(0)->SetSize(maxRowW, rowH);
+                }
             }
         }
         if (activeCp) {
             mkRow("（仅覆盖 write_file / edit_file 变更，不含 run_command 副作用；撤销后不可重做）",
-                  Pick(m_options.probeContrast, kProbeInk, kDarkMuted));
+                  Pick(m_options.probeContrast, kDarkMuted, kProbeInk), 12.0f, false, maxRowW);
         }
         body.Arrange();
         if (m_hud.previewSv) {
@@ -777,13 +857,13 @@ void HarnessApp::RebuildPreviewContent() {
     }
     if (m_previewTruncated) {
         mkRow("[已截断] 文件超过预览上限（512KB / 2000 行），只显示前一部分",
-              Pick(m_options.probeContrast, kProbeInk, kWarn));
+              Pick(m_options.probeContrast, kWarn, kProbeInk));
     }
     for (size_t i = 0; i < m_previewLines.size(); ++i) {
         char numBuf[32];
         std::snprintf(numBuf, sizeof(numBuf), "%4zu \xE2\x94\x82 ", i + 1);
         mkRow(std::string(numBuf) + m_previewLines[i],
-              Pick(m_options.probeContrast, kProbeInk, kDarkInk));
+              Pick(m_options.probeContrast, kDarkInk, kProbeInk));
     }
     body.Arrange();
     if (m_hud.previewSv) {
@@ -847,8 +927,9 @@ void HarnessApp::LayoutPreviewOverlay() {
         m_hud.previewMask->SetSize(rw, rh);
         m_hud.previewMask->SetPosition(0, 0);
     }
+    const int maxDiffW = std::max(280, rw - 32);
     const int w = (m_previewMode == PreviewMode::Diff)
-                      ? std::clamp(rw - 80, 380, 680)
+                      ? std::min(maxDiffW, std::clamp(rw - 80, 440, 720))
                       : std::clamp(rw - 80, 280, 420);
     const int h = (m_previewMode == PreviewMode::Diff)
                       ? std::clamp(rh - 64, 300, 660)
@@ -856,6 +937,29 @@ void HarnessApp::LayoutPreviewOverlay() {
     m_hud.previewPanel->SetSize(w, h);
     m_hud.previewPanel->SetPosition(rw - w - 16, (rh - h) / 2);
     m_hud.previewPanel->Arrange();
+    if (!m_previewIsImage && m_hud.previewBody && m_hud.previewSv) {
+        const int minRowW = std::max(360, m_hud.previewSv->GetWidth() - 12);
+        bool needsWiden = false;
+        int maxChildW = minRowW;
+        for (size_t i = 0; i < m_hud.previewBody->GetChildCount(); ++i) {
+            ECDI::Widget* c = m_hud.previewBody->GetChildAt(i);
+            if (!c) continue;
+            if (c->GetWidth() < minRowW) needsWiden = true;
+            maxChildW = std::max(maxChildW, c->GetWidth());
+        }
+        if (needsWiden) {
+            for (size_t i = 0; i < m_hud.previewBody->GetChildCount(); ++i) {
+                ECDI::Widget* c = m_hud.previewBody->GetChildAt(i);
+                if (!c) continue;
+                c->SetSize(maxChildW, c->GetHeight());
+                if (auto* rp = dynamic_cast<ECDI::Panel*>(c); rp && rp->GetChildCount() > 0) {
+                    ECDI::Widget* inner = rp->GetChildAt(0);
+                    inner->SetSize(maxChildW, inner->GetHeight());
+                }
+            }
+            m_hud.previewBody->Arrange();
+        }
+    }
     if (m_hud.previewSv) {
         m_hud.previewSv->UpdateContentExtent();
     }
@@ -868,7 +972,10 @@ void HarnessApp::SetPreviewVisible(bool visible) {
     }
     m_previewOpen = visible;   // ① 模型侧先落
     ApplyPreviewVisibility();  // ② 再投影
-    if (visible) RebuildPreviewContent();   // 重建后句柄换了 ⇒ 投影后重填体内行
+    if (visible) {
+        RebuildPreviewContent();   // 重建后句柄换了 ⇒ 投影后重填体内行
+        LayoutPreviewOverlay();
+    }
     Relayout();
     RequestRepaint();
 }
@@ -1080,13 +1187,18 @@ bool HarnessApp::OpenDiffPreview(const std::string& targetPath, int targetTurn) 
         m_previewPath = chosenPath;
     }
 
-    const bool wasOpen = m_previewOpen;
-    SetPreviewVisible(true);
-    if (wasOpen) {
-        RebuildPreviewContent();
+    if (m_hud.previewSv) {
+        m_hud.previewSv->SetContentOffset(0, 0);
     }
-    LayoutPreviewOverlay();
-    RequestRepaint();
+    if (!m_previewOpen) {
+        SetPreviewVisible(true);
+    } else {
+        LayoutPreviewOverlay();
+        RebuildPreviewContent();
+        LayoutPreviewOverlay();
+        Relayout();
+        RequestRepaint();
+    }
     return true;
 }
 

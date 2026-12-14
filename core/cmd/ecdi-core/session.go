@@ -71,8 +71,10 @@ type session struct {
 	// ── P3：模型与工具 ──────────────────────────────────────────
 	llm        llmStreamer
 	activeCfg  llmConfig
-	orch       *orchestratorState
-	allowTools map[string]bool // --allow-tools 豁免名单（运行者配置，非启发式）
+	orch                   *orchestratorState
+	transientRetryHint     string
+	orchBatchStartedInPlan bool
+	allowTools             map[string]bool // --allow-tools 豁免名单（运行者配置，非启发式）
 	// autoReadOnlyCmds = --allow-readonly-commands：只读命令跳过 ask（2026-12-05）。
 	// ★ 判定住 readonly.go；它只改「弹不弹窗」，不改执行路径、不改 L1 沙箱。
 	autoReadOnlyCmds bool
@@ -834,6 +836,11 @@ func (s *session) toolDefs() []toolDef {
 
 // chatLoop：LLM ⇄ 工具循环。返回是否被 cancel。
 func (s *session) chatLoop(turnCtx context.Context, answerCh chan wire.GuiMsg) bool {
+	defer func() { s.transientRetryHint = "" }()
+	truncatedContinues := 0
+	emptyRetries := 0
+	execAutoContinuesConsec := 0
+
 	for {
 		if turnCtx.Err() != nil {
 			return true
@@ -870,14 +877,17 @@ func (s *session) chatLoop(turnCtx context.Context, answerCh chan wire.GuiMsg) b
 			})
 		var calls []aggregatedCall
 		var usage *chatUsage
+		var finishReason string
 		var reasoningSig string
 		var redactedThinking []string
 		if res != nil {
 			calls = res.Calls
 			usage = res.Usage
+			finishReason = res.FinishReason
 			reasoningSig = res.ReasoningSignature
 			redactedThinking = res.RedactedThinking
 		}
+		s.transientRetryHint = ""
 		textBlocks.closeAll(err == nil && turnCtx.Err() == nil)
 		if usage != nil {
 			s.lastUsage = usage
@@ -895,22 +905,104 @@ func (s *session) chatLoop(turnCtx context.Context, answerCh chan wire.GuiMsg) b
 		}
 		asstContent := textBlocks.assistantText.String()
 		if len(calls) == 0 {
-			// 收尾的 assistant 文本也必须进历史：下一轮模型看不到自己上一轮
-			// 的结论时，多轮对话会退化成“只记得用户说过什么”。（fake core
-			// 一直是这样做的；真 core 原先漏了。）
-			if strings.TrimSpace(asstContent) != "" {
-				s.history = append(s.history, chatMessage{Role: "assistant", Content: asstContent})
-				if s.ctxWriter != nil {
-					_ = s.ctxWriter.AppendMsg(contextlog.Message{
-						Role: "assistant", Content: asstContent,
+			appendAsst := func() {
+				if strings.TrimSpace(asstContent) != "" {
+					s.history = append(s.history, chatMessage{
+						Role:      "assistant",
+						Content:   asstContent,
+						ModelTag:  s.activeModelTag(),
+						OrchPhase: s.currentOrchPhase(),
 					})
+					if s.ctxWriter != nil {
+						_ = s.ctxWriter.AppendMsg(contextlog.Message{
+							Role: "assistant", Content: asstContent,
+						})
+					}
+					s.recordUsageBase(usage, len(s.history), true)
+				} else {
+					s.recordUsageBase(usage, len(s.history), false)
 				}
-				s.recordUsageBase(usage, len(s.history), true)
-			} else {
+			}
+			appendContinueUser := func(msg string) {
+				s.history = append(s.history, chatMessage{Role: "user", Content: msg})
+				if s.ctxWriter != nil {
+					_ = s.ctxWriter.AppendMsg(contextlog.Message{Role: "user", Content: msg})
+				}
+			}
+
+			// A. 输出因长度上限截断：自动续行
+			if isTruncatedFinishReason(finishReason) && truncatedContinues < maxTruncatedContinues {
+				truncatedContinues++
+				s.log("LLM output truncated (finish=%q, calls=0, textLen=%d) — auto-continuing (%d/%d)",
+					finishReason, len(asstContent), truncatedContinues, maxTruncatedContinues)
+				s.emitNotice(fmt.Sprintf("[模型输出达到长度上限，正在自动续行（%d/%d）…]",
+					truncatedContinues, maxTruncatedContinues), true)
+				if strings.TrimSpace(asstContent) != "" {
+					appendAsst()
+					appendContinueUser(autoContinuePrefix +
+						"你上一条输出因达到最大输出长度被截断。请紧接中断处继续完成剩余内容或直接发起下一步工具调用，不要重复已输出的内容。")
+				} else {
+					s.recordUsageBase(usage, len(s.history), false)
+					s.transientRetryHint = "上一轮输出在思考阶段即触发最大输出长度截断，未产生有效正文或工具调用。请精简思考过程，立即给出正文答复或发起下一步工具调用。"
+				}
+				continue
+			}
+
+			// B. 空响应（无正文且无工具调用）：瞬态提示重试（不污染持久化历史）
+			if strings.TrimSpace(asstContent) == "" {
 				s.recordUsageBase(usage, len(s.history), false)
+				if emptyRetries < maxEmptyResponseRetries {
+					emptyRetries++
+					s.log("empty LLM response (finish=%q) — auto-retrying (%d/%d)",
+						finishReason, emptyRetries, maxEmptyResponseRetries)
+					s.emitNotice(fmt.Sprintf("[模型返回空响应，正在自动重试（%d/%d）…]",
+						emptyRetries, maxEmptyResponseRetries), true)
+					if s.inOrchestratorExecute() {
+						s.transientRetryHint = "上一轮响应未输出正文也未调用任何工具。请直接调用工具继续执行实施计划；若已全部完成并验证通过，请输出最终汇报；若遇阻塞请调用 request_replan。"
+					} else {
+						s.transientRetryHint = "上一轮响应未输出正文也未调用任何工具，请直接给出答复或调用所需工具继续完成任务。"
+					}
+					continue
+				}
+				s.emitNotice("[模型连续返回空响应，本轮已结束]", false)
+				return false
+			}
+
+			hadDenial := lastToolBatchHadDenial(s.history)
+			appendAsst()
+
+			// C & D. 实施阶段防早停：未完成 todo 或口头预告“接下来我将…”时自动续行
+			if s.inOrchestratorExecute() && !hadDenial &&
+				execAutoContinuesConsec < orchMaxExecAutoContinues &&
+				s.orch.execAutoContinuesTotal < orchMaxExecAutoContinuesTotal {
+				if rem, preview := findUnfinishedExecuteTodos(s.history); rem > 0 {
+					execAutoContinuesConsec++
+					s.orch.execAutoContinuesTotal++
+					s.log("executor stopped with %d unfinished todos (%s) — auto-continuing (%d/%d)",
+						rem, preview, execAutoContinuesConsec, orchMaxExecAutoContinues)
+					s.emitNotice(fmt.Sprintf("[编排器检测到仍有 %d 项待办未完成，正在驱动实施模型继续执行…]", rem), true)
+					appendContinueUser(fmt.Sprintf(
+						"%s待办清单中仍有 %d 项未完成（%s）。请直接调用工具继续完成剩余步骤并更新 todo_write，全部完成且验证通过后再做最终汇报；若遇阻塞请调用 request_replan 退回规划模型。",
+						orchContinuePrefix, rem, preview))
+					continue
+				}
+				if looksLikeExecutorMidTaskPause(asstContent) {
+					execAutoContinuesConsec++
+					s.orch.execAutoContinuesTotal++
+					s.log("executor stopped with mid-task narration — auto-continuing (%d/%d)",
+						execAutoContinuesConsec, orchMaxExecAutoContinues)
+					s.emitNotice("[编排器检测到实施模型中途停顿，正在驱动继续执行…]", true)
+					appendContinueUser(orchContinuePrefix +
+						"检测到你似乎还有未完成的实施步骤但本轮未发起工具调用。请直接调用工具继续执行剩余步骤，不要仅用文字预告下一步或询问是否继续；如果全部计划步骤与验证均已彻底完成，请明确说明全部完成并总结最终结果（不要再写待执行的下一步）；若遇阻塞请调用 request_replan 退回规划模型。")
+					continue
+				}
 			}
 			return false // 模型不再发起调用 ⇒ 一轮结束
 		}
+
+		truncatedContinues = 0
+		emptyRetries = 0
+		execAutoContinuesConsec = 0
 
 		// ① 追加 assistant 消息（content + tool_calls 原样回传——OpenAI 兼容
 		//    协议要求后续 tool 消息能对上这些 id）
@@ -931,6 +1023,7 @@ func (s *session) chatLoop(turnCtx context.Context, answerCh chan wire.GuiMsg) b
 			ReasoningSignature: reasoningSig,
 			RedactedThinking:   redactedThinking,
 			ModelTag:           s.activeModelTag(),
+			OrchPhase:          s.currentOrchPhase(),
 			ToolCalls:          apiCalls,
 		})
 		if s.ctxWriter != nil {
@@ -966,6 +1059,8 @@ func (s *session) chatLoop(turnCtx context.Context, answerCh chan wire.GuiMsg) b
 //	这也是并行只发生在「同一条消息里的多个 task」上的原因——那正是
 //	真正需要并行的场景（一次派三路探查）。
 func (s *session) runToolCalls(turnCtx context.Context, calls []aggregatedCall, answerCh chan wire.GuiMsg) {
+	s.orchBatchStartedInPlan = s.inOrchestratorPlan()
+	defer func() { s.orchBatchStartedInPlan = false }()
 	if !s.agents.on || !hasTaskCall(calls) {
 		for _, c := range calls {
 			if turnCtx.Err() != nil {
@@ -1402,7 +1497,7 @@ func (s *session) runToolCall(turnCtx context.Context, c aggregatedCall, answerC
 							}
 							s.orch.handoffCount++
 							s.switchOrchestratorPhase(orchPhaseExecute, req.Title)
-							res = toolResult{OK: true, Output: fmt.Sprintf("用户已批准实施计划（权限模式：%s），已切换为实施模型（%s）。请严格按计划实施并验证。", targetMode, s.activeCfg.Model)}
+							res = toolResult{OK: true, Output: fmt.Sprintf("[已进入实施阶段（Executor）] 用户已批准实施计划（权限模式：%s），当前由你（实施模型 %s）接管执行。请立即调用工具连续完成全部计划步骤与验证，全部完成后再向用户汇报；若遇阻塞请调用 request_replan 退回规划模型。", targetMode, s.activeCfg.Model)}
 							summary = "已交接实施"
 						}
 					} else {
@@ -1412,7 +1507,7 @@ func (s *session) runToolCall(turnCtx context.Context, c aggregatedCall, answerC
 						}
 						s.orch.handoffCount++
 						s.switchOrchestratorPhase(orchPhaseExecute, req.Title)
-						res = toolResult{OK: true, Output: fmt.Sprintf("用户已批准实施计划（权限模式：%s），已切换为实施模型（%s）。请严格按计划实施并验证。", targetMode, s.activeCfg.Model)}
+						res = toolResult{OK: true, Output: fmt.Sprintf("[已进入实施阶段（Executor）] 用户已批准实施计划（权限模式：%s），当前由你（实施模型 %s）接管执行。请立即调用工具连续完成全部计划步骤与验证，全部完成后再向用户汇报；若遇阻塞请调用 request_replan 退回规划模型。", targetMode, s.activeCfg.Model)}
 						summary = "已交接实施"
 					}
 				} else {
@@ -1421,7 +1516,7 @@ func (s *session) runToolCall(turnCtx context.Context, c aggregatedCall, answerC
 			} else {
 				s.orch.handoffCount++
 				s.switchOrchestratorPhase(orchPhaseExecute, req.Title)
-				res = toolResult{OK: true, Output: fmt.Sprintf("已将实施计划交接给实施模型（%s）。请严格按上述计划实施并验证；若遇前置假设不成立或连续两次验证失败，请调用 request_replan 退回规划模型。", s.activeCfg.Model)}
+				res = toolResult{OK: true, Output: fmt.Sprintf("[已进入实施阶段（Executor）] 计划已交接，当前由你（实施模型 %s）接管执行。请立即调用工具连续完成全部计划步骤与验证，全部完成后再向用户汇报；若遇前置假设不成立或连续两次验证失败，请调用 request_replan 退回规划模型。", s.activeCfg.Model)}
 				summary = "已交接实施"
 			}
 		}
@@ -1441,9 +1536,13 @@ func (s *session) runToolCall(turnCtx context.Context, c aggregatedCall, answerC
 		var res toolResult
 		var summary string
 		if !s.inOrchestratorExecute() {
+			msg := "request_replan 仅在双模型编排器的实施阶段（execute）下可用。"
+			if s.inOrchestratorPlan() {
+				msg = "你当前处于规划阶段（Planner），本身就是规划模型，无需调用 request_replan；如需交接给实施模型请调用 handoff_to_executor。"
+			}
 			res = toolResult{
 				OK:     false,
-				Output: "request_replan 仅在双模型编排器的实施阶段（execute）下可用。",
+				Output: msg,
 			}
 			summary = "阶段不符"
 		} else if s.orch.handoffCount >= s.orch.maxHandoffs {
@@ -1459,7 +1558,7 @@ func (s *session) runToolCall(turnCtx context.Context, c aggregatedCall, answerC
 			s.orch.handoffCount++
 			s.switchOrchestratorPhase(orchPhasePlan, req.Reason)
 			var sb strings.Builder
-			fmt.Fprintf(&sb, "实施模型已退回规划模型（%s）复核。\n原因：%s", s.activeCfg.Model, req.Reason)
+			fmt.Fprintf(&sb, "[已切回规划阶段（Planner）] 实施模型已将任务退回给你（规划模型 %s，只读权限）复核。\n原因：%s", s.activeCfg.Model, req.Reason)
 			if req.Completed != "" {
 				sb.WriteString("\n已完成：")
 				sb.WriteString(req.Completed)
@@ -1484,7 +1583,8 @@ func (s *session) runToolCall(turnCtx context.Context, c aggregatedCall, answerC
 		return
 	}
 
-	planBlocked := (s.permissionMode == permissionPlan || s.inOrchestratorPlan()) && isPlanBlockedTool(c.Name)
+	inOrchPlan := s.inOrchestratorPlan() || s.orchBatchStartedInPlan
+	planBlocked := (s.permissionMode == permissionPlan || inOrchPlan) && isPlanBlockedTool(c.Name)
 	if !planBlocked && c.Name == "web_fetch" {
 		if _, preErr := parseWebFetchArgs(argsMap); preErr != nil {
 			res := toolResult{OK: false, Output: "web_fetch 拒绝执行：" + preErr.Error()}
@@ -1526,7 +1626,11 @@ func (s *session) runToolCall(turnCtx context.Context, c aggregatedCall, answerC
 	switch {
 	case planBlocked:
 		s.log("tool %s blocked by permission=plan", c.Name)
-		res = toolResult{OK: false, Output: "当前处于只读规划模式（plan），已禁止写入、命令与外部 MCP 工具；请先给出方案，或请用户切换到 ask / edit / auto 后再执行。"}
+		if inOrchPlan {
+			res = toolResult{OK: false, Output: "当前处于双模型编排的规划阶段（Planner），你是规划模型而非实施模型，已禁止直接写入、执行命令与调用外部 MCP 工具；请调研完成后调用 handoff_to_executor 将实施计划交接给实施模型（Executor）执行。"}
+		} else {
+			res = toolResult{OK: false, Output: "当前处于只读规划模式（plan），已禁止写入、命令与外部 MCP 工具；请先给出方案，或请用户切换到 ask / edit / auto 后再执行。"}
+		}
 	case turnCtx.Err() != nil:
 		res = toolResult{OK: false, Output: "（用户取消）"}
 	case denied:
@@ -1879,6 +1983,20 @@ func maskHistory(history []chatMessage, keepRecent int) ([]chatMessage, maskStat
 			}
 		}
 		if foundTodo {
+			break
+		}
+	}
+	// ★ 保护最后一条 handoff_to_executor：避免折叠把当前实施计划裁剪掉。
+	for i := len(history) - 1; i >= 0; i-- {
+		foundHandoff := false
+		for j := len(history[i].ToolCalls) - 1; j >= 0; j-- {
+			if history[i].ToolCalls[j].Function.Name == "handoff_to_executor" {
+				keep[history[i].ToolCalls[j].ID] = true
+				foundHandoff = true
+				break
+			}
+		}
+		if foundHandoff {
 			break
 		}
 	}
@@ -2489,12 +2607,19 @@ func (s *session) renderRequest() ([]chatMessage, maskStats) {
 	case permissionAuto:
 		permHint = "当前处于全自动模式（auto，L1 沙盒开启）：工作区内（.git/ 除外）的写工具与常规非破坏性 run_command 自动放行；删除/破坏性命令、web_fetch 与外部 MCP 仍需用户确认"
 	}
+	if s.inOrchestratorPlan() {
+		permHint = "当前处于双模型编排的只读规划阶段（Planner）：仅可使用 read_file / read_image / list_dir / find_files / grep / task / todo_write / ask_user / web_fetch（需确认）调研、澄清需求与制定方案；禁止直接调用 write_file / edit_file / run_command 与外部 MCP 工具，改动工作区或执行命令必须通过 handoff_to_executor 交接给实施模型（Executor）"
+	}
+	editRule := "改动代码优先 edit_file（逐字节精确替换），只有新建或整体重写才用 write_file；" +
+		"一条命令只做一件事，别把多步 shell 塞进一次调用。\n"
+	if s.inOrchestratorPlan() {
+		editRule = "你当前处于只读规划阶段，不直接编辑文件或运行命令；具体改动步骤与验证命令请在 handoff_to_executor 的计划中明确给出。\n"
+	}
 	sys := fmt.Sprintf("你是一个运行在用户本机 GUI（harness）里的编码 agent。当前工作区：%s。\n"+
 		"相对路径以工作区为根解析；越界路径（含符号链接指向外面）会被直接拒绝。\n"+
 		"工具：read_file / read_image / list_dir / find_files / grep 可直接用（read_image 用于读取图片文件）；%s，"+
 		"被拒绝时不要重试同一操作，先解释你要做什么或换个做法。\n"+
-		"改动代码优先 edit_file（逐字节精确替换），只有新建或整体重写才用 write_file；"+
-		"一条命令只做一件事，别把多步 shell 塞进一次调用。\n"+
+		editRule+
 		"长期记忆：工作区 .ecdi/memory/*.md（仅扫描直接层 .md 文件并按文件名排序注入系统提示，预算为上下文容量的 10%%；通过 write_file / edit_file 修改后在下一轮请求即时生效）。"+
 		"todo_write 是可选的待办清单工具：处理复杂多步任务时可按需调用它向用户同步进度（整表覆盖，同一时刻最多一项 in_progress）；"+
 		"简单任务或无需跟踪时不必调用。"+
@@ -2515,13 +2640,21 @@ func (s *session) renderRequest() ([]chatMessage, maskStats) {
 		sys += "\n[用户已撤销的文件变更] " + strings.Join(s.rollbackNotes, "；")
 	}
 	if s.inOrchestratorPlan() {
-		sys += "\n[双模型编排 · 规划阶段（Planner）] 你负责只读调研与方案设计。纯问答或无需改动的请求请直接回答用户；" +
-			"需要改动工作区或执行命令时，先用只读工具摸清现状，再调用 handoff_to_executor 提交完整实施计划并交接给实施模型；" +
+		sys += "\n[双模型编排 · 规划阶段（Planner）] 你是规划模型（Planner，只读权限），不是实施模型（Executor）。" +
+			"你只负责只读调研与方案设计：纯问答或无需改动的请求请直接回答用户；" +
+			"任何需要改动工作区或执行命令的请求（包括用户要求“继续/接着做/修复/补充测试”），" +
+			"都必须先用只读工具摸清现状，再调用 handoff_to_executor 提交完整实施计划并交接给实施模型执行。" +
+			"历史中带 [实施模型 Executor ...] 标记的消息是上一阶段实施模型的执行记录，不代表你当前拥有实施权限；" +
 			"若收到实施模型的 request_replan 退回，请复核阻塞后修订计划并重新交接，或向用户说明无法继续的原因。"
 	} else if s.inOrchestratorExecute() {
-		sys += "\n[双模型编排 · 实施阶段（Executor）] 你负责严格按规划模型交接的计划实施与验证。" +
-			"若发现前置假设不成立、连续两次验证失败或需要调整整体方案，请调用 request_replan 退回规划模型复核；" +
-			"实施并验证通过后直接向用户汇报结果。"
+		sys += "\n[双模型编排 · 实施阶段（Executor）] 你是实施模型（Executor），负责严格按规划模型交接的计划实施与验证。" +
+			"执行纪律：1）收到计划后直接连续调用工具推进，不要在每步之间停下来口头预告“接下来我将…”或询问用户是否继续；" +
+			"2）多步骤任务建议用 todo_write 跟踪并在每步完成后更新状态，确保全部完成；" +
+			"3）若发现前置假设不成立、连续两次验证失败或需要调整整体方案，请调用 request_replan 退回规划模型复核；" +
+			"4）只有在全部计划步骤与验证都已完成时，才停止调用工具并向用户汇报最终结果。"
+	}
+	if s.transientRetryHint != "" {
+		sys += "\n[系统续行指令] " + s.transientRetryHint
 	}
 	hist := s.history
 	var stats maskStats
@@ -2529,6 +2662,9 @@ func (s *session) renderRequest() ([]chatMessage, maskStats) {
 		hist, stats = maskHistory(s.history, s.maskKeep)
 	}
 	hist = sanitizeHistoryForModel(hist, s.activeModelTag())
+	if s.orch != nil && s.orch.enabled {
+		hist = prepareOrchestratorHistory(hist, s.orch.phase, s.orch.plannerCfg.Model, s.orch.executorCfg.Model)
+	}
 	msgs := make([]chatMessage, 0, len(hist)+1)
 	msgs = append(msgs, chatMessage{Role: "system", Content: sys})
 	return append(msgs, hist...), stats
@@ -2632,8 +2768,8 @@ func (s *session) handleModelSwitch(msg wire.GuiMsg, arrived wire.State) {
 	if msg.MaxOutput != nil {
 		outDesc = strconv.FormatInt(*msg.MaxOutput, 10)
 	}
-	s.log("model switch request: id=%q provider=%q model=%q context=%s maxOutput=%s (arrived=%s)",
-		msg.ID, msg.Provider, msg.Model, ctxDesc, outDesc, arrived)
+	s.log("model switch request: id=%q provider=%q model=%q role=%q context=%s maxOutput=%s (arrived=%s)",
+		msg.ID, msg.Provider, msg.Model, msg.Role, ctxDesc, outDesc, arrived)
 
 	ack := map[string]any{"t": "model", "id": msg.ID, "ok": false,
 		"provider": msg.Provider}
@@ -2644,6 +2780,26 @@ func (s *session) handleModelSwitch(msg wire.GuiMsg, arrived wire.State) {
 	}
 	if arrived != wire.StateIdle {
 		ack["message"] = fmt.Sprintf("请求到达时状态是 %s，模型切换只在 idle 受理", arrived)
+		s.emit(ack)
+		return
+	}
+	// ★★ 2026-12（协议 §3.11「`role`」）：model 请求按**编排角色**分流。
+	//   空 = 老 GUI ⇒ planner（旧行为逐位不变）；"executor" 要求编排器已启用，
+	//   否则如实拒绝——静默降级成 planner 会让用户以为调了实施模型而实际改了
+	//   规划模型（骗人的界面，正是本仓库最想抓的那类失败）。
+	role := strings.ToLower(strings.TrimSpace(msg.Role))
+	switch role {
+	case "":
+		role = rolePlanner
+	case rolePlanner:
+	case roleExecutor:
+		if s.orch == nil || !s.orch.enabled {
+			ack["message"] = "未启用双模型编排器，role:\"executor\" 无处可落（未改动任何配置）"
+			s.emit(ack)
+			return
+		}
+	default:
+		ack["message"] = fmt.Sprintf("未知 role %q（只认 planner / executor）", msg.Role)
 		s.emit(ack)
 		return
 	}
@@ -2692,6 +2848,15 @@ func (s *session) handleModelSwitch(msg wire.GuiMsg, arrived wire.State) {
 	if msg.ThinkingEffort != nil {
 		pc.ThinkingEffort = *msg.ThinkingEffort
 	}
+
+	// ★★ 2026-12：executor 分支在此**分道**——只覆盖实施模型的配置与流，
+	//   planner 侧（s.llm / s.activeCfg / phase）一概不动，除非此刻正处于
+	//   execute 阶段（那时激活模型本来就是 executor，必须跟着对齐容量与折叠，
+	//   否则百分比分母与实际 tokenizer 都是上一个配置的）。
+	if role == roleExecutor {
+		s.handleExecutorModelSwitch(msg, pc, ack)
+		return
+	}
 	pc.Context = s.ctxCapacity
 	pc.MaxOutput = s.maxOutput
 	s.providers[msg.Provider] = pc
@@ -2718,6 +2883,8 @@ func (s *session) handleModelSwitch(msg wire.GuiMsg, arrived wire.State) {
 	s.maskNoticedTurn = 0
 	s.invalidateUsageBase()
 
+	// ack 的 `role` 只有 executor 请求才会出现（planner 的 ack 形状与旧版逐位一致，
+	// 老 GUI 的解析路径不需要多认识一个字段）。
 	ack["ok"] = true
 	ack["model"] = pc.Model
 	ack["context"] = s.ctxCapacity
@@ -2731,6 +2898,103 @@ func (s *session) handleModelSwitch(msg wire.GuiMsg, arrived wire.State) {
 	s.emit(ack)
 	s.log("model switched: provider=%q apiFormat=%s model=%q context=%d maxOutput=%d thinking=%s/%s (history kept)",
 		msg.Provider, pc.APIFormat, pc.Model, s.ctxCapacity, s.maxOutput, pc.ThinkingStyle, pc.ThinkingEffort)
+}
+
+// handleExecutorModelSwitch：`model` 请求带 `role:"executor"` 的分支（协议 §3.11）。
+//
+// ★ 为什么要单独一条路径（2026-12）：编排器下思考强度必须能**单独**改到实施模型。
+//   在此之前 `model` 请求只有一个隐含目标（主配置 = 规划模型），于是「实施阶段点
+//   思考 chip」会**既调不到执行模型、又把规划模型配置污染掉**——阶段的 chip 显示
+//   执行模型（§3.17 事件切换激活模型），配置却被写到 planner，两边都不是用户要的。
+//
+// 语义（与 planner 分支的关键差别）：
+//   - 只动 s.orch.executorCfg / executorLLM 与提供商注册表条目；
+//   - **不改 phase**、不改 s.orch.plannerCfg；
+//   - 仅当此刻处于 execute 阶段（激活模型本来就是 executor）才把 s.llm / s.activeCfg /
+//     容量 / 折叠 / 用量锚点对齐到新配置——那时不对齐，分母与 tokenizer 都会是旧配置的；
+//     阶段没变 ⇒ **不发** orchestrator 事件（事件描述的是阶段切换，这里没有切换）。
+func (s *session) handleExecutorModelSwitch(msg wire.GuiMsg, pc llmConfig, ack map[string]any) {
+	ack["ok"] = false
+	if s.orch == nil || !s.orch.enabled {
+		ack["message"] = "未启用双模型编排器，role:\"executor\" 无处可落（未改动任何配置）"
+		s.emit(ack)
+		return
+	}
+	// ★ 起点选择：同一提供商 ⇒ 以现有 executorCfg 为基（保留启动期注入的 Key/BaseURL
+	//   与两个容量），否则以注册表条目为基并补齐 Driver。**不能**直接拿注册表条目起步：
+	//   那会把 executor 启动期不带进注册表的字段（如 env-only 配置）抹掉。
+	base := s.orch.executorCfg
+	if sanitizeProviderID(base.ProviderID) != sanitizeProviderID(msg.Provider) {
+		base = pc
+		base.ProviderID = msg.Provider
+		base.Driver = s.activeCfg.Driver
+	}
+	if strings.TrimSpace(base.BaseURL) == "" || (base.Driver == llmDriverOpenAI && strings.TrimSpace(base.Key) == "") {
+		ack["message"] = fmt.Sprintf("提供商 %q 缺少 BaseURL 或 API Key，实施模型无法切换", msg.Provider)
+		s.emit(ack)
+		return
+	}
+	// `model` 省略 ⇒ 沿用 executor 现值（与 planner 分支的「沿用注册表」同精神）。
+	if msg.Model != "" {
+		base.Model = msg.Model
+	}
+	if base.Model == "" {
+		ack["message"] = "实施模型没有可用模型名（请求未带 model，且 executor 配置也没有）"
+		s.emit(ack)
+		return
+	}
+	// 三个参数都是**指针/有默认**语义：没带 = 沿用 executor 现值，带了 = 以它为准
+	// （0 的语义是清零，见协议 §3.11「省略与 0」）。
+	if msg.Context != nil {
+		base.Context = int(*msg.Context)
+	}
+	if msg.MaxOutput != nil {
+		base.MaxOutput = int(*msg.MaxOutput)
+	}
+	if msg.ThinkingStyle != nil {
+		base.ThinkingStyle = *msg.ThinkingStyle
+	}
+	if msg.ThinkingEffort != nil {
+		base.ThinkingEffort = *msg.ThinkingEffort
+	}
+	stream, err := newLLMStreamer(base, s.log)
+	if err != nil {
+		ack["message"] = err.Error()
+		s.emit(ack)
+		return
+	}
+	s.orch.executorCfg = base
+	s.orch.executorLLM = stream
+
+	inExecute := s.orch.phase == orchPhaseExecute
+	if inExecute {
+		s.llm = stream
+		s.activeCfg = base
+		s.ctxCapacity = base.Context
+		s.maxOutput = base.MaxOutput
+		// 与 switchOrchestratorPhase 同一组复位：换配置 = 换 tokenizer + 换分母。
+		s.maskOn = false
+		s.maskKeep = maskKeepRecentTools
+		s.maskNoticedTurn = 0
+		s.toolDefsEstOK = false
+		s.invalidateUsageBase()
+	}
+
+	ack["ok"] = true
+	ack["role"] = roleExecutor
+	ack["model"] = base.Model
+	ack["context"] = base.Context
+	ack["maxOutput"] = base.MaxOutput
+	if base.ThinkingStyle != "" {
+		ack["thinkingStyle"] = base.ThinkingStyle
+	}
+	if base.ThinkingEffort != "" {
+		ack["thinkingEffort"] = base.ThinkingEffort
+	}
+	s.emit(ack)
+	s.log("executor model switched: provider=%q apiFormat=%s model=%q context=%d maxOutput=%d thinking=%s/%s phase=%s active=%t",
+		msg.Provider, base.APIFormat, base.Model, base.Context, base.MaxOutput,
+		base.ThinkingStyle, base.ThinkingEffort, s.orch.phase, inExecute)
 }
 
 // ── v3：工作区租约（与假 core 同构；注释从简，语义见 wire/session 原始出处）──

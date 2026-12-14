@@ -109,6 +109,10 @@ struct AppConfig {
     std::string plannerModel;
     std::string executorProviderId;
     std::string executorModel;
+    // 角色级思考强度覆盖（空 = 跟随模型默认；"default" = 显式不发送；
+    // 其它如 "off" / "on" / "low" / "medium" / "high" = 显式覆盖）。
+    std::string plannerThinkingEffort;
+    std::string executorThinkingEffort;
 
     // ── 布局与窗口尺寸记忆 ──
     //   ★ 2026-11-01（收口「太空」）：默认值从 1360×860 收到 1180×800。

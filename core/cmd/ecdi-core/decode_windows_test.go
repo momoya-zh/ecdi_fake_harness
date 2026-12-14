@@ -54,7 +54,7 @@ func TestRunCommand_GBKEndToEnd(t *testing.T) {
 	if utf8.Valid(raw) {
 		t.Skip("cmd 实际输出了 UTF-8（代码页未生效），本用例不适用")
 	}
-	res := runCommandUnsandboxed(context.Background(), "echo 中文", t.TempDir(), 10)
+	res := runCommandUnsandboxed(context.Background(), "echo 中文", t.TempDir(), 10, "")
 	if !res.OK {
 		t.Fatalf("run_command 失败：%s", res.Output)
 	}

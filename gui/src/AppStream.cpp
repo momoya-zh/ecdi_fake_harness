@@ -254,6 +254,13 @@ void HarnessApp::OnReplayTick() {
         RefreshOrchControls();
         RebuildSettingsOrchModelList();
     }
+    if (m_thinkingPopupDirty) {
+        m_thinkingPopupDirty = false;
+        if (m_thinkingPopupOpen) {
+            CloseThinkingPopup();
+            SetThinkingPopupOpen(true);
+        }
+    }
     if (m_changesCardDirty) {
         m_changesCardDirty = false;
         RebuildChangesCard();
@@ -905,6 +912,22 @@ void HarnessApp::RouteLastMessage() {
         if (const json::Value* hc = msg.Find("handoffCount"); hc && hc->IsNumber()) {
             m_sess->orchHandoffCount = static_cast<int>(hc->number);
         }
+        const std::string ts = msg.GetString("thinkingStyle");
+        const std::string te = msg.GetString("thinkingEffort");
+        m_sess->hasActiveThinkingFromCore = true;
+        m_sess->activeThinkingStyle = ts;
+        m_sess->activeThinkingEffort = te;
+        if (phase == "execute") {
+            m_sess->orchExecutorThinkingStyle = ts;
+            m_sess->orchExecutorThinkingEffort = te;
+        } else {
+            m_sess->orchPlannerThinkingStyle = ts;
+            m_sess->orchPlannerThinkingEffort = te;
+        }
+        UpdateThinkingChip();
+        if (m_thinkingPopupOpen && m_thinkingPopupRole.empty()) {
+            m_thinkingPopupDirty = true;
+        }
         const std::string reason = msg.GetString("reason");
         std::string notice = (phase == "execute")
             ? "[编排器] 规划 → 实施（" + m_sess->modelName + "）"
@@ -995,6 +1018,13 @@ void HarnessApp::RouteLastMessage() {
         m_sess->orchPlannerModel.clear();
         m_sess->orchExecutorProvider.clear();
         m_sess->orchExecutorModel.clear();
+        m_sess->orchPlannerThinkingStyle.clear();
+        m_sess->orchPlannerThinkingEffort.clear();
+        m_sess->orchExecutorThinkingStyle.clear();
+        m_sess->orchExecutorThinkingEffort.clear();
+        m_sess->hasActiveThinkingFromCore = false;
+        m_sess->activeThinkingStyle.clear();
+        m_sess->activeThinkingEffort.clear();
         m_sess->orchHandoffCount = 0;
         if (const json::Value* orch = msg.Find("orchestrator"); orch && orch->IsObject()) {
             m_sess->orchestratorEnabled = orch->GetBool("enabled", false);
@@ -1003,10 +1033,24 @@ void HarnessApp::RouteLastMessage() {
             if (const json::Value* pl = orch->Find("planner"); pl && pl->IsObject()) {
                 m_sess->orchPlannerProvider = pl->GetString("provider");
                 m_sess->orchPlannerModel = pl->GetString("model");
+                m_sess->orchPlannerThinkingStyle = pl->GetString("thinkingStyle");
+                m_sess->orchPlannerThinkingEffort = pl->GetString("thinkingEffort");
             }
             if (const json::Value* ex = orch->Find("executor"); ex && ex->IsObject()) {
                 m_sess->orchExecutorProvider = ex->GetString("provider");
                 m_sess->orchExecutorModel = ex->GetString("model");
+                m_sess->orchExecutorThinkingStyle = ex->GetString("thinkingStyle");
+                m_sess->orchExecutorThinkingEffort = ex->GetString("thinkingEffort");
+            }
+            if (m_sess->orchestratorEnabled) {
+                m_sess->hasActiveThinkingFromCore = true;
+                if (m_sess->orchestratorPhase == "execute") {
+                    m_sess->activeThinkingStyle = m_sess->orchExecutorThinkingStyle;
+                    m_sess->activeThinkingEffort = m_sess->orchExecutorThinkingEffort;
+                } else {
+                    m_sess->activeThinkingStyle = m_sess->orchPlannerThinkingStyle;
+                    m_sess->activeThinkingEffort = m_sess->orchPlannerThinkingEffort;
+                }
             }
         }
         // ★★ v7（2026-12-05，协议 §3.1 / §3.15）：**cap 门控**的权限模式。
@@ -1029,6 +1073,7 @@ void HarnessApp::RouteLastMessage() {
                 m_sess->providerId = def->id;
             }
         }
+        UpdateThinkingChip();
         if (m_sess->protocolVer > kProtocolMaxSupported) {
             // ★★ 协议 §9：只有 core 声明的主版本**高于**本 GUI 上限才拒连（不做降级猜测）。
             //   缺字段按 v1 宽容；**低于**上限从来不是拒绝理由（§9 无此条）。
@@ -1282,22 +1327,58 @@ void HarnessApp::RouteLastMessage() {
             AddNoticeRow("[模型切换失败] " + msg.GetString("message", "（无原因）"),
                          kErrorDark);
         } else {
-            m_sess->providerId = msg.GetString("provider", m_sess->providerId);
-            m_sess->modelName = msg.GetString("model", m_sess->modelName);
-            // ★★ 2026-10-27（v4 第三步）：ack 的 `context` **0 也要认**。
-            //   v4 起容量跟着模型走，新模型没标容量时 core 会回 context:0（= 未知）
-            //   ⇒ 这里必须把它落到 0，否则 GUI 保留上一个模型的分母，显示的百分比
-            //   是拿 A 的容量除 B 的用量算出来的（最难发现的一类假读数）。
-            //   ★ 只有**字段缺席**才不覆盖（老 core 不发这个字段）。
-            if (const json::Value* c = msg.Find("context"); c && c->IsNumber()) {
-                m_sess->ctxCapacity = static_cast<int>(c->number);
-                m_sess->contextLimit = static_cast<long long>(c->number);
+            const std::string ackRole = msg.GetString("role");
+            const std::string ackTs = msg.GetString("thinkingStyle");
+            const std::string ackTe = msg.GetString("thinkingEffort");
+            if (ackRole == "executor") {
+                m_sess->orchExecutorProvider = msg.GetString("provider", m_sess->orchExecutorProvider);
+                m_sess->orchExecutorModel = msg.GetString("model", m_sess->orchExecutorModel);
+                m_sess->orchExecutorThinkingStyle = ackTs;
+                m_sess->orchExecutorThinkingEffort = ackTe;
+                if (m_sess->orchestratorPhase == "execute") {
+                    m_sess->providerId = m_sess->orchExecutorProvider;
+                    m_sess->modelName = m_sess->orchExecutorModel;
+                    if (const json::Value* c = msg.Find("context"); c && c->IsNumber()) {
+                        m_sess->ctxCapacity = static_cast<int>(c->number);
+                        m_sess->contextLimit = static_cast<long long>(c->number);
+                    }
+                    m_sess->hasActiveThinkingFromCore = true;
+                    m_sess->activeThinkingStyle = ackTs;
+                    m_sess->activeThinkingEffort = ackTe;
+                }
+                AddNoticeRow("[已更新执行模型] " + m_sess->orchExecutorProvider + " / " +
+                                 m_sess->orchExecutorModel, kDarkMuted);
+            } else {
+                m_sess->providerId = msg.GetString("provider", m_sess->providerId);
+                m_sess->modelName = msg.GetString("model", m_sess->modelName);
+                // ★★ 2026-10-27（v4 第三步）：ack 的 `context` **0 也要认**。
+                //   v4 起容量跟着模型走，新模型没标容量时 core 会回 context:0（= 未知）
+                //   ⇒ 这里必须把它落到 0，否则 GUI 保留上一个模型的分母，显示的百分比
+                //   是拿 A 的容量除 B 的用量算出来的（最难发现的一类假读数）。
+                //   ★ 只有**字段缺席**才不覆盖（老 core 不发这个字段）。
+                if (const json::Value* c = msg.Find("context"); c && c->IsNumber()) {
+                    m_sess->ctxCapacity = static_cast<int>(c->number);
+                    m_sess->contextLimit = static_cast<long long>(c->number);
+                }
+                m_sess->hasActiveThinkingFromCore = true;
+                m_sess->activeThinkingStyle = ackTs;
+                m_sess->activeThinkingEffort = ackTe;
+                if (m_sess->orchestratorEnabled) {
+                    m_sess->orchPlannerProvider = m_sess->providerId;
+                    m_sess->orchPlannerModel = m_sess->modelName;
+                    m_sess->orchPlannerThinkingStyle = ackTs;
+                    m_sess->orchPlannerThinkingEffort = ackTe;
+                    m_sess->orchestratorPhase = "plan";
+                }
+                AddNoticeRow("[已切换] " + m_sess->providerId + " / " +
+                                 msg.GetString("model", "?"), kDarkMuted);
             }
-            AddNoticeRow("[已切换] " + m_sess->providerId + " / " +
-                             msg.GetString("model", "?"), kDarkMuted);
             m_modelListDirty = true;
             UpdateModelChip();   // ★ P4 H：chip 常驻数据跟着切换走
             UpdateThinkingChip();
+            if (m_thinkingPopupOpen) {
+                m_thinkingPopupDirty = true;
+            }
         }
         m_hudDirty = true;
         return;

@@ -385,6 +385,7 @@ core 退出前的**最后一条**。
 | `model` | `ok:true` 时必填 | 切换后的模型名（请求带了 `model` ⇒ 该值；否则 ⇒ 该提供商注册表里的名字） |
 | `context` / `maxOutput` | `ok:true` 时必填 | 已采用的容量分母与输出上限（请求未带 ⇒ 回显 core 现值；请求带 0 ⇒ 回 0，见 §4「省略与 0」） |
 | `thinkingStyle` / `thinkingEffort` | 可选 | 已采用的思考参数（**非空才回显**）：值为空串时 core 省掉该字段，GUI 必须把「字段缺席」读成「= 不发送思考参数」 |
+| `role` | 可选 | ★ **2026-12 增补**：本次切换实际写入的**编排角色**（`"planner"` / `"executor"`）。缺省 = `planner`（老行为：请求缺这个字段 ⇒ 写主配置）；`executor` 只在请求也带了 `role:"executor"` 且编排器已启用时出现；老 core 不发此字段 ⇒ ack 形状与旧版逐位一致。见 §4「`role`」 |
 | `message` | `ok:false` 时必填 | 可直接显示的原因 |
 
 ★ **同一提供商下的多模型**（2026-10-27 增补，同主版本内的纯增量）：请求可带可选
@@ -393,6 +394,25 @@ core 退出前的**最后一条**。
 已登记的名字（来自 `--model` 或启动环境 `ECDI_PROVIDER_<SAN>_MODEL`）；两者都为空
 ⇒ core 必须回 `ok:false`，**不得放行**：放行只会构造出请求体 `"model": ""`，端点侧
 回一句无关的 400，把「模型名没传过来」这个根因埋掉。
+
+★★ **`role`：把 `model` 请求按编排角色分流**（2026-12 增补，同主版本内的纯增量）：
+双模型编排器下「运行期调整思考强度」必须能**单独**落到实施模型（Executor）上，
+而 `model` 请求在此之前只有一个隐含目标（主配置 = 规划模型）。新增**可选**字段
+`role`，语义：
+
+| 请求里 `role` | 效果 |
+|---|---|
+| **省略** | 等价 `"planner"`（老 GUI 的行为逐位不变） |
+| `"planner"` | 覆盖主配置（规划模型）——除 ack 可回显 `role` 外与旧行为一致 |
+| `"executor"` | **仅编排器启用时合法**：只覆盖实施模型的配置与流，**不改当前激活模型、不改阶段**；若此刻正处于 `execute` 阶段，则同步把容量/输出上限/折叠与用量锚点对齐到新配置（阶段不变 ⇒ 不发 `orchestrator` 事件） |
+| 其它值 | `ok:false` + `message`（不断流、不拒连——未来加角色不炸本版 GUI） |
+
+- 编排器**未启用**时收到 `role:"executor"` ⇒ `ok:false` + `message`（不静默降级成 planner：
+  那会让用户以为调了实施模型而实际改了规划模型）。
+- `role` 的受理与排队规则**不变**（仅 `idle`、GUI 侧排队）：排队时必须**连角色一起记**，
+  否则 running 期间对 Executor 的调整会在 `idle` 后变成一次 planner 切换。
+- ★ 用户可见的必要性：实施阶段顶栏模型 chip 显示的是执行模型（§3.17 阶段事件即切换激活模型），
+  若思考设置仍发无角色的 `model` 请求，会**既调不到执行模型、又把规划模型配置污染掉**。
 
 ★ 切换**不改 `state`**（控制面操作，同 §3.9）；**不丢对话历史**——agent loop 的
 messages 原样带给新模型，这正是热切换的意义。
@@ -623,7 +643,13 @@ core→gui 的双模型编排器阶段切换通知。**cap：core 必须声明 `
 | `context` | 可选 | 当前激活模型的上下文容量（非负整数；0 表示未知） |
 | `maxOutput` | 可选 | 当前激活模型的输出上限（非负整数；0 表示未限制） |
 | `handoffCount` | 可选 | 本回合累计阶段交接次数（非负整数） |
+| `thinkingStyle` / `thinkingEffort` | 可选 | ★ **2026-12 增补**：本阶段激活模型**当前生效**的思考参数（与 §3.11 ack 同规则：**非空才发**，缺席 = 不发送思考参数）。仅供 GUI 让思考 chip 如实反映当前阶段，**不是**控制指令 |
 | `reason` | 可选 | 切换原因摘要（如方案标题或 `request_replan` 原因） |
+
+★ **2026-12 增补**：§3.1 `hello.orchestrator` 的 `planner` / `executor` 对象同样可带可选
+`thinkingStyle` / `thinkingEffort`（非空才发）。理由与上表同一行：思考 chip 显示的强度必须是
+core **实际会发**的东西，不能靠 GUI 拿本地配置猜——编排器两侧的强度可以互不相同（甚至同一个
+模型担任两个角色），猜错的那一侧用户永远看不见。
 
 ## 4. gui → core 消息
 
@@ -634,7 +660,7 @@ core→gui 的双模型编排器阶段切换通知。**cap：core 必须声明 `
 | `cancel` | — | 用户点停止（`running` 时合法；`waiting` 时应改发 `answer`） |
 | `answer` | `id`、`choice`、`choices?`、`text?` | 回答一个未决 `ask`（`clarify` 多选/自定义时可附 `choices` 字符串数组与 `text` 补充文本） |
 | `workspace` | `request_id`、`path` | 请求切换工作区（仅 `idle` 时合法） |
-| `model` | `id`、`provider`、`model?`、`context?`、`maxOutput?`、`thinkingStyle?`、`thinkingEffort?` | ★ **v4**：请求切换提供商/模型（仅 `idle` 时合法；GUI 在 running/waiting 时**排队**，`idle` 后才发——「等上一个完整输出完」在 GUI 侧兑现）。`provider` = 提供商 id；`model`/`context`/`maxOutput` 可选。★ 2026-11-21：`thinkingStyle`/`thinkingEffort` 可选，**空串 = 清零**（见 §3.11「三态」）。**cap：core 必须声明 `"model"`**，未声明的 core 收到此消息按 I5 忽略并记录 |
+| `model` | `id`、`provider`、`model?`、`context?`、`maxOutput?`、`thinkingStyle?`、`thinkingEffort?`、`role?` | ★ **v4**：请求切换提供商/模型（仅 `idle` 时合法；GUI 在 running/waiting 时**排队**，`idle` 后才发——「等上一个完整输出完」在 GUI 侧兑现）。`provider` = 提供商 id；`model`/`context`/`maxOutput` 可选。★ 2026-11-21：`thinkingStyle`/`thinkingEffort` 可选，**空串 = 清零**（见 §3.11「三态」）。★ 2026-12：`role` 可选 ∈ `planner` / `executor`（缺省 = planner），决定这次切换落在哪个编排角色上；`executor` 仅在编排器启用时合法，否则 `ok:false`（见 §3.11「`role`」）。**cap：core 必须声明 `"model"`**，未声明的 core 收到此消息按 I5 忽略并记录 |
 | `mode` | `id`、`mode` | ★ **v7**：请求切换权限模式（仅 `idle` 时合法；GUI 排队，规则同 `model`）。`mode` ∈ `plan` / `ask` / `edit` / `auto`；未知值或前置条件不满足（如 `auto` 缺 L1 沙盒）由 core 回 `ok:false`（§3.15），**不是**拒连。**cap：core 必须声明 `"permission"`**，未声明的 core 收到此消息按 I5 忽略并记录 |
 | `checkpoint` | `id`、`action`、`turn`、`force?` | ★ **v7 增补**：请求回合级文件回退（仅 `idle` 时合法）。`action:"rollback"`，`turn` 为目标回合号（`>= 1`），按栈序倒序撤销第 `turn` 轮及之后所有未撤销回合的 `write_file` / `edit_file` 文件变更（**不含** `run_command` / MCP 副作用，§3.16）。`force:true` 可选：跳过漂移检测、覆盖被外部改动过的文件（仅在用户看过 `drifted` 提示并确认后发）。**cap：core 必须声明 `"checkpoints"`**，未声明的 core 收到此消息按 I5 忽略并记录 |
 | `bye` | — | GUI 即将关闭，请 core 退出 |
@@ -644,6 +670,7 @@ core→gui 的双模型编排器阶段切换通知。**cap：core 必须声明 `
 {"t":"workspace","seq":1,"request_id":"w1","path":"D:/work/project"}
 {"t":"prompt","seq":2,"client_id":"p1","text":"帮我看看 README"}
 {"t":"model","seq":3,"id":"m1","provider":"zhipu","model":"glm-4.5-air","context":128000,"maxOutput":8192}
+{"t":"model","seq":4,"id":"m2","provider":"unisound","model":"u2-flash","thinkingStyle":"reasoning_effort","thinkingEffort":"low","role":"executor"}
 {"t":"answer","seq":4,"id":"q1","choice":"allow"}
 {"t":"cancel","seq":5}
 {"t":"bye","seq":6}
@@ -678,13 +705,13 @@ core→gui 的双模型编排器阶段切换通知。**cap：core 必须声明 `
 | **I9** | ★ **v3**：`kind:"user"` 的 `block_start` 必须带**非空 `client_id`**，且一份流内所有 `client_id` **互不相同**（GUI 临时气泡按它原位确认；重复 ⇒ 气泡归属歧义）；若带 `images`，必须是**非空字符串数组且至多 4 项** | 气泡重复插入 / 确认错位 |
 | **I10** | ★ **v3**：`workspace` 响应必须带 **`request_id`**、布尔 `ok`、`path`；`ok:false` 时必须带 **`message`**；一份流内 `request_id` 必须**互不相同**（一次一个未决，§3.9） | 失败切换被误当成成功 / 响应与请求错位 |
 
-| **I11** | ★ **v4**：`model` 请求（gui→core）与确认（core→gui）的 `id` 一份流内**互不相同**；请求**仅 `idle` 合法**（GUI 排队兑现「等上一个完整输出完」）；确认 `ok:false` 必带 `message`；成功确认的 `provider`/`model`/`context`/`maxOutput` 是 core **实际采用**的值（不是请求原文的回显）；★ 2026-11-21：`thinkingStyle`/`thinkingEffort` 出现时**必须是字符串**（可缺席 = 当前没有要发的思考参数，缺席 ≠ 空串：空串在**请求**侧是「清零」，在**确认**侧只会被省掉） | 切换错位 / 悄悄换错模型 / 半途掐断正在输出的轮 |
+| **I11** | ★ **v4**：`model` 请求（gui→core）与确认（core→gui）的 `id` 一份流内**互不相同**；请求**仅 `idle` 合法**（GUI 排队兑现「等上一个完整输出完」）；确认 `ok:false` 必带 `message`；成功确认的 `provider`/`model`/`context`/`maxOutput` 是 core **实际采用**的值（不是请求原文的回显）；★ 2026-11-21：`thinkingStyle`/`thinkingEffort` 出现时**必须是字符串**（可缺席 = 当前没有要发的思考参数，缺席 ≠ 空串：空串在**请求**侧是「清零」，在**确认**侧只会被省掉）；★ 2026-12：请求与确认的 `role` 若出现必须是 `"planner"` / `"executor"`，`role:"executor"` 仅在编排器启用时合法（否则确认 `ok:false`），确认回的 `role` 是**实际写入**的角色 | 切换错位 / 悄悄换错模型 / 半途掐断正在输出的轮 / 调了规划模型却以为调了实施模型 |
 | **I12** | ★ **v5**：`agent` 的 `id` 一份流内**唯一**；`phase` ∈ {`start`,`end`}，两者各**恰好一次**；`phase=start` 必须**先于**任何携带该 `agent` 的 `block_start` / `ask`；`phase=end` **之后**不得再出现该 `agent` 的任何块或 `ask` | 子代理的行挂在一个不存在的代理上 / 代理结束后还在吐内容（界面上是幽灵缩进行，谁也说不清它属于谁） |
 | **I13** | ★ **v5**：带 `parent` 的块**必须同时带 `agent`**，且 `parent` 必须指向一个**已存在的 `tool_call` 块**、且该块**属于父代理**（深度固定 1 ⇒ 子代理的父一定是根代理 ⇒ 那个 `tool_call` 不得带 `agent`） | 子代理的行挂到错误的委派下面 / 归属竖线画到别人的调用上 |
 | **I14** | ★ **v6**：`job` 的 `id` 一份流内**唯一**；首条必须是 `phase:"start"`；`output`/`end` 只能在 start 之后；`end` **恰好一次**，之后不得再有该 id 的任何消息；`phase` ∈ {`start`,`output`,`end`}；`start` 必须带 `command`/`cwd`，且 `call` 指向一个**已 `block_start` 的 `tool_call`** | 作业输出挂到不存在的作业上 / 作业结束后还在吐内容（界面上是永不结束的后台卡） |
 | **I15** | ★ **v7**：`mode` 请求（gui→core）与确认（core→gui）的 `id` 一份流内**互不相同**；常规请求**仅 `idle` 合法**（GUI 排队兑现「等上一个完整输出完」）；若带 `askId`（方案一键批准推送），仅可在 `running` 态紧随对应 `kind:"plan"` 的 `ask` 之后发出且每个 `askId` 至多一次；`mode` ∈ {`plan`,`ask`,`edit`,`auto`}，未知值 ⇒ 确认 `ok:false`（不得断流、不得拒连）；确认 `ok` 必须是布尔，`ok:false` 必带非空 `message`；成功确认的 `mode` 是 core **实际采用**的档 | 档位错位（界面显示 edit/auto、实际仍是 ask）或反之——后者意味着**未确认就自动写盘或执行**，是本协议里唯一会让「一次点击」改写文件而不留问句的路径 |
 | **I16** | ★ **v7 增补**：**core→gui** 的 `checkpoint` 消息（gui→core 请求带 `action:"rollback"` + `turn`、不带 `phase`，不在本条管辖内）`phase` ∈ {`created`, `rollback`}。`phase:"created"` 必带 `turn >= 1` 与非空 `files` 数组（每项含非空 `path` 与 `status` ∈ {`modified`,`created`}），可选 `skipped` 必须是 `[{path, reason}]`（均为非空字符串）；`phase:"rollback"` 必带流内唯一非空 `id` 与布尔 `ok`，`ok:false` 必带非空 `message`，`ok:true` 仅可在 `idle` 态发出且必带 `turn >= 1` 与非空整数数组 `revertedTurns` | 检查点与实际磁盘状态脱节、或非 idle 时修改工作区文件 |
-| **I17** | ★ **v7 增补**：`orchestrator` 消息必带 `phase` ∈ {`plan`, `execute`} 与非空字符串 `provider`、`model`；若携带 `context` / `maxOutput` / `handoffCount`，必须为非负整数 | 界面阶段指示与实际激活模型/上下文分母错位 |
+| **I17** | ★ **v7 增补**：`orchestrator` 消息必带 `phase` ∈ {`plan`, `execute`} 与非空字符串 `provider`、`model`；若携带 `context` / `maxOutput` / `handoffCount`，必须为非负整数；若携带 `thinkingStyle` / `thinkingEffort`，必须是字符串 | 界面阶段指示与实际激活模型/上下文分母错位 |
 
 > ★ **I9 / I10 / I12 / I13 / I14 / I15 / I16 的适用范围**：按 `hello.protocol` 分流——I9/I10 只约束 `>= 3`，I12/I13 只约束 `>= 5`，I14 只约束 `>= 6`，I15/I16 只约束 `>= 7`。v1/v2/v3/v4 夹具**早于**
 > `client_id` / `workspace` / `agent` / `job` / `mode` 存在，对它们施加这些义务就是把历史记录判成违规。`validate.py` 按 `hello.protocol` 分流，不是按文件名或目录名。
@@ -958,7 +985,7 @@ face ⇒ 字重与基线与旁边文字对不上，**比原样更难看**。⇒ 
 | `fixtures/hostile/checkpoint-bad-ack.jsonl` | ★ **v7 / I16 负向**：`rollback ok:true` 出现在 `running` 态 + `id` 重复 + `ok` 为字符串 + `ok:false` 缺 `message` |
 | `fixtures/hostile/user-images-too-many.jsonl` | ★ **v7 / I9 负向**：`kind:"user"` 的 `images` 有 5 项，超过「最多 4 张」 |
 | `fixtures/orchestrator/plan-execute-session.jsonl` | ★ **v7 双模型编排正向基线**（`protocol:7`，`caps` 含 `orchestrator`）：`handoff_to_executor` → `orchestrator(execute)` → `request_replan` → `orchestrator(plan)` → `handoff_to_executor` → `orchestrator(execute)`。用途：`--orchestrator-probe` 的读数基线 |
-| `fixtures/hostile/orchestrator-bad-phase.jsonl` | ★ **v7 / I17 负向**：`orchestrator` 携带非法 `phase:"review"`、空 `model:""` 与负 `handoffCount:-1` |
+| `fixtures/hostile/orchestrator-bad-phase.jsonl` | ★ **v7 / I17 负向**：`orchestrator` 携带非法 `phase:"review"`、空 `model:""` 与负 `handoffCount:-1`；★ 2026-12 增补：`thinkingEffort` 为非字符串（I17 按「出现即必须为字符串」判负） |
 
 **否定型断言必须配正对照**：先用 `demo-session.jsonl` 证明路径通，再用 hostile 目录证明失败被**显式**暴露。
 

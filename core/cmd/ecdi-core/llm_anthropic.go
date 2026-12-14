@@ -242,6 +242,7 @@ func (anthropicCodec) ParseSSE(ctx context.Context, r io.Reader,
 	var usage *chatUsage
 	var hadPartial bool
 	var lastEvent string
+	var finishReason string
 	var sigBuilder strings.Builder
 	var redacted []string
 
@@ -294,6 +295,7 @@ func (anthropicCodec) ParseSSE(ctx context.Context, r io.Reader,
 				Thinking    string `json:"thinking"`
 				Signature   string `json:"signature"`
 				PartialJSON string `json:"partial_json"`
+				StopReason  string `json:"stop_reason"`
 			} `json:"delta"`
 			Usage *struct {
 				InputTokens  int `json:"input_tokens"`
@@ -398,6 +400,9 @@ func (anthropicCodec) ParseSSE(ctx context.Context, r io.Reader,
 				}
 			}
 		case "message_delta":
+			if ev.Delta != nil && ev.Delta.StopReason != "" {
+				finishReason = ev.Delta.StopReason
+			}
 			if ev.Usage != nil {
 				if usage == nil {
 					usage = &chatUsage{}
@@ -449,6 +454,7 @@ done:
 	return &llmStreamResult{
 		Calls:              calls,
 		Usage:              usage,
+		FinishReason:       finishReason,
 		ReasoningSignature: sigBuilder.String(),
 		RedactedThinking:   redacted,
 	}, hadPartial, nil

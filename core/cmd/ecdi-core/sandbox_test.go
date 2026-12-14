@@ -22,6 +22,20 @@ func TestSandbox_NoteFormatting(t *testing.T) {
 	if got := strings.Count(note, "\n"); got != 1 {
 		t.Errorf("note 必须是两行（实际 %d 个换行）：%s", got, note)
 	}
+	for _, want := range []string{"ECDI_*_KEY", "不隔离凭据库"} {
+		if !strings.Contains(note, want) {
+			t.Errorf("note 缺少 %q：%s", want, note)
+		}
+	}
+	bgNote := cfg.sandboxBackgroundNote()
+	if got := strings.Count(bgNote, "\n"); got != 1 {
+		t.Errorf("background note 必须是两行（实际 %d 个换行）：%s", got, bgNote)
+	}
+	for _, want := range []string{"ECDI_*_KEY", "不隔离凭据库"} {
+		if !strings.Contains(bgNote, want) {
+			t.Errorf("background note 缺少 %q：%s", want, bgNote)
+		}
+	}
 	if runtime.GOOS == "windows" {
 		for _, want := range []string{"Windows Job Object", "512MB", "16", "特权已剥离"} {
 			if !strings.Contains(note, want) {

@@ -177,8 +177,9 @@ func stripOuterQuotes(s string) string {
 }
 
 func isDestructiveGitArgs(args []string) (bool, string) {
-	// 跳过 git 子命令前的全局选项（如 --no-pager、-C <dir>、-c <k=v>）；
-	// 遇到 --git-dir / --work-tree / --exec-path 等可越界选项直接判破坏性。
+	// 跳过 git 子命令前的安全全局选项（如 --no-pager、-C <dir>）；
+	// 遇到 -c / --config-env（可注入 hooksPath / fsmonitor / alias）及
+	// --git-dir / --work-tree / --exec-path 等可越界选项直接判破坏性。
 	i := 0
 	for i < len(args) {
 		a := args[i]
@@ -191,9 +192,12 @@ func isDestructiveGitArgs(args []string) (bool, string) {
 			strings.HasPrefix(al, "--receive-pack") {
 			return true, "git " + al
 		}
-		if al == "-c" || al == "--config-env" {
-			i += 2
-			continue
+		// 注意：大小写敏感——小写 -c 注入配置（拦），大写 -C 切换目录（放）。
+		if a == "-c" || strings.HasPrefix(a, "-c") {
+			return true, "git -c"
+		}
+		if al == "--config-env" || strings.HasPrefix(al, "--config-env=") {
+			return true, "git --config-env"
 		}
 		if a == "-C" {
 			i += 2
@@ -207,7 +211,7 @@ func isDestructiveGitArgs(args []string) (bool, string) {
 	args = args[i:]
 	sub := strings.ToLower(args[0])
 	switch sub {
-	case "clean", "reset", "push", "rebase", "filter-branch", "restore":
+	case "clean", "reset", "push", "rebase", "filter-branch", "restore", "config":
 		return true, "git " + sub
 	case "checkout":
 		for _, a := range args[1:] {
@@ -349,6 +353,13 @@ func isDestructiveCommandDepth(command string, depth int) (bool, string) {
 				al := strings.ToLower(a)
 				if al == "-delete" || al == "-exec" {
 					return true, "find " + al
+				}
+			}
+		case "forfiles":
+			for _, a := range fields[1:] {
+				al := strings.ToLower(a)
+				if al == "/c" || al == "-c" || strings.HasPrefix(al, "/c:") || strings.HasPrefix(al, "-c:") {
+					return true, "forfiles /c"
 				}
 			}
 		case "robocopy":

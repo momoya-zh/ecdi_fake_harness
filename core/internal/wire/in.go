@@ -31,6 +31,11 @@ type GuiMsg struct {
 	//   空 = 沿用该提供商已注册的模型（老 GUI 不发这个字段，行为不变）。
 	Provider  string
 	Model     string
+	// ★★ 2026-12：`model` 请求的**编排角色**（协议 §4 / §3.11「`role`」）。
+	//   空 = 老 GUI（等价 planner）；"planner"/"executor" = 本次切换落在哪个
+	//   编排角色上。为什么要它：编排器下思考强度必须能**单独**改到实施模型，
+	//   而无角色的 model 请求会把一切写进主配置（= 规划模型）。
+	Role string
 	// ★ v7（协议 §4）：mode 请求的载荷（`"mode":"ask"` / `"edit"`）。
 	Mode string
 	// ★ v7 增补（协议 §3.16）：checkpoint 请求的载荷（`"action":"rollback"`, `"turn":N`, `"force":bool`）。
@@ -70,6 +75,7 @@ func ParseGui(line string) GuiMsg {
 		Provider  string `json:"provider"`
 		Model     string `json:"model"`
 		Mode      string `json:"mode"`
+		Role      string `json:"role"`
 		Action    string   `json:"action"`
 		Turn      int      `json:"turn"`
 		Force     bool     `json:"force"`
@@ -83,7 +89,7 @@ func ParseGui(line string) GuiMsg {
 	}
 	return GuiMsg{T: raw.T, Seq: raw.Seq, Text: raw.Text, Images: raw.Images, ID: raw.ID, Choice: raw.Choice,
 		Choices: raw.Choices, ClientID: raw.ClientID, RequestID: raw.RequestID, Path: raw.Path,
-		Provider: raw.Provider, Model: raw.Model, Mode: raw.Mode,
+		Provider: raw.Provider, Model: raw.Model, Mode: raw.Mode, Role: raw.Role,
 		Action: raw.Action, Turn: raw.Turn, Force: raw.Force,
 		Context: raw.Context, MaxOutput: raw.MaxOutput,
 		ThinkingStyle: raw.ThinkingStyle, ThinkingEffort: raw.ThinkingEffort}

@@ -199,6 +199,7 @@ func (openaiResponsesCodec) ParseSSE(ctx context.Context, r io.Reader,
 	var usage *chatUsage
 	var hadPartial bool
 	var lastEvent string
+	var finishReason string
 
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
@@ -243,6 +244,9 @@ func (openaiResponsesCodec) ParseSSE(ctx context.Context, r io.Reader,
 					Type    string `json:"type"`
 					Message string `json:"message"`
 				} `json:"error"`
+				IncompleteDetails *struct {
+					Reason string `json:"reason"`
+				} `json:"incomplete_details"`
 				Usage *struct {
 					InputTokens  int `json:"input_tokens"`
 					OutputTokens int `json:"output_tokens"`
@@ -311,6 +315,14 @@ func (openaiResponsesCodec) ParseSSE(ctx context.Context, r io.Reader,
 				}
 			}
 		case "response.completed", "response.incomplete":
+			if evType == "response.completed" {
+				finishReason = "completed"
+			} else {
+				finishReason = "incomplete"
+				if ev.Response != nil && ev.Response.IncompleteDetails != nil && ev.Response.IncompleteDetails.Reason != "" {
+					finishReason = ev.Response.IncompleteDetails.Reason
+				}
+			}
 			if ev.Response != nil {
 				if ev.Response.Usage != nil {
 					usage = &chatUsage{
@@ -349,7 +361,7 @@ func (openaiResponsesCodec) ParseSSE(ctx context.Context, r io.Reader,
 		}
 		calls = append(calls, rc.call)
 	}
-	return &llmStreamResult{Calls: calls, Usage: usage}, hadPartial, nil
+	return &llmStreamResult{Calls: calls, Usage: usage, FinishReason: finishReason}, hadPartial, nil
 }
 
 func responsesStreamError(code, typ, msg string) error {

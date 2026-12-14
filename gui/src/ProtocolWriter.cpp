@@ -95,7 +95,8 @@ bool ProtocolWriter::Workspace(const std::string& requestId, const std::string& 
 bool ProtocolWriter::Model(const std::string& requestId, const std::string& provider,
                            const std::string& model, int context, int maxOutput,
                            const std::string& thinkingStyle,
-                           const std::string& thinkingEffort) {
+                           const std::string& thinkingEffort,
+                           const std::string& role) {
     json::Value msg;
     msg.type = json::Value::Type::Object;
     json::Value t; t.type = json::Value::Type::String; t.text = "model";
@@ -135,6 +136,11 @@ bool ProtocolWriter::Model(const std::string& requestId, const std::string& prov
         json::Value te; te.type = json::Value::Type::String;
         te.text = thinkingEffort;
         msg.object["thinkingEffort"] = te;
+    }
+    if (!role.empty()) {
+        json::Value r; r.type = json::Value::Type::String;
+        r.text = role;
+        msg.object["role"] = r;
     }
     return SendWith(std::move(msg));
 }

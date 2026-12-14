@@ -321,8 +321,35 @@ func resolveWindowsShell(shellMode, command string) (string, []string, string) {
 	}
 }
 
+func applySandboxSysProcAttr(cmd *exec.Cmd, hToken syscall.Handle) {
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.HideWindow = true
+	// CREATE_SUSPENDED：先挂起，等挂进作业后再恢复（关掉"挂接前派生"的窗口）。
+	cmd.SysProcAttr.CreationFlags |= createNoWindow | createSuspended
+	if hToken != 0 {
+		cmd.SysProcAttr.Token = syscall.Token(hToken)
+	}
+}
+
 func buildShellCommand(ctx context.Context, shellMode, command string) *exec.Cmd {
-	bin, args, _ := resolveWindowsShell(shellMode, command)
+	bin, args, kind := resolveWindowsShell(shellMode, command)
+	var cmd *exec.Cmd
+	if kind == "cmd" {
+		// ★ cmd.exe /c 不认 Go EscapeArg 生成的 \" 转义；改用 SysProcAttr.CmdLine
+		//   直接传原始命令行，配合 /d（禁 AutoRun）与 /s（仅剥离最外层一对引号），
+		//   保留命令内嵌双引号。调用方必须合并 SysProcAttr 而非整体覆盖。
+		if ctx != nil {
+			cmd = exec.CommandContext(ctx, bin)
+		} else {
+			cmd = exec.Command(bin)
+		}
+		cmd.SysProcAttr = &syscall.SysProcAttr{
+			CmdLine: `cmd.exe /d /s /c "` + command + `"`,
+		}
+		return cmd
+	}
 	if ctx != nil {
 		return exec.CommandContext(ctx, bin, args...)
 	}
@@ -388,14 +415,7 @@ func startBackgroundProcess(command, root string, cfg SandboxConfig, sink io.Wri
 	cmd.Env = childEnv()
 	cmd.Stdout, cmd.Stderr = sink, sink
 	cmd.WaitDelay = sandboxWaitDelay
-	sysAttr := &syscall.SysProcAttr{
-		HideWindow:    true,
-		CreationFlags: createNoWindow | createSuspended,
-	}
-	if hToken != 0 {
-		sysAttr.Token = syscall.Token(hToken)
-	}
-	cmd.SysProcAttr = sysAttr
+	applySandboxSysProcAttr(cmd, hToken)
 
 	if err := startSandboxed(cmd, hJob); err != nil {
 		syscall.CloseHandle(hJob)
@@ -427,7 +447,7 @@ func startBackgroundProcess(command, root string, cfg SandboxConfig, sink io.Wri
 // runCommandInSandbox 在沙盒约束下执行命令。
 func runCommandInSandbox(ctx context.Context, command string, root string, timeoutS int, cfg SandboxConfig) toolResult {
 	if !cfg.Enabled {
-		return runCommandUnsandboxed(ctx, command, root, timeoutS)
+		return runCommandUnsandboxed(ctx, command, root, timeoutS, cfg.Shell)
 	}
 
 	var hRestrictedToken syscall.Handle
@@ -452,15 +472,7 @@ func runCommandInSandbox(ctx context.Context, command string, root string, timeo
 	cmd := buildShellCommand(nil, cfg.Shell, command)
 	cmd.Dir = root
 	cmd.Env = childEnv()
-	sysAttr := &syscall.SysProcAttr{
-		HideWindow: true,
-		// CREATE_SUSPENDED：先挂起，等挂进作业后再恢复（关掉"挂接前派生"的窗口）。
-		CreationFlags: createNoWindow | createSuspended,
-	}
-	if hRestrictedToken != 0 {
-		sysAttr.Token = syscall.Token(hRestrictedToken)
-	}
-	cmd.SysProcAttr = sysAttr
+	applySandboxSysProcAttr(cmd, hRestrictedToken)
 
 	var outBuf bytes.Buffer
 	cmd.Stdout = &outBuf
@@ -511,8 +523,11 @@ func runCommandInSandbox(ctx context.Context, command string, root string, timeo
 }
 
 // runCommandUnsandboxed 无沙盒回退路径（仅 --sandbox=false 时可达）。
-func runCommandUnsandboxed(ctx context.Context, command string, root string, timeoutS int) toolResult {
-	cmd := buildShellCommand(ctx, getSandboxConfig().Shell, command)
+func runCommandUnsandboxed(ctx context.Context, command string, root string, timeoutS int, shellMode string) toolResult {
+	if shellMode == "" {
+		shellMode = getSandboxConfig().Shell
+	}
+	cmd := buildShellCommand(ctx, shellMode, command)
 	cmd.Dir = root
 	cmd.Env = childEnv()
 	hideChildWindow(cmd)

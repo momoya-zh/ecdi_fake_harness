@@ -30,7 +30,8 @@ public:
     bool Model(const std::string& requestId, const std::string& provider,
                const std::string& model, int context, int maxOutput,
                const std::string& thinkingStyle = "",
-               const std::string& thinkingEffort = "");
+               const std::string& thinkingEffort = "",
+               const std::string& role = "");
     bool Cancel();                                                 // running
     bool Answer(const std::string& askId, const std::string& choice,
                 const std::vector<std::string>& choices = {},

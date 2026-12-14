@@ -408,6 +408,15 @@ def check_stream(parsed, findings, is_resume=False, last_seq=None):
                         findings.hit("I11", i,
                                      "model ok:true has non-string %r (got %r)"
                                      % (opt_key, v))
+                # 2026-12: `role` is OPTIONAL and defaults to "planner".  When
+                # present it must name a role this version knows; a future role
+                # is a core the GUI cannot attribute (old GUIs ignore it, but a
+                # stream claiming executor for a planner write is a lie).
+                role = m.get("role")
+                if role is not None and role not in ("planner", "executor"):
+                    findings.hit("I11", i,
+                                 "model ok has invalid 'role' %r (must be planner/executor)"
+                                 % (role,))
 
     # ---- PROTOCOL 7 (v7, 2026-12-05): I15 permission-mode acks --------------
     # I15: each `mode` response carries a non-empty `id` unique in the stream,
@@ -589,6 +598,12 @@ def check_stream(parsed, findings, is_resume=False, last_seq=None):
                     val = m.get(nf)
                     if not (isinstance(val, int) and not isinstance(val, bool)) or val < 0:
                         findings.hit("I17", i, "orchestrator %r must be non-negative int (got %r)" % (nf, val))
+            # 2026-12: thinking params are OPTIONAL here -- absent means "no
+            # thinking fields are sent for this stage", never "unknown value".
+            for ts_key in ("thinkingStyle", "thinkingEffort"):
+                if ts_key in m and not isinstance(m.get(ts_key), str):
+                    findings.hit("I17", i, "orchestrator %r must be a string (got %r)"
+                                 % (ts_key, m.get(ts_key)))
 
     # ---- PROTOCOL 5 (v5, 2026-11-04): I12 agent lifecycle, I13 delegation ----
     # I12: an `agent` id is unique in one stream; start/end each exactly once;
