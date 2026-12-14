@@ -20,6 +20,8 @@
 //      当前值逐字相等**（`<name> · [transport · ]<N> 工具`）。正向夹具在流中段
 //      带一条 t:"mcp"（fs 3→5 工具）——GUI 若无视它，卡片还画 hello 的 3，
 //      模型侧已是 5 ⇒ 此判据红。这是「快照跟手」的唯一机器判据。
+//   ⑧ ★ `unknownTypes == 0`：确保 `t:"mcp"` 已被 `Transcript::OnLine` 识别，
+//      不会被 I5 误记为未知消息类型。
 //
 // ★ 负对照必须另跑一支（demo 夹具）：正向只证明"有状态时会显示"，
 //   "每个会话都预先显示一张 MCP 卡"的实现同样能绿。见 tools/regress.py。
@@ -118,6 +120,8 @@ void HarnessApp::RunMcpProbe() {
     if (m.services.empty() && m.failed.empty() && m.problem.empty()) ++expectedRows;
     const size_t expectedNotices = m.failed.size() + (m.problem.empty() ? 0 : 1);
 
+    const size_t unknownTypes = m_sess->transcript.UnknownTypes();
+
     if (m.has) {
         rec.matched = rec.modelServices > 0 && rec.modelFailed > 0 &&
                       rec.cardVisible && rec.cardRows == expectedRows &&
@@ -126,25 +130,28 @@ void HarnessApp::RunMcpProbe() {
                       rec.failureRows == rec.modelFailed &&
                       rec.toolCountRows == rec.modelServices &&
                       rec.subtitleHasMcp && rec.subtitleMatched &&
-                      rec.renderedMcpNotices == expectedNotices;
+                      rec.renderedMcpNotices == expectedNotices &&
+                      unknownTypes == 0;
     } else {
         rec.matched = !rec.cardVisible && rec.cardRows == 0 &&
                       !rec.subtitleHasMcp && rec.subtitleMatched &&
-                      rec.renderedMcpNotices == 0;
+                      rec.renderedMcpNotices == 0 &&
+                      unknownTypes == 0;
     }
 
     if (!rec.matched) {
-        char note[480];
+        char note[512];
         std::snprintf(note, sizeof(note),
                       "has=%d services=%zu failed=%zu tools=%zu card=%d rows=%zu/%zu "
                       "svcRows=%zu toolCountRows=%zu/%zu remoteRows=%zu/%zu failRows=%zu "
-                      "notices=%zu/%zu subHasMcp=%d subMatched=%d",
+                      "notices=%zu/%zu subHasMcp=%d subMatched=%d unknownTypes=%zu",
                       rec.modelHas ? 1 : 0, rec.modelServices, rec.modelFailed, rec.modelTools,
                       rec.cardVisible ? 1 : 0, rec.cardRows, expectedRows,
                       rec.serviceRows, rec.toolCountRows, rec.modelServices,
                       rec.transportRows, rec.modelRemote,
                       rec.failureRows, rec.renderedMcpNotices, expectedNotices,
-                      rec.subtitleHasMcp ? 1 : 0, rec.subtitleMatched ? 1 : 0);
+                      rec.subtitleHasMcp ? 1 : 0, rec.subtitleMatched ? 1 : 0,
+                      unknownTypes);
         rec.note = note;
     }
 

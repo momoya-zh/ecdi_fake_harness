@@ -16,10 +16,12 @@
 #include "SessionStore.h"
 #include "ThemeUsing.h"
 
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <thread>
 
 namespace fs = std::filesystem;
 
@@ -41,8 +43,19 @@ void HarnessApp::RunPersistProbe() {
         return;
     }
 
+    auto removeAllWithRetry = [](const fs::path& p, std::error_code& outEc) {
+        // Windows 实时防护/索引器可能对刚落盘的测试文件短暂加锁，短重试避免偶发假红；
+        // 若进程自身真有句柄未关，重试 10 次后仍会失败。
+        for (int attempt = 0; attempt < 10; ++attempt) {
+            outEc.clear();
+            fs::remove_all(p, outEc);
+            if (!outEc) break;
+            if (attempt + 1 < 10) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+    };
+
     const fs::path rootDir = tempBase / "ecdi-persist-probe";
-    fs::remove_all(rootDir, ec);
+    removeAllWithRetry(rootDir, ec);
     fs::create_directories(rootDir, ec);
     if (ec) {
         snap("skipped-no-tempdir", false, "failed to create test root: " + ec.message());
@@ -318,7 +331,7 @@ void HarnessApp::RunPersistProbe() {
     }
 
     // ── ⑦ cleanup ──
-    fs::remove_all(rootDir, ec);
+    removeAllWithRetry(rootDir, ec);
     snap("cleanup", !ec, ec ? "cleanup failed: " + ec.message() : "temporary test workspaces cleaned up");
 
     if (m_application) {
