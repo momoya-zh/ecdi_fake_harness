@@ -340,7 +340,8 @@ func TestToolDefs_RootToolsWithSchemas(t *testing.T) {
 	want := map[string]bool{"read_file": false, "read_image": false, "list_dir": false, "find_files": false, "grep": false,
 		"write_file": false, "edit_file": false, "run_command": false,
 		"job_output": false, "job_kill": false, "job_list": false,
-		"todo_write": false, "ask_user": false, "web_fetch": false}
+		"todo_write": false, "ask_user": false, "web_fetch": false,
+		"memory_search": false, "memory_read": false, "memory_save": false, "memory_delete": false}
 	for _, d := range defs {
 		if _, ok := want[d.Name]; !ok {
 			t.Errorf("多出未预期的工具 %q", d.Name)

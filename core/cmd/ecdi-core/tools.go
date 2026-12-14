@@ -123,6 +123,8 @@ func executeToolWithContext(ctx context.Context, name string, args map[string]an
 		return toolTodoWrite(args)
 	case "web_fetch":
 		return toolWebFetch(ctx, args)
+	case "memory_search", "memory_read", "memory_save", "memory_delete":
+		return executeMemoryTool(name, args, root)
 	}
 	return toolResult{OK: false, Output: fmt.Sprintf(
 		"未知工具 %q（可用：read_file / read_image / list_dir / find_files / grep / write_file / edit_file / run_command / job_output / job_kill / job_list / todo_write / web_fetch）", name)}
@@ -190,6 +192,7 @@ func toolDefsFor(agents bool, depth int) []toolDef {
 	//
 	//   根代理每次调用都会先过 ask 门，除非运行者用 --allow-tools 显式豁免。
 	if depth == 0 {
+		defs = append(defs, memoryToolDefs()...)
 		defs = append(defs,
 			toolDef{Name: "write_file",
 				Description: "整文件写入工作区内的文本文件（新建或覆盖；会自动建父目录；上限 2MB）。会改变磁盘内容，执行前需用户确认",
@@ -1136,6 +1139,8 @@ func askPrompt(name string, args map[string]any, raw string, mcpRef *mcpToolRef)
 	case "web_fetch":
 		u, _ := args["url"].(string)
 		return fmt.Sprintf("允许抓取网页吗？%s", clip(strings.TrimSpace(u), 160))
+	case "memory_save", "memory_delete":
+		return memoryAskPrompt(name, args)
 	}
 	if strings.HasPrefix(name, "mcp__") {
 		parts := strings.SplitN(name, "__", 3)

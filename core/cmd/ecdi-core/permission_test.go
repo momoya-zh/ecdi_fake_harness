@@ -68,7 +68,7 @@ func TestNewSession_HelloMatchesInitialPermissionMode(t *testing.T) {
 
 	sess, err := newSession(
 		llmConfig{BaseURL: "http://127.0.0.1:9", Model: "test-model", Key: "k"},
-		nil, nil, "", "s-perm-init", tmpDir, "", false, agentOpts{}, "", 0,
+		nil, nil, "", "s-perm-init", tmpDir, false, agentOpts{}, "", 0,
 		permConfig{mode: permissionEdit, autoReadOnlyCmds: true},
 		lines, &stc, func(string, ...any) {}, col)
 	if err != nil {

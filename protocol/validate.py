@@ -40,9 +40,10 @@ KNOWN_TYPES = {
     "mode",                               # v7: gui -> core request; also core -> gui ack (§3.15)
     "checkpoint",                         # v7: core -> gui snapshot created / rollback ack; gui -> core rollback (§3.16)
     "orchestrator",                       # v7: core -> gui dual-model phase switch (§3.17)
+    "memories",                           # v7: core -> gui workspace memory state update (§3.18)
 }
 CORE_TYPES = {"hello", "state", "block_start", "delta", "block_end", "ask",
-              "usage", "error", "bye", "agent", "job", "mcp", "mode", "checkpoint", "orchestrator"}
+              "usage", "error", "bye", "agent", "job", "mcp", "mode", "checkpoint", "orchestrator", "memories"}
 
 # PROTOCOL 3.3 block kinds.  Kept here so the validator and the GUI agree on one
 # list: Transcript::IsKnownKind in gui/src/Transcript.cpp is the C++ twin, and a
@@ -525,7 +526,7 @@ def check_stream(parsed, findings, is_resume=False, last_seq=None):
                         fstatus = fitem.get("status")
                         if not isinstance(fpath, str) or not fpath:
                             findings.hit("I16", i, "checkpoint files[%d] missing 'path'" % fi)
-                        if fstatus not in ("modified", "created"):
+                        if fstatus not in ("modified", "created", "deleted"):
                             findings.hit("I16", i, "checkpoint files[%d] has invalid status %r" % (fi, fstatus))
                 if "skipped" in m:
                     sk_val = m.get("skipped")
@@ -578,6 +579,18 @@ def check_stream(parsed, findings, is_resume=False, last_seq=None):
                                     findings.hit("I16", i, "checkpoint rollback skipped[%d] must have non-empty 'path' and 'reason'" % si)
             else:
                 findings.hit("I16", i, "core->gui checkpoint has invalid phase %r (must be created/rollback)" % (phase,))
+
+    # ---- PROTOCOL 7 (v7, 2026-12-14): memories state update ----
+    for i, m in parsed:
+        if m is None or m.get("t") != "memories":
+            continue
+        items_val = m.get("items")
+        if not isinstance(items_val, list):
+            findings.hit("I5", i, "memories message missing 'items' list")
+        else:
+            for mi, mitem in enumerate(items_val):
+                if not isinstance(mitem, dict) or not isinstance(mitem.get("name"), str) or not mitem.get("name"):
+                    findings.hit("I5", i, "memories items[%d] must be object with non-empty 'name'" % mi)
 
     # ---- PROTOCOL 7 (v7, 2026-12-13): I17 orchestrator phase switch ----
     if v7_stream:

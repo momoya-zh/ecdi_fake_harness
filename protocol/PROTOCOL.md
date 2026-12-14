@@ -651,6 +651,17 @@ core→gui 的双模型编排器阶段切换通知。**cap：core 必须声明 `
 core **实际会发**的东西，不能靠 GUI 拿本地配置猜——编排器两侧的强度可以互不相同（甚至同一个
 模型担任两个角色），猜错的那一侧用户永远看不见。
 
+### 3.18 `memories`（core → gui，v7 增补）
+
+**状态面消息**，与 `hello.memories`（§3.1）同构，语义为「**当前**工作区记忆权威覆盖」。**控制面消息**，不进转录块；在工作区切换、记忆工具写入/删除或检查点回滚触及记忆文件时由 core 下发，GUI 收到后即以 `items` 重建右栏记忆卡与 HUD 计数。
+
+```json
+{"t":"memories","seq":18,"ts":"...","items":[{"name":"AGENTS.md","rel_path":"AGENTS.md","source":"repo","kind":"repo","readonly":true,"bytes":1616,"tokens":404,"skipped":false}]}
+```
+
+- `items` 必为数组（无记忆时为空数组 `[]`，GUI 收到后隐藏记忆卡）。
+- 每项必带非空字符串 `name`，可选带 `rel_path`、`source`（`"repo"` / `"workspace"`）、`kind`（`"repo"` / `"index"` / `"legacy"` / `"topic"`）、`readonly`、`type`、`summary`、`stale`、`bytes`、`tokens`、`skipped`、`skip_reason`。
+
 ## 4. gui → core 消息
 
 | `t` | 载荷 | 何时发 |
@@ -710,7 +721,7 @@ core **实际会发**的东西，不能靠 GUI 拿本地配置猜——编排器
 | **I13** | ★ **v5**：带 `parent` 的块**必须同时带 `agent`**，且 `parent` 必须指向一个**已存在的 `tool_call` 块**、且该块**属于父代理**（深度固定 1 ⇒ 子代理的父一定是根代理 ⇒ 那个 `tool_call` 不得带 `agent`） | 子代理的行挂到错误的委派下面 / 归属竖线画到别人的调用上 |
 | **I14** | ★ **v6**：`job` 的 `id` 一份流内**唯一**；首条必须是 `phase:"start"`；`output`/`end` 只能在 start 之后；`end` **恰好一次**，之后不得再有该 id 的任何消息；`phase` ∈ {`start`,`output`,`end`}；`start` 必须带 `command`/`cwd`，且 `call` 指向一个**已 `block_start` 的 `tool_call`** | 作业输出挂到不存在的作业上 / 作业结束后还在吐内容（界面上是永不结束的后台卡） |
 | **I15** | ★ **v7**：`mode` 请求（gui→core）与确认（core→gui）的 `id` 一份流内**互不相同**；常规请求**仅 `idle` 合法**（GUI 排队兑现「等上一个完整输出完」）；若带 `askId`（方案一键批准推送），仅可在 `running` 态紧随对应 `kind:"plan"` 的 `ask` 之后发出且每个 `askId` 至多一次；`mode` ∈ {`plan`,`ask`,`edit`,`auto`}，未知值 ⇒ 确认 `ok:false`（不得断流、不得拒连）；确认 `ok` 必须是布尔，`ok:false` 必带非空 `message`；成功确认的 `mode` 是 core **实际采用**的档 | 档位错位（界面显示 edit/auto、实际仍是 ask）或反之——后者意味着**未确认就自动写盘或执行**，是本协议里唯一会让「一次点击」改写文件而不留问句的路径 |
-| **I16** | ★ **v7 增补**：**core→gui** 的 `checkpoint` 消息（gui→core 请求带 `action:"rollback"` + `turn`、不带 `phase`，不在本条管辖内）`phase` ∈ {`created`, `rollback`}。`phase:"created"` 必带 `turn >= 1` 与非空 `files` 数组（每项含非空 `path` 与 `status` ∈ {`modified`,`created`}），可选 `skipped` 必须是 `[{path, reason}]`（均为非空字符串）；`phase:"rollback"` 必带流内唯一非空 `id` 与布尔 `ok`，`ok:false` 必带非空 `message`，`ok:true` 仅可在 `idle` 态发出且必带 `turn >= 1` 与非空整数数组 `revertedTurns` | 检查点与实际磁盘状态脱节、或非 idle 时修改工作区文件 |
+| **I16** | ★ **v7 增补**：**core→gui** 的 `checkpoint` 消息（gui→core 请求带 `action:"rollback"` + `turn`、不带 `phase`，不在本条管辖内）`phase` ∈ {`created`, `rollback`}。`phase:"created"` 必带 `turn >= 1` 与非空 `files` 数组（每项含非空 `path` 与 `status` ∈ {`modified`,`created`,`deleted`}），可选 `skipped` 必须是 `[{path, reason}]`（均为非空字符串）；`phase:"rollback"` 必带流内唯一非空 `id` 与布尔 `ok`，`ok:false` 必带非空 `message`，`ok:true` 仅可在 `idle` 态发出且必带 `turn >= 1` 与非空整数数组 `revertedTurns` | 检查点与实际磁盘状态脱节、或非 idle 时修改工作区文件 |
 | **I17** | ★ **v7 增补**：`orchestrator` 消息必带 `phase` ∈ {`plan`, `execute`} 与非空字符串 `provider`、`model`；若携带 `context` / `maxOutput` / `handoffCount`，必须为非负整数；若携带 `thinkingStyle` / `thinkingEffort`，必须是字符串 | 界面阶段指示与实际激活模型/上下文分母错位 |
 
 > ★ **I9 / I10 / I12 / I13 / I14 / I15 / I16 的适用范围**：按 `hello.protocol` 分流——I9/I10 只约束 `>= 3`，I12/I13 只约束 `>= 5`，I14 只约束 `>= 6`，I15/I16 只约束 `>= 7`。v1/v2/v3/v4 夹具**早于**

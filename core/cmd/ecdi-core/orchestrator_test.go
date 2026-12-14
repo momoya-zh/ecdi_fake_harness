@@ -47,7 +47,7 @@ func newOrchTestSession(t *testing.T, plannerURL, executorURL string, approval s
 	s, err := newSessionWithOrch(
 		plannerCfg,
 		[]string{"read_file", "list_dir", "find_files", "grep", "write_file", "edit_file"},
-		nil, "", "s-orch-test", ws, t.TempDir(), false,
+		nil, "", "s-orch-test", ws, false,
 		agentOpts{}, "", 0,
 		permConfig{mode: perm},
 		orchConfig{enabled: true, approval: approval, maxHandoffs: maxHandoffs, executor: executorCfg},
@@ -774,7 +774,7 @@ func TestOrchestrator_HelloAndPhaseEventsEchoThinking(t *testing.T) {
 	}
 	s, err := newSessionWithOrch(
 		plannerCfg,
-		[]string{"read_file"}, nil, "", "s-orch-think", ws, t.TempDir(), false,
+		[]string{"read_file"}, nil, "", "s-orch-think", ws, false,
 		agentOpts{}, "", 0, permConfig{mode: permissionEdit},
 		orchConfig{enabled: true, approval: orchApprovalAuto, maxHandoffs: 4, executor: executorCfg},
 		lines, &stc, func(string, ...any) {}, &out,
@@ -938,7 +938,7 @@ func TestOrchestrator_RoleExecutorModelSwitch(t *testing.T) {
 	var out2 bytes.Buffer
 	s2, err := newSession(
 		llmConfig{Driver: llmDriverOpenAI, APIFormat: llmAPIFormatOpenAIChat, BaseURL: planSrv.URL, Model: "p", Key: "k", ProviderID: "prov-p"},
-		nil, nil, "", "s-no-orch", ws2, t.TempDir(), false, agentOpts{}, "", 0, permConfig{mode: permissionEdit},
+		nil, nil, "", "s-no-orch", ws2, false, agentOpts{}, "", 0, permConfig{mode: permissionEdit},
 		lines2, &stc2, func(string, ...any) {}, &out2,
 	)
 	if err != nil {

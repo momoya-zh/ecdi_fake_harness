@@ -55,13 +55,20 @@ def test_1_negative_control_no_memory():
 
 
 def test_2_normal_loading_and_hello():
-    print("[Test 2] Normal loading: workspace .ecdi/memory/*.md appears in hello")
+    print("[Test 2] Normal loading: AGENTS.md (repo/readonly), MEMORY.md, legacy, and topics/*.md")
     tmp = tempfile.mkdtemp(prefix="ecdi_l3_test2_")
     try:
+        with open(os.path.join(tmp, "AGENTS.md"), "w", encoding="utf-8") as f:
+            f.write("# Repo Contract\nRead-only.")
         mem_dir = os.path.join(tmp, ".ecdi", "memory")
-        os.makedirs(mem_dir, exist_ok=True)
+        topics_dir = os.path.join(mem_dir, "topics")
+        os.makedirs(topics_dir, exist_ok=True)
+        with open(os.path.join(mem_dir, "MEMORY.md"), "w", encoding="utf-8") as f:
+            f.write("# Index\nUser prose.")
         with open(os.path.join(mem_dir, "rule.md"), "w", encoding="utf-8") as f:
             f.write("# Project rules\nAlways be concise.")
+        with open(os.path.join(topics_dir, "build.md"), "w", encoding="utf-8") as f:
+            f.write("---\ntype: project_fact\nsummary: Use ninja\n---\n\nDetails")
 
         parsed, stderr = run_core_single_round(["--workspace", tmp], tmp, [
             json.dumps({"t": "hello", "seq": 0}),
@@ -70,11 +77,12 @@ def test_2_normal_loading_and_hello():
         hello = parsed[0]
         assert "memories" in hello, f"memories missing from hello: {hello}"
         mems = hello["memories"]
-        assert len(mems) == 1, f"expected 1 memory item, got {mems}"
-        assert mems[0]["name"] == "rule.md"
-        assert mems[0]["source"] == "workspace"
-        assert mems[0]["skipped"] == False
-        print("  -> PASS: hello.memories has rule.md (source: workspace, skipped: false)")
+        assert len(mems) == 4, f"expected 4 memory items, got {mems}"
+        assert mems[0]["name"] == "AGENTS.md" and mems[0]["source"] == "repo" and mems[0]["readonly"] == True
+        assert mems[1]["name"] == "MEMORY.md" and mems[1]["kind"] == "index"
+        assert mems[2]["name"] == "rule.md" and mems[2]["kind"] == "legacy"
+        assert mems[3]["name"] == "topics/build.md" and mems[3]["kind"] == "topic"
+        print("  -> PASS: hello.memories has AGENTS.md, MEMORY.md, rule.md, topics/build.md")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -150,12 +158,39 @@ def test_4_resume_notice():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_5_workspace_switch_emits_memories():
+    print("[Test 5] Workspace switch emits t:memories with zero cross-workspace leakage")
+    ws1 = tempfile.mkdtemp(prefix="ecdi_l3_ws1_")
+    ws2 = tempfile.mkdtemp(prefix="ecdi_l3_ws2_")
+    try:
+        os.makedirs(os.path.join(ws1, ".ecdi", "memory"), exist_ok=True)
+        with open(os.path.join(ws1, ".ecdi", "memory", "ws1.md"), "w", encoding="utf-8") as f:
+            f.write("WS1 only")
+        with open(os.path.join(ws2, "AGENTS.md"), "w", encoding="utf-8") as f:
+            f.write("WS2 contract")
+
+        parsed, stderr = run_core_single_round(["--workspace", ws1], ws1, [
+            json.dumps({"t": "hello", "seq": 0}),
+            json.dumps({"t": "workspace", "seq": 1, "request_id": "w1", "path": ws2}),
+            json.dumps({"t": "bye", "seq": 2})
+        ])
+        mem_msgs = [m for m in parsed if m.get("t") == "memories"]
+        assert len(mem_msgs) == 1, f"expected 1 t:memories message, got {mem_msgs}"
+        items = mem_msgs[0].get("items", [])
+        assert len(items) == 1 and items[0]["name"] == "AGENTS.md", f"unexpected items after switch: {items}"
+        print("  -> PASS: workspace switch emitted t:memories for ws2 only")
+    finally:
+        shutil.rmtree(ws1, ignore_errors=True)
+        shutil.rmtree(ws2, ignore_errors=True)
+
+
 def main():
     test_1_negative_control_no_memory()
     test_2_normal_loading_and_hello()
     test_3_budget_limit_skip_and_notice()
     test_4_resume_notice()
-    print("\nALL 4 L3 CORE VERIFICATION TESTS PASSED SUCCESSFULLY!")
+    test_5_workspace_switch_emits_memories()
+    print("\nALL 5 L3 CORE VERIFICATION TESTS PASSED SUCCESSFULLY!")
 
 
 if __name__ == "__main__":

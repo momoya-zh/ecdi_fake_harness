@@ -121,8 +121,7 @@ type session struct {
 	toolDefsEstOK   bool
 
 	// ── L3 记忆文件（docs/session-persistence-decisions.md §8）────────
-	globalMemoryDir string
-	memResult       *memory.MemoryResult
+	memResult *memory.MemoryResult
 
 	// ── P3.7（协议 v5）：子代理（docs/subagent-v5-plan.md）──────────
 	agents   agentOpts     // --agents 一族；on=false 时整条委派路径不存在
@@ -158,16 +157,16 @@ type permConfig struct {
 }
 
 func newSession(cfg llmConfig, allowTools []string, providerEnv map[string]llmConfig,
-	resumeID, sessionID, workspace, globalMemory string, failSummarize bool, ag agentOpts,
+	resumeID, sessionID, workspace string, failSummarize bool, ag agentOpts,
 	mcpConfig string, mcpTimeout time.Duration, perm permConfig,
 	in <-chan wire.StampedLine, stc *atomic.Int32, log func(string, ...any),
 	outW io.Writer) (*session, error) {
 	return newSessionWithOrch(cfg, allowTools, providerEnv, resumeID, sessionID, workspace,
-		globalMemory, failSummarize, ag, mcpConfig, mcpTimeout, perm, orchConfig{}, in, stc, log, outW)
+		failSummarize, ag, mcpConfig, mcpTimeout, perm, orchConfig{}, in, stc, log, outW)
 }
 
 func newSessionWithOrch(cfg llmConfig, allowTools []string, providerEnv map[string]llmConfig,
-	resumeID, sessionID, workspace, globalMemory string, failSummarize bool, ag agentOpts,
+	resumeID, sessionID, workspace string, failSummarize bool, ag agentOpts,
 	mcpConfig string, mcpTimeout time.Duration, perm permConfig, ocfg orchConfig,
 	in <-chan wire.StampedLine, stc *atomic.Int32, log func(string, ...any),
 	outW io.Writer) (*session, error) {
@@ -221,8 +220,7 @@ func newSessionWithOrch(cfg llmConfig, allowTools []string, providerEnv map[stri
 		maxOutput:       cfg.MaxOutput,
 		sessionID:       sessionID,
 		resumeID:        resumeID,
-		failSummarize:   failSummarize,
-		globalMemoryDir: globalMemory,
+		failSummarize: failSummarize,
 		agents:          ag.normalized(),
 	}
 	s.agentSem = make(chan struct{}, s.agents.maxParallel)
@@ -332,9 +330,6 @@ func newSessionWithOrch(cfg llmConfig, allowTools []string, providerEnv map[stri
 		s.checkpoints.loadFromDisk()
 	}
 
-	if s.globalMemoryDir == "" {
-		s.globalMemoryDir = memory.DefaultGlobalDir()
-	}
 	s.loadMemories()
 
 	// hello（协议 §3.1）：seq 0、caps 声明 tools/ask/workspace/model（script 不虚声明 model）；
@@ -431,14 +426,22 @@ func (s *session) loadMemories() {
 	if s.cwd == "" {
 		return
 	}
-	wsMemDir := filepath.Join(s.cwd, ".ecdi", "memory")
-	res, err := memory.Load(s.globalMemoryDir, wsMemDir, s.ctxCapacity)
+	res, err := memory.Load(s.cwd, s.ctxCapacity)
 	if err != nil {
 		s.log("failed to load memories: %v", err)
 		return
 	}
 	s.memResult = res
-	s.log("loaded memories: %d loaded, %d skipped", len(res.LoadedFiles), len(res.SkippedFiles))
+	s.log("loaded memories: %d loaded, %d skipped, %d topics",
+		len(res.LoadedFiles), len(res.SkippedFiles), len(res.Topics))
+}
+
+func (s *session) emitMemories() {
+	items := []memory.FileItem{}
+	if s.memResult != nil && len(s.memResult.Files) > 0 {
+		items = s.memResult.Files
+	}
+	s.emit(map[string]any{"t": "memories", "items": items})
 }
 
 func (s *session) isWorkspaceMemoryPath(rawPath string) bool {
@@ -449,9 +452,17 @@ func (s *session) isWorkspaceMemoryPath(rawPath string) bool {
 	if err != nil {
 		return false
 	}
+	cleanAbs := filepath.Clean(abs)
+	if strings.EqualFold(cleanAbs, filepath.Clean(filepath.Join(s.cwd, "AGENTS.md"))) {
+		return true
+	}
+	if !strings.HasSuffix(strings.ToLower(filepath.Base(cleanAbs)), ".md") {
+		return false
+	}
 	memDir := filepath.Clean(filepath.Join(s.cwd, ".ecdi", "memory"))
-	return strings.EqualFold(filepath.Clean(filepath.Dir(abs)), memDir) &&
-		strings.HasSuffix(strings.ToLower(filepath.Base(abs)), ".md")
+	topicsDir := filepath.Clean(filepath.Join(memDir, "topics"))
+	dir := filepath.Clean(filepath.Dir(cleanAbs))
+	return strings.EqualFold(dir, memDir) || strings.EqualFold(dir, topicsDir)
 }
 
 func (s *session) ensureCtxWriter() *contextlog.LogWriter {
@@ -1337,6 +1348,12 @@ func (s *session) skipAskReason(c aggregatedCall, argsMap map[string]any) (bool,
 	if c.Name == "todo_write" {
 		return true, "tool todo_write is display-only (skipping ask)"
 	}
+	if isMemoryReadTool(c.Name) {
+		return true, fmt.Sprintf("tool %s is read-only workspace memory (skipping ask)", c.Name)
+	}
+	if (s.permissionMode == permissionEdit || s.permissionMode == permissionAuto) && isMemoryWriteTool(c.Name) {
+		return true, fmt.Sprintf("tool %s auto-allowed (permission=%s)", c.Name, s.permissionMode)
+	}
 	// 权限模式 edit / auto（协议 v7 §3.15）：放行工作区内非 `.git/` 的写工具。
 	// ★ 顺序在只读命令之后、askQuestion 之前：edit 不放行命令；auto 在 L1 就绪 +
 	//   工作区 cwd + 非破坏性命令时放行 run_command（MCP 永远不自动放行）。
@@ -1603,9 +1620,11 @@ func (s *session) runToolCall(turnCtx context.Context, c aggregatedCall, answerC
 		}
 	}
 	denied := false
+	autoAllowed := false
 	if !planBlocked {
 		if skip, why := s.skipAskReason(c, argsMap); skip {
 			s.log("%s", why)
+			autoAllowed = true
 		} else {
 			// ★ detail 在问句之前组装（2026-11-05）：write_file 要读**批准前**的磁盘
 			//   内容算 diff（diff.go）——只读，安全；执行仍在门后。
@@ -1637,9 +1656,19 @@ func (s *session) runToolCall(turnCtx context.Context, c aggregatedCall, answerC
 		res = toolResult{OK: false, Output: "用户拒绝了该操作。"}
 	default:
 		var preSnap *stagedSnapshot
+		var preSnaps []*stagedSnapshot
 		if c.Name == "write_file" || c.Name == "edit_file" {
 			if p, _ := argsMap["path"].(string); p != "" {
 				preSnap = s.checkpoints.preparePreWrite(p)
+			}
+		} else if isMemoryWriteTool(c.Name) {
+			if slug := strings.TrimSpace(toString(argsMap["slug"])); memory.ValidateSlug(slug) == nil {
+				if sn := s.checkpoints.preparePreWrite(filepath.ToSlash(filepath.Join(".ecdi", "memory", "topics", slug+".md"))); sn != nil {
+					preSnaps = append(preSnaps, sn)
+				}
+			}
+			if sn := s.checkpoints.preparePreWrite(filepath.ToSlash(filepath.Join(".ecdi", "memory", "MEMORY.md"))); sn != nil {
+				preSnaps = append(preSnaps, sn)
 			}
 		}
 		res = s.execTool(turnCtx, c.Name, argsMap, callID)
@@ -1647,9 +1676,27 @@ func (s *session) runToolCall(turnCtx context.Context, c aggregatedCall, answerC
 		if res.OK && preSnap != nil {
 			s.checkpoints.recordPreWrite(preSnap)
 		}
-		if p, _ := argsMap["path"].(string); res.OK && (c.Name == "write_file" || c.Name == "edit_file") && s.isWorkspaceMemoryPath(p) {
+		if res.OK && len(preSnaps) > 0 {
+			for _, sn := range preSnaps {
+				s.checkpoints.recordPreWrite(sn)
+			}
+		}
+		if res.OK && isMemoryWriteTool(c.Name) {
 			s.loadMemories()
 			s.invalidateUsageBase()
+			s.emitMemories()
+			if autoAllowed {
+				slug := strings.TrimSpace(toString(argsMap["slug"]))
+				if c.Name == "memory_save" {
+					s.emitNotice(fmt.Sprintf("[记忆已自动写入] topics/%s.md — %s", slug, clipRunes(strings.TrimSpace(toString(argsMap["summary"])), 80)), true)
+				} else if c.Name == "memory_delete" {
+					s.emitNotice(fmt.Sprintf("[记忆已自动删除] topics/%s.md", slug), true)
+				}
+			}
+		} else if p, _ := argsMap["path"].(string); res.OK && (c.Name == "write_file" || c.Name == "edit_file") && s.isWorkspaceMemoryPath(p) {
+			s.loadMemories()
+			s.invalidateUsageBase()
+			s.emitMemories()
 		}
 	}
 
@@ -2620,7 +2667,7 @@ func (s *session) renderRequest() ([]chatMessage, maskStats) {
 		"工具：read_file / read_image / list_dir / find_files / grep 可直接用（read_image 用于读取图片文件）；%s，"+
 		"被拒绝时不要重试同一操作，先解释你要做什么或换个做法。\n"+
 		editRule+
-		"长期记忆：工作区 .ecdi/memory/*.md（仅扫描直接层 .md 文件并按文件名排序注入系统提示，预算为上下文容量的 10%%；通过 write_file / edit_file 修改后在下一轮请求即时生效）。"+
+		"工作区记忆：仅限当前工作区（不跨工作区）。根目录 AGENTS.md 为只读项目契约；.ecdi/memory/MEMORY.md 为常驻索引（预算为上下文容量的 10%%）；.ecdi/memory/topics/*.md 为按需专题，请用 memory_search / memory_read 检索读取，用 memory_save / memory_delete 维护（严禁写入密钥、一次性 todo 进度或可直接从代码读到的易失细节，严禁修改 AGENTS.md）。"+
 		"todo_write 是可选的待办清单工具：处理复杂多步任务时可按需调用它向用户同步进度（整表覆盖，同一时刻最多一项 in_progress）；"+
 		"简单任务或无需跟踪时不必调用。"+
 		"ask_user 用于在需求存在真实歧义或有多个合理方案时向用户弹出结构化选项卡片（2–6 项，支持单选/多选/自定义）澄清，明确需求不要滥用。"+
@@ -2645,7 +2692,8 @@ func (s *session) renderRequest() ([]chatMessage, maskStats) {
 			"任何需要改动工作区或执行命令的请求（包括用户要求“继续/接着做/修复/补充测试”），" +
 			"都必须先用只读工具摸清现状，再调用 handoff_to_executor 提交完整实施计划并交接给实施模型执行。" +
 			"历史中带 [实施模型 Executor ...] 标记的消息是上一阶段实施模型的执行记录，不代表你当前拥有实施权限；" +
-			"若收到实施模型的 request_replan 退回，请复核阻塞后修订计划并重新交接，或向用户说明无法继续的原因。"
+			"若收到实施模型的 request_replan 退回，请复核阻塞后修订计划并重新交接，或向用户说明无法继续的原因。" +
+			"规划阶段若沉淀出长期有效的架构决策或工作区约束，可调用 memory_save 写入工作区记忆。"
 	} else if s.inOrchestratorExecute() {
 		sys += "\n[双模型编排 · 实施阶段（Executor）] 你是实施模型（Executor），负责严格按规划模型交接的计划实施与验证。" +
 			"执行纪律：1）收到计划后直接连续调用工具推进，不要在每步之间停下来口头预告“接下来我将…”或询问用户是否继续；" +
@@ -3069,9 +3117,14 @@ func (s *session) handleWorkspace(msg wire.GuiMsg, arrived wire.State) {
 		s.ctxWriter = nil
 	}
 	s.log("workspace switched: %s", s.cwd)
+	oldHad := s.memResult != nil && len(s.memResult.Files) > 0
 	s.loadMemories()
 	// 记忆区段是 system prompt 的一部分：换了工作区，估算锚点即失效。
 	s.invalidateUsageBase()
+	newHas := s.memResult != nil && len(s.memResult.Files) > 0
+	if oldHad || newHas {
+		s.emitMemories()
+	}
 	// ★ 2026-11-07：MCP 配置随工作区重发现（mcp.json 是项目级配置）。
 	//   本入口已在 idle 门后；重发现是本地操作 + 服务启动（有超时），不发 state。
 	s.rebuildMCPHubForWorkspace()
@@ -3160,6 +3213,7 @@ func (s *session) handleCheckpoint(msg wire.GuiMsg, arrived wire.State) {
 		if memoryTouched {
 			s.loadMemories()
 			s.invalidateUsageBase()
+			s.emitMemories()
 		}
 		note := fmt.Sprintf("已回退第 %d 轮起共 %d 轮文件快照（恢复 %d 个、删除 %d 个文件）",
 			msg.Turn, len(res.RevertedTurns), len(res.Restored), len(res.Deleted))

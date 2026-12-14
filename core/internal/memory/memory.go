@@ -9,31 +9,45 @@ import (
 )
 
 const (
-	// MemoryLimitRatio：记忆总字节（折算 token）上限 = contextLimit 的 10%
+	// MemoryLimitRatio：常驻记忆总字节（折算 token）上限 = contextLimit 的 10%
 	MemoryLimitRatio = 0.10
 	// BytesPerToken：通用折算率（1 token ≈ 4 字节）
 	BytesPerToken = 4
+
+	IndexStartMarker = "<!-- ecdi:memory-index:start -->"
+	IndexEndMarker   = "<!-- ecdi:memory-index:end -->"
 )
 
-// FileItem 表示一个参与加载的记忆文件元数据与内容。
+// FileItem 表示一个参与加载或索引的记忆文件元数据与内容。
 type FileItem struct {
-	Name       string `json:"name"`                 // 文件名，如 "rules.md"
-	Path       string `json:"path,omitempty"`        // 磁盘绝对路径
-	Source     string `json:"source"`               // "global" 或 "workspace"
-	Bytes      int64  `json:"bytes"`                // 文件字节数
-	Tokens     int    `json:"tokens"`               // 折算 token 数
-	Content    string `json:"-"`                    // 文件内容（仅给模型吃，不进 hello/JSON）
-	Skipped    bool   `json:"skipped"`              // 是否被跳过
-	SkipReason string `json:"skip_reason,omitempty"`// 跳过原因（如超出 10% 上限）
+	Name       string   `json:"name"`                  // 显示名，如 "AGENTS.md"、"MEMORY.md"、"topics/build.md"
+	RelPath    string   `json:"rel_path,omitempty"`    // 相对工作区路径，如 ".ecdi/memory/MEMORY.md"
+	Path       string   `json:"-"`                     // 磁盘绝对路径
+	Source     string   `json:"source"`                // "repo" 或 "workspace"
+	Kind       string   `json:"kind,omitempty"`        // "repo" | "index" | "legacy" | "topic"
+	ReadOnly   bool     `json:"readonly,omitempty"`    // AGENTS.md 为 true
+	Type       string   `json:"type,omitempty"`        // preference | decision | pitfall | project_fact
+	Summary    string   `json:"summary,omitempty"`     // 专题摘要
+	Paths      []string `json:"paths,omitempty"`       // 关联路径 glob
+	Refs       []string `json:"refs,omitempty"`        // 关联文件（用于过时校验）
+	Updated    string   `json:"updated,omitempty"`     // 更新日期
+	Stale      bool     `json:"stale,omitempty"`       // 是否存在失效 refs
+	StaleRefs  []string `json:"stale_refs,omitempty"`  // 失效的 ref 列表
+	Bytes      int64    `json:"bytes"`                 // 文件字节数
+	Tokens     int      `json:"tokens"`                // 折算 token 数
+	Content    string   `json:"-"`                     // 文件内容（仅给模型吃，不进 hello/JSON）
+	Skipped    bool     `json:"skipped"`               // 是否因超限等原因被跳过
+	SkipReason string   `json:"skip_reason,omitempty"` // 跳过原因
 }
 
 // MemoryResult 记忆加载与格式化结算结果。
 type MemoryResult struct {
-	Files        []FileItem // 全部文件（按全局在前、工作区在后的最终顺序，含被跳过项）
-	LoadedFiles  []FileItem // 实际加载并注入 prompt 的文件列表
-	SkippedFiles []FileItem // 因超限等原因被整份跳过的文件列表
-	TotalBytes   int64      // 已加载文件的总字节数
-	TotalTokens  int        // 已加载文件的总折算 token 数
+	Files        []FileItem // 全部文件（AGENTS.md -> MEMORY.md -> legacy -> topics，含被跳过项）
+	LoadedFiles  []FileItem // 实际加载并注入 system prompt 的常驻文件
+	SkippedFiles []FileItem // 因超限等原因被整份跳过的常驻文件
+	Topics       []FileItem // 按需专题列表（topics/*.md）
+	TotalBytes   int64      // 已加载常驻文件的总字节数
+	TotalTokens  int        // 已加载常驻文件的总折算 token 数
 	PromptText   string     // 拼装好的 Markdown 提示词区段（无文件时为空）
 }
 
@@ -45,28 +59,39 @@ func EstimateTokens(bytes int64) int {
 	return int((bytes + BytesPerToken - 1) / BytesPerToken)
 }
 
-// DefaultGlobalDir 返回默认全局记忆目录：可执行文件同级目录下的 data/memory。
-func DefaultGlobalDir() string {
-	if exe, err := os.Executable(); err == nil {
-		return filepath.Join(filepath.Dir(exe), "data", "memory")
-	}
-	return filepath.Join("data", "memory")
-}
-
-// scanDir 扫描目录下的直接 *.md 文件（不递归），按文件名正序排序。
-func scanDir(dir, source string) ([]FileItem, error) {
-	if dir == "" {
+func scanAlwaysOn(workspaceRoot string) ([]FileItem, error) {
+	if strings.TrimSpace(workspaceRoot) == "" {
 		return nil, nil
 	}
-	entries, err := os.ReadDir(dir)
+	var items []FileItem
+
+	// 1. 仓库根目录 AGENTS.md（只读契约）
+	agentsPath := filepath.Join(workspaceRoot, "AGENTS.md")
+	if info, err := os.Stat(agentsPath); err == nil && !info.IsDir() {
+		items = append(items, FileItem{
+			Name:     "AGENTS.md",
+			RelPath:  "AGENTS.md",
+			Path:     agentsPath,
+			Source:   "repo",
+			Kind:     "repo",
+			ReadOnly: true,
+			Bytes:    info.Size(),
+			Tokens:   EstimateTokens(info.Size()),
+		})
+	}
+
+	// 2. 工作区 .ecdi/memory/ 直接层 *.md
+	wsMemDir := filepath.Join(workspaceRoot, ".ecdi", "memory")
+	entries, err := os.ReadDir(wsMemDir)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, nil
+			return items, nil
 		}
 		return nil, err
 	}
 
-	var items []FileItem
+	var indexItem *FileItem
+	var legacyItems []FileItem
 	for _, entry := range entries {
 		if entry.IsDir() {
 			continue
@@ -75,62 +100,53 @@ func scanDir(dir, source string) ([]FileItem, error) {
 		if !strings.EqualFold(filepath.Ext(name), ".md") {
 			continue
 		}
-		fullPath := filepath.Join(dir, name)
 		info, err := entry.Info()
 		if err != nil {
 			continue
 		}
-		items = append(items, FileItem{
-			Name:   name,
-			Path:   fullPath,
-			Source: source,
-			Bytes:  info.Size(),
-			Tokens: EstimateTokens(info.Size()),
-		})
+		item := FileItem{
+			Name:    name,
+			RelPath: filepath.ToSlash(filepath.Join(".ecdi", "memory", name)),
+			Path:    filepath.Join(wsMemDir, name),
+			Source:  "workspace",
+			Kind:    "legacy",
+			Bytes:   info.Size(),
+			Tokens:  EstimateTokens(info.Size()),
+		}
+		if strings.EqualFold(name, "MEMORY.md") {
+			item.Kind = "index"
+			cp := item
+			indexItem = &cp
+		} else {
+			legacyItems = append(legacyItems, item)
+		}
 	}
 
-	sort.Slice(items, func(i, j int) bool {
-		return items[i].Name < items[j].Name
+	if indexItem != nil {
+		items = append(items, *indexItem)
+	}
+	sort.Slice(legacyItems, func(i, j int) bool {
+		return legacyItems[i].Name < legacyItems[j].Name
 	})
-
+	items = append(items, legacyItems...)
 	return items, nil
 }
 
-// Load 按照 §8.1 / §8.2 / §8.3 规则执行发现、去重覆盖、上限判定与内容读取：
-// 1. 全局目录在前，工作区目录在后；
-// 2. 仅读直接 .md，按文件名排序；
-// 3. 工作区同名文件覆盖全局文件；
-// 4. 若 contextLimit > 0，累加折算 token ≤ contextLimit * 10%；
-//    超限的文件整份跳过并记录原因；若 contextLimit <= 0 则不设上限。
-func Load(globalDir, workspaceDir string, contextLimit int) (*MemoryResult, error) {
-	globalItems, err := scanDir(globalDir, "global")
-	if err != nil {
-		return nil, fmt.Errorf("scan global memory dir: %w", err)
-	}
-
-	wsItems, err := scanDir(workspaceDir, "workspace")
-	if err != nil {
-		return nil, fmt.Errorf("scan workspace memory dir: %w", err)
-	}
-
-	// 建立工作区文件集合（用于同名覆盖全局文件）
-	wsNames := make(map[string]bool, len(wsItems))
-	for _, item := range wsItems {
-		wsNames[item.Name] = true
-	}
-
-	var candidates []FileItem
-	// 全局在前，但被工作区同名覆盖的直接剔除
-	for _, g := range globalItems {
-		if wsNames[g.Name] {
-			continue
-		}
-		candidates = append(candidates, g)
-	}
-	// 工作区在后
-	candidates = append(candidates, wsItems...)
-
+// Load 加载纯工作区记忆：
+// 1. 常驻层：AGENTS.md（只读）-> .ecdi/memory/MEMORY.md -> .ecdi/memory/*.md（排序）；
+//    若 contextLimit > 0，常驻层累加折算 token ≤ contextLimit * 10%，超限整份跳过；
+// 2. 按需专题层：.ecdi/memory/topics/*.md（仅解析元数据与 refs 过时状态，不整份注入 system prompt）。
+func Load(workspaceRoot string, contextLimit int) (*MemoryResult, error) {
 	res := &MemoryResult{}
+	if strings.TrimSpace(workspaceRoot) == "" {
+		return res, nil
+	}
+
+	candidates, err := scanAlwaysOn(workspaceRoot)
+	if err != nil {
+		return nil, fmt.Errorf("scan workspace memory: %w", err)
+	}
+
 	var tokenBudget int
 	hasBudget := contextLimit > 0
 	if hasBudget {
@@ -149,7 +165,6 @@ func Load(globalDir, workspaceDir string, contextLimit int) (*MemoryResult, erro
 			continue
 		}
 
-		// 读取文件内容
 		data, err := os.ReadFile(item.Path)
 		if err != nil {
 			item.Skipped = true
@@ -167,31 +182,81 @@ func Load(globalDir, workspaceDir string, contextLimit int) (*MemoryResult, erro
 		res.Files = append(res.Files, item)
 	}
 
-	if len(res.LoadedFiles) > 0 {
-		res.PromptText = FormatSystemPrompt(res.LoadedFiles)
+	topics, err := scanTopics(workspaceRoot)
+	if err != nil {
+		return nil, fmt.Errorf("scan workspace topics: %w", err)
+	}
+	for _, t := range topics {
+		res.Topics = append(res.Topics, t)
+		res.Files = append(res.Files, t)
+	}
+
+	if len(res.LoadedFiles) > 0 || len(res.Topics) > 0 {
+		res.PromptText = FormatSystemPrompt(res.LoadedFiles, res.Topics)
 	}
 
 	return res, nil
 }
 
-// FormatSystemPrompt 将成功加载的记忆文件拼装为 System Prompt 的独立区段。
-func FormatSystemPrompt(loaded []FileItem) string {
-	if len(loaded) == 0 {
+// FormatSystemPrompt 将成功加载的记忆文件与专题索引拼装为 System Prompt 的独立区段。
+func FormatSystemPrompt(loaded []FileItem, topics []FileItem) string {
+	if len(loaded) == 0 && len(topics) == 0 {
 		return ""
 	}
 
-	var sb strings.Builder
-	sb.WriteString("\n\n## 记忆 (Memory)\n\n")
-	sb.WriteString("以下为项目与用户的长期记忆，作为指导上下文。请在回复时遵从记忆中的设定与约定：\n")
-
+	var repoFiles []FileItem
+	var wsFiles []FileItem
+	hasManagedIndex := false
 	for _, f := range loaded {
-		sourceLabel := "工作区"
-		if f.Source == "global" {
-			sourceLabel = "全局"
+		if f.Source == "repo" || f.Kind == "repo" {
+			repoFiles = append(repoFiles, f)
+		} else {
+			wsFiles = append(wsFiles, f)
+			if f.Kind == "index" && strings.Contains(f.Content, IndexStartMarker) {
+				hasManagedIndex = true
+			}
 		}
-		sb.WriteString(fmt.Sprintf("\n### [%s] %s\n\n", sourceLabel, f.Name))
-		sb.WriteString(strings.TrimSpace(f.Content))
-		sb.WriteString("\n")
+	}
+
+	var sb strings.Builder
+	if len(repoFiles) > 0 {
+		sb.WriteString("\n\n## 项目契约 (AGENTS.md)\n\n")
+		sb.WriteString("以下为当前仓库根目录的只读协作契约（团队共享，不可用记忆工具修改）：\n")
+		for _, f := range repoFiles {
+			sb.WriteString("\n")
+			sb.WriteString(strings.TrimSpace(f.Content))
+			sb.WriteString("\n")
+		}
+	}
+
+	if len(wsFiles) > 0 || len(topics) > 0 {
+		sb.WriteString("\n\n## 工作区记忆 (Workspace Memory)\n\n")
+		sb.WriteString("以下为当前工作区私有长期记忆，作为指导上下文。请在回复时遵从其中的约定：\n")
+		for _, f := range wsFiles {
+			sb.WriteString(fmt.Sprintf("\n### [工作区] %s\n\n", f.Name))
+			sb.WriteString(strings.TrimSpace(f.Content))
+			sb.WriteString("\n")
+		}
+		if len(topics) > 0 && !hasManagedIndex {
+			sb.WriteString("\n### 专题索引（按需使用 memory_read / memory_search 读取）\n\n")
+			for _, t := range topics {
+				slug := strings.TrimSuffix(strings.TrimPrefix(t.Name, "topics/"), ".md")
+				line := fmt.Sprintf("- `%s`", slug)
+				if t.Type != "" {
+					line += fmt.Sprintf(" (%s)", t.Type)
+				}
+				if t.Summary != "" {
+					line += ": " + t.Summary
+				}
+				if len(t.Paths) > 0 {
+					line += " [paths: " + strings.Join(t.Paths, ", ") + "]"
+				}
+				if t.Stale {
+					line += " [待复核]"
+				}
+				sb.WriteString(line + "\n")
+			}
+		}
 	}
 
 	return sb.String()

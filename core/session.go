@@ -85,8 +85,7 @@ type session struct {
 	ctxWriter        *contextlog.LogWriter
 
 	// ── L3 记忆文件（docs/session-persistence-decisions.md §8）────────
-	globalMemoryDir string
-	memResult       *memory.MemoryResult
+	memResult *memory.MemoryResult
 }
 
 // pendingWorkspace = 一个已受理、尚未应答的工作区请求。
@@ -98,7 +97,7 @@ type pendingWorkspace struct {
 
 func newSession(seed int64, speed float64, dropSeq int, dropBlockEnd bool,
 	wsDelayMs int, burst bool, resumeID, sessionID, workspace string,
-	contextTokens int, failSummarize bool, globalMemory string,
+	contextTokens int, failSummarize bool,
 	protocolVer int, capsList []string,
 	in <-chan wire.StampedLine, stc *atomic.Int32,
 	log func(string, ...any)) *session {
@@ -119,7 +118,6 @@ func newSession(seed int64, speed float64, dropSeq int, dropBlockEnd bool,
 		failSummarize:    failSummarize,
 		sessionID:        sessionID,
 		resumeID:         resumeID,
-		globalMemoryDir:  globalMemory,
 	}
 	if s.sessionID == "" {
 		s.sessionID = "s-live-1"
@@ -176,9 +174,6 @@ func newSession(seed int64, speed float64, dropSeq int, dropBlockEnd bool,
 		s.ensureCtxWriter()
 	}
 
-	if s.globalMemoryDir == "" {
-		s.globalMemoryDir = memory.DefaultGlobalDir()
-	}
 	s.loadMemories()
 
 	return s
@@ -188,14 +183,22 @@ func (s *session) loadMemories() {
 	if s.cwd == "" {
 		return
 	}
-	wsMemDir := filepath.Join(s.cwd, ".ecdi", "memory")
-	res, err := memory.Load(s.globalMemoryDir, wsMemDir, s.contextLimit)
+	res, err := memory.Load(s.cwd, s.contextLimit)
 	if err != nil {
 		s.log("failed to load memories: %v", err)
 		return
 	}
 	s.memResult = res
-	s.log("loaded memories: %d loaded, %d skipped", len(res.LoadedFiles), len(res.SkippedFiles))
+	s.log("loaded memories: %d loaded, %d skipped, %d topics",
+		len(res.LoadedFiles), len(res.SkippedFiles), len(res.Topics))
+}
+
+func (s *session) emitMemories() {
+	items := []memory.FileItem{}
+	if s.memResult != nil && len(s.memResult.Files) > 0 {
+		items = s.memResult.Files
+	}
+	s.emit(map[string]any{"t": "memories", "items": items})
 }
 
 func (s *session) ensureCtxWriter() *contextlog.LogWriter {
@@ -687,7 +690,12 @@ func (s *session) completeWorkspace() {
 		s.ctxWriter = nil
 	}
 	s.log("workspace switched: %s", s.cwd)
+	oldHad := s.memResult != nil && len(s.memResult.Files) > 0
 	s.loadMemories()
+	newHas := s.memResult != nil && len(s.memResult.Files) > 0
+	if oldHad || newHas {
+		s.emitMemories()
+	}
 	s.emit(map[string]any{"t": "workspace", "request_id": pw.requestID,
 		"ok": true, "path": pw.resolved})
 }

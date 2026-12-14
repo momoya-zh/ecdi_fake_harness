@@ -2758,44 +2758,59 @@ void HarnessApp::RebuildMemoryList() {
     }
     if (!hasMemories) return;
 
+    constexpr int kMemRowH = 22;
+    constexpr int kMemRowGap = 4;
+
     for (const auto& m : s->memories) {
-        auto row = std::make_unique<ECDI::Panel>();
-        row->SetSize(176, 18);
-        row->SetLayout(std::make_unique<ECDI::HorizontalLayout>(4, false, 0));
-        auto nameLbl = std::make_unique<ECDI::Label>(m.name);
-        nameLbl->SetFont(harness::SansFont(harness::kFontMicro));
-        nameLbl->SetSize(107, 18);
-        nameLbl->SetStretch(1);
-        if (m.skipped) {
-            nameLbl->SetTextColor(kWarn);
-        } else {
-            nameLbl->SetTextColor(kDarkInk);
-        }
-        row->AddChild(std::move(nameLbl));
-
-        std::string metaStr;
-        if (m.skipped) {
-            metaStr = "[超限跳过]";
-        } else {
-            if (m.bytes >= 1024) {
-                char buf[32];
-                std::snprintf(buf, sizeof(buf), "%.1f KB", static_cast<double>(m.bytes) / 1024.0);
-                metaStr = buf;
-            } else {
-                metaStr = std::to_string(m.bytes) + " B";
+        std::string label;
+        if (m.kind == "repo") {
+            label = "[契约] " + m.name;
+        } else if (m.kind == "index") {
+            label = "[索引] " + m.name;
+        } else if (m.kind == "topic") {
+            std::string slug = m.name;
+            if (slug.rfind("topics/", 0) == 0) slug = slug.substr(7);
+            if (slug.size() > 3 && slug.substr(slug.size() - 3) == ".md") {
+                slug = slug.substr(0, slug.size() - 3);
             }
+            label = "[专题] " + slug;
+        } else {
+            label = m.name;
         }
-        auto metaLbl = std::make_unique<ECDI::Label>(metaStr);
-        metaLbl->SetFont(harness::MonoFont(12.0f));
-        metaLbl->SetSize(65, 18);
-        metaLbl->SetTextColor(m.skipped ? kWarn : kDarkMuted);
-        row->AddChild(std::move(metaLbl));
 
-        m_hud.memoryList->AddChild(std::move(row));
+        if (m.skipped) {
+            label += " [超限跳过]";
+        } else if (m.stale) {
+            label += " [待复核]";
+        } else if (m.bytes >= 1024) {
+            char buf[32];
+            std::snprintf(buf, sizeof(buf), "  %.1f KB", static_cast<double>(m.bytes) / 1024.0);
+            label += buf;
+        } else if (m.bytes > 0) {
+            label += "  " + std::to_string(m.bytes) + " B";
+        }
+
+        auto btn = std::make_unique<ECDI::Button>(label);
+        btn->SetSize(176, kMemRowH);
+        btn->SetFont(harness::SansFont(harness::kFontMicro));
+        btn->SetTextColor((m.skipped || m.stale) ? kWarn : kDarkInk);
+        btn->SetStyle(ECDI::ButtonStyleOverride{
+            .background = kContentBg,
+            .border = kContentBg,
+            .borderWidth = 0.0f,
+            .cornerRadius = 5.0f,
+            .pressedBackground = kAccentBorder,
+            .hoverBackground = kAccentSoft,
+            .textAlignment = ECDI::TextAlignment::Left});
+        const std::string targetPath = m.relPath;
+        if (!targetPath.empty()) {
+            btn->SetOnClick([this, targetPath] { OpenPreview(targetPath); });
+        }
+        m_hud.memoryList->AddChild(std::move(btn));
     }
 
     const int nMem = static_cast<int>(s->memories.size());
-    const int listH = nMem * 18 + (nMem > 0 ? (nMem - 1) * 4 : 0);
+    const int listH = nMem * kMemRowH + (nMem > 0 ? (nMem - 1) * kMemRowGap : 0);
     if (m_hud.inspMemoryCard) {
         const int cardW = std::max(176, m_hud.inspMemoryCard->GetWidth());
         m_hud.inspMemoryCard->SetSize(cardW, 49 + listH);

@@ -208,7 +208,7 @@ func TestCheckpoint_RejectNonIdleAndInvalidRequests(t *testing.T) {
 
 	sess, err := newSession(
 		llmConfig{BaseURL: "http://127.0.0.1:9", Model: "test-model", Key: "k"},
-		nil, nil, "", "s-cp-req", ws, "", false, agentOpts{}, "", 0,
+		nil, nil, "", "s-cp-req", ws, false, agentOpts{}, "", 0,
 		permConfig{mode: permissionAsk},
 		lines, &stc, func(string, ...any) {}, col)
 	if err != nil {
@@ -425,7 +425,7 @@ func TestCheckpoint_WorkspaceSwitchClearsOnlyOnDifferentDir(t *testing.T) {
 
 	sess, err := newSession(
 		llmConfig{BaseURL: "http://127.0.0.1:9", Model: "test-model", Key: "k"},
-		nil, nil, "", "s-ws-cp", ws1, "", false, agentOpts{}, "", 0,
+		nil, nil, "", "s-ws-cp", ws1, false, agentOpts{}, "", 0,
 		permConfig{mode: permissionAsk},
 		lines, &stc, func(string, ...any) {}, col)
 	if err != nil {

@@ -328,7 +328,23 @@ func (cs *checkpointStore) commitTurn() (*turnCheckpoint, []checkpointSkippedFil
 		}
 		curData, rerr := os.ReadFile(snap.absPath)
 		if rerr != nil {
-			fd.Diff = fmt.Sprintf("（无法读取变更后文件：%v）", rerr)
+			if os.IsNotExist(rerr) && snap.existed {
+				fd.Status = "deleted"
+				if snap.binary {
+					fd.Binary = true
+					fd.Diff = "（已删除二进制文件）"
+				} else {
+					body, _, removed := unifiedDiffWithStats(string(snap.data), "")
+					fd.Removed = removed
+					if body != "" {
+						fd.Diff = fmt.Sprintf("--- a/%s\n+++ /dev/null\n%s", snap.relPath, body)
+					} else {
+						fd.Diff = "（已删除空文件）"
+					}
+				}
+			} else {
+				fd.Diff = fmt.Sprintf("（无法读取变更后文件：%v）", rerr)
+			}
 		} else {
 			sum := sha256.Sum256(curData)
 			mf.PostHash = hex.EncodeToString(sum[:])

@@ -265,6 +265,8 @@ func askDetail(name string, args map[string]any, root string, mcpRef *mcpToolRef
 		return runCommandDetail(args, root)
 	case "web_fetch":
 		return webFetchDetail(args)
+	case "memory_save", "memory_delete":
+		return memoryAskDetail(name, args, root)
 	}
 	// MCP 工具自 2026-11-06 起带 detail（判别值 "mcp"，见 mcpAskDetail）。走到
 	// 这里 = 名字带 mcp__ 前缀却在 hub 里查不到——理论不可达（表里没有就轮不到

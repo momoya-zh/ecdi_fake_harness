@@ -51,7 +51,6 @@ func main() {
 	workspace := flag.String("workspace", "", "初始工作区根目录（缺省为当前进程 cwd）")
 	contextTokens := flag.Int("context", 0, "上下文容量分母（token 数；0 = 不发 hello.context）")
 	failSummarize := flag.Bool("fail-summarize", false, "测试注入：强制模拟摘要压缩失败（用于负对照验证）")
-	globalMemory := flag.String("global-memory", "", "全局记忆目录（缺省为 exe 同级 data/memory）")
 	// ★ --protocol / --caps（2026-11-07，regress 2d-b）：hello 声明旋钮，只改 hello
 	//   里这两个字段，剧本行为不变。默认值 = 历史基线（3 + tools,ask,workspace）⇒
 	//   既有跑法逐字节不变。存在理由：2026-11-06 的「选择文件夹死钮」（AppHud 的
@@ -79,7 +78,7 @@ func main() {
 	}
 
 	s := newSession(*seed, *speed, *dropSeq, *dropBlockEnd, *wsDelay, *burst,
-		*resumeID, *sessionID, *workspace, *contextTokens, *failSummarize, *globalMemory,
+		*resumeID, *sessionID, *workspace, *contextTokens, *failSummarize,
 		*protocolVer, caps, lines, &curState, logf)
 	if err := s.run(); err != nil {
 		logf("fatal: %v", err)

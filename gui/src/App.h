@@ -910,7 +910,13 @@ private:
 
     struct MemoryFileItem {
         std::string name;
-        std::string source;       // "global" 或 "workspace"
+        std::string relPath;      // 相对工作区路径（用于点击打开预览）
+        std::string source;       // "repo" 或 "workspace"
+        std::string kind;         // "repo" | "index" | "legacy" | "topic"
+        std::string type;         // preference | decision | pitfall | project_fact
+        std::string summary;
+        bool readonly = false;
+        bool stale = false;
         long long bytes = 0;
         int tokens = 0;
         bool skipped = false;
@@ -1619,6 +1625,7 @@ private:
     // ── ★★ P3.6（协议 v4）：模型热切换 ─────────────────────────
     void RebuildModelList();            // 检查器模型卡片行重建（tick 执行）
     void RebuildMemoryList();           // 检查器记忆卡片行重建（L3 记忆文件）
+    void ApplyMemoryItems(const json::Value& items); // 解析 hello.memories / t:"memories" 列表
     void RebuildSettingsProviderList(); // 设置面板提供商行重建（编辑目标选择）
     void RebuildSettingsModelList();    // 设置面板模型子列表重建（编辑目标那一家）
     void OnSettingsDeleteModel();       // 删除 m_editingModelName 那个模型（至少留一个）

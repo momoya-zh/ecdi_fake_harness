@@ -1108,30 +1108,12 @@ void HarnessApp::RouteLastMessage() {
                 m_sess->ctxCapacity = static_cast<int>(ctx->number);
             }
         }
-        // ★★ L3（2026-10-28）：记忆文件列表反序列化（唯一权威来源自 core）
+        // ★★ L3（2026-10-28 / 2026-12-14）：记忆文件列表反序列化（唯一权威来源自 core）
+        m_sess->memories.clear();
         if (const json::Value* mems = msg.Find("memories"); mems && mems->IsArray()) {
-            m_sess->memories.clear();
-            for (const auto& item : mems->array) {
-                if (!item.IsObject()) continue;
-                MemoryFileItem f;
-                f.name = item.GetString("name");
-                f.source = item.GetString("source");
-                if (const json::Value* b = item.Find("bytes"); b && b->IsNumber()) {
-                    f.bytes = static_cast<long long>(b->number);
-                }
-                if (const json::Value* tk = item.Find("tokens"); tk && tk->IsNumber()) {
-                    f.tokens = static_cast<int>(tk->number);
-                }
-                if (const json::Value* sk = item.Find("skipped"); sk && sk->IsBool()) {
-                    f.skipped = sk->boolean;
-                }
-                f.skipReason = item.GetString("skip_reason");
-                if (!f.name.empty()) {
-                    m_sess->memories.push_back(std::move(f));
-                }
-            }
-            RebuildMemoryList();
+            ApplyMemoryItems(*mems);
         }
+        RebuildMemoryList();
         // ★★ 2026-11-06：MCP 启动期状态（协议 §3.1 可选 `mcp`）。
         //   ★ 只有字段在场才置 has=true；缺字段 ≠ 0 个服务（那是"没配/未启用"，
         //     副标与卡片都不该出现）。旧 core 不认这个字段是本仓要支持的形态。
@@ -1447,6 +1429,16 @@ void HarnessApp::RouteLastMessage() {
         HandleJobMessage(msg);
         return;
     }
+    if (t == "memories") {
+        m_sess->memories.clear();
+        if (const json::Value* items = msg.Find("items"); items && items->IsArray()) {
+            ApplyMemoryItems(*items);
+        }
+        RebuildMemoryList();
+        m_hudDirty = true;
+        RequestRepaint();
+        return;
+    }
     if (t == "mcp") {
         // ★★ 协议 v6 §3.14（2026-11-07）：MCP 状态权威覆盖（respawn 重注册 /
         //   list_changed 重拉 / 工作区重发现）。语义 = 「当前状态」，以它覆盖
@@ -1688,4 +1680,37 @@ void HarnessApp::SyncSessionMeta(Session& session) {
     if (!session.modelName.empty()) session.meta.modelName = session.modelName;
     std::string err;
     SessionStore::SaveMetaAtomic(session.workspacePath, session.meta, err);
+}
+
+void HarnessApp::ApplyMemoryItems(const json::Value& items) {
+    if (!m_sess || !items.IsArray()) return;
+    for (const auto& item : items.array) {
+        if (!item.IsObject()) continue;
+        MemoryFileItem f;
+        f.name = item.GetString("name");
+        f.relPath = item.GetString("rel_path");
+        f.source = item.GetString("source");
+        f.kind = item.GetString("kind");
+        f.type = item.GetString("type");
+        f.summary = item.GetString("summary");
+        if (const json::Value* ro = item.Find("readonly"); ro && ro->IsBool()) {
+            f.readonly = ro->boolean;
+        }
+        if (const json::Value* st = item.Find("stale"); st && st->IsBool()) {
+            f.stale = st->boolean;
+        }
+        if (const json::Value* b = item.Find("bytes"); b && b->IsNumber()) {
+            f.bytes = static_cast<long long>(b->number);
+        }
+        if (const json::Value* tk = item.Find("tokens"); tk && tk->IsNumber()) {
+            f.tokens = static_cast<int>(tk->number);
+        }
+        if (const json::Value* sk = item.Find("skipped"); sk && sk->IsBool()) {
+            f.skipped = sk->boolean;
+        }
+        f.skipReason = item.GetString("skip_reason");
+        if (!f.name.empty()) {
+            m_sess->memories.push_back(std::move(f));
+        }
+    }
 }

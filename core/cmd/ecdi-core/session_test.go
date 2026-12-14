@@ -130,7 +130,7 @@ func newTestSessionCfg(t *testing.T, cfg llmConfig, allowTools, wsRoot string) (
 
 	sess, err := newSession(
 		cfg,
-		strings.Split(allowTools, ","), nil, "", "s-test-1", "", "", false, agentOpts{},
+		strings.Split(allowTools, ","), nil, "", "s-test-1", "", false, agentOpts{},
 		"", 0, permConfig{},
 		lines, &stc,
 		func(string, ...any) {}, col)
@@ -160,7 +160,7 @@ func newTestSessionAgents(t *testing.T, serverURL, wsRoot string, ag agentOpts) 
 
 	sess, err := newSession(
 		llmConfig{BaseURL: serverURL, Model: "test-model", Key: "test-key-123"},
-		[]string{"read_file", "list_dir", "grep"}, nil, "", "s-test-1", "", "", false, ag,
+		[]string{"read_file", "list_dir", "grep"}, nil, "", "s-test-1", "", false, ag,
 		"", 0, permConfig{},
 		lines, &stc, func(string, ...any) {}, col)
 	if err != nil {
@@ -518,8 +518,8 @@ func TestLoopE2E_FullChain(t *testing.T) {
 	// ★ 2026-11-19：9 → 10（新增只读工具 find_files）；2026-12-05：10 → 11
 	//   （新增 todo_write）；2026-12-08：11 → 12（ask_user）；2026-12-09：12 → 13（web_fetch）；
 	//   2026-12-11：13 → 14（read_image）。
-	if len(req1.Tools) != 14 {
-		t.Fatalf("tools 定义应 14 件，got %d", len(req1.Tools))
+	if len(req1.Tools) != 18 {
+		t.Fatalf("tools 定义应 18 件，got %d", len(req1.Tools))
 	}
 	if req1.Model != "test-model" {
 		t.Fatalf("model = %q", req1.Model)
@@ -1223,7 +1223,7 @@ func TestMemory_LoadingAndPromptInjection(t *testing.T) {
 
 	sess, err := newSession(
 		llmConfig{BaseURL: "http://127.0.0.1:9", Model: "test-model", Key: "k", Context: 10000},
-		nil, nil, "", "s-test-mem-1", tmpDir, "", false, agentOpts{}, "", 0, permConfig{}, lines, &stc,
+		nil, nil, "", "s-test-mem-1", tmpDir, false, agentOpts{}, "", 0, permConfig{}, lines, &stc,
 		func(string, ...any) {}, col)
 	if err != nil {
 		t.Fatalf("newSession: %v", err)
@@ -1254,7 +1254,7 @@ func TestMemory_LoadingAndPromptInjection(t *testing.T) {
 		t.Fatalf("first msg must be system: %v", reqMsgs)
 	}
 	sysContent := reqMsgs[0].Content
-	if !strings.Contains(sysContent, "## 记忆 (Memory)") || !strings.Contains(sysContent, "Always reply in poem") {
+	if !strings.Contains(sysContent, "## 工作区记忆 (Workspace Memory)") || !strings.Contains(sysContent, "Always reply in poem") {
 		t.Fatalf("system prompt does not contain memory section: %s", sysContent)
 	}
 }
@@ -1277,7 +1277,7 @@ func TestMemory_ResumeNotice(t *testing.T) {
 
 	sess, err := newSession(
 		llmConfig{BaseURL: "http://127.0.0.1:9", Model: "test-model", Key: "k"},
-		nil, nil, "s-resume-1", "s-resume-1", tmpDir, "", false, agentOpts{}, "", 0, permConfig{}, lines, &stc,
+		nil, nil, "s-resume-1", "s-resume-1", tmpDir, false, agentOpts{}, "", 0, permConfig{}, lines, &stc,
 		func(string, ...any) {}, col)
 	if err != nil {
 		t.Fatalf("newSession: %v", err)
@@ -1331,10 +1331,10 @@ func TestMemory_DiscoverabilityAndLiveReload(t *testing.T) {
 	}
 	req0 := string(recorded[0])
 	req1 := string(recorded[1])
-	if !strings.Contains(req0, ".ecdi/memory/*.md") {
-		t.Fatalf("first request system prompt should mention .ecdi/memory/*.md even when memory dir is empty: %s", req0)
+	if !strings.Contains(req0, ".ecdi/memory/") {
+		t.Fatalf("first request system prompt should mention .ecdi/memory/ even when memory dir is empty: %s", req0)
 	}
-	if !strings.Contains(req1, "## 记忆 (Memory)") || !strings.Contains(req1, "Remember: code-pin-8848") {
+	if !strings.Contains(req1, "## 工作区记忆 (Workspace Memory)") || !strings.Contains(req1, "Remember: code-pin-8848") {
 		t.Fatalf("second request in the same turn should immediately include reloaded memory after write_file: %s", req1)
 	}
 }

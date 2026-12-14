@@ -71,7 +71,6 @@ func main() {
 	resumeID := flag.String("resume", "", "恢复会话 ID（从 .ecdi/sessions/<id> 续接）")
 	sessionID := flag.String("session", "", "会话 ID（缺省为 s-real-1）")
 	failSummarize := flag.Bool("fail-summarize", false, "测试注入：模拟摘要压缩失败")
-	globalMemory := flag.String("global-memory", "", "全局记忆目录（缺省为 exe 同级 data/memory）")
 	// ── 协议 v5：子代理（docs/subagent-v5-plan.md）────────────────────
 	// ★ 默认**关**（方案原文，且「既有路径逐位不变」是本项目回归基线的前提）。
 	//   开启后：hello.caps 增 "agents"、根代理的工具表多一个 `task`。
@@ -329,7 +328,7 @@ func main() {
 
 	s, err := newSessionWithOrch(
 		primaryCfg,
-		strings.Split(*allowTools, ","), providerEnv, *resumeID, *sessionID, *workspace, *globalMemory, *failSummarize,
+		strings.Split(*allowTools, ","), providerEnv, *resumeID, *sessionID, *workspace, *failSummarize,
 		agentOpts{on: *agents, maxParallel: *maxAgents, maxTurns: *agentMaxTurns, timeout: *agentTimeout},
 		*mcpConfig, *mcpTimeout,
 		permConfig{mode: *permissionMode, autoReadOnlyCmds: *autoReadOnlyCmds},
