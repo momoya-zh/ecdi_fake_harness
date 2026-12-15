@@ -148,3 +148,112 @@ func TestSession_WorkspaceMCPRediscovery(t *testing.T) {
 		t.Fatal("应有「外部工具已清空」system 通知")
 	}
 }
+
+func TestSession_MCPReload(t *testing.T) {
+	ws := t.TempDir()
+	sess, col, _, _ := newTestSessionCfg(t,
+		llmConfig{BaseURL: "http://127.0.0.1:1", Model: "m"}, "read_file", ws)
+	defer func() {
+		if sess.mcp != nil {
+			sess.mcp.Close()
+		}
+	}()
+
+	mcpLines := func() []map[string]any {
+		var out []map[string]any
+		for _, l := range collectorLinesOf(col) {
+			var m map[string]any
+			if json.Unmarshal([]byte(l), &m) != nil {
+				continue
+			}
+			if m["t"] == "mcp" {
+				out = append(out, m)
+			}
+		}
+		return out
+	}
+
+	// 1. running 态拒绝 mcp_reload
+	sess.handleMCPReload(wire.GuiMsg{T: "mcp_reload", ID: "r0"}, wire.StateRunning)
+	sawErr := false
+	for _, l := range collectorLinesOf(col) {
+		var m map[string]any
+		if json.Unmarshal([]byte(l), &m) == nil && m["t"] == "error" {
+			sawErr = true
+		}
+	}
+	if !sawErr {
+		t.Fatal("running 态收到 mcp_reload 应返回 error")
+	}
+	if got := mcpLines(); len(got) != 0 {
+		t.Fatalf("running 态拒绝时不得发 t:\"mcp\"，got %d", len(got))
+	}
+
+	// 2. 写入 .ecdi/mcp.json 后 idle 重载 → 注册 6 工具
+	ecdiDir := filepath.Join(ws, ".ecdi")
+	if err := os.MkdirAll(ecdiDir, 0o755); err != nil {
+		t.Fatalf("mkdir .ecdi: %v", err)
+	}
+	cfgPath := filepath.Join(ecdiDir, "mcp.json")
+	writeCfg := func(disabled bool) {
+		t.Helper()
+		cfg := map[string]any{"mcpServers": map[string]any{
+			"mock": map[string]any{
+				"command":  os.Args[0],
+				"args":     []string{"-test.run=TestHelperMCPMock", "--"},
+				"env":      map[string]string{"GO_WANT_HELPER_MCP": "1"},
+				"disabled": disabled,
+			},
+		}}
+		b, err := json.Marshal(cfg)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		if err := os.WriteFile(cfgPath, b, 0o644); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+	}
+
+	writeCfg(false)
+	sess.handleMCPReload(wire.GuiMsg{T: "mcp_reload", ID: "r1"}, wire.StateIdle)
+	got := mcpLines()
+	if len(got) != 1 {
+		t.Fatalf("重载后应有 1 条 t:\"mcp\"，got %d", len(got))
+	}
+	if got[0]["source"] != "workspace" {
+		t.Fatalf("source 应为 workspace，got %v", got[0]["source"])
+	}
+	if svcs, _ := got[0]["services"].([]any); len(svcs) != 1 {
+		t.Fatalf("services 应为 1 个，got %v", got[0]["services"])
+	}
+	if len(sess.mcp.ToolDefs()) == 0 {
+		t.Fatal("重载后 ToolDefs 应非空")
+	}
+
+	// 3. 改为 disabled: true → disabled=1, ToolDefs 清空
+	writeCfg(true)
+	sess.handleMCPReload(wire.GuiMsg{T: "mcp_reload", ID: "r2"}, wire.StateIdle)
+	got = mcpLines()
+	if len(got) != 2 {
+		t.Fatalf("第二次重载后应累计 2 条 t:\"mcp\"，got %d", len(got))
+	}
+	if got[1]["disabled"] != float64(1) {
+		t.Fatalf("disabled 应为 1，got %v", got[1]["disabled"])
+	}
+	if len(sess.mcp.ToolDefs()) != 0 {
+		t.Fatalf("全部禁用后 ToolDefs 应为空，got %d", len(sess.mcp.ToolDefs()))
+	}
+
+	// 4. 删除配置文件 → 空载荷 t:"mcp"
+	if err := os.Remove(cfgPath); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+	sess.handleMCPReload(wire.GuiMsg{T: "mcp_reload", ID: "r3"}, wire.StateIdle)
+	got = mcpLines()
+	if len(got) != 3 {
+		t.Fatalf("第三次重载后应累计 3 条 t:\"mcp\"，got %d", len(got))
+	}
+	if got[2]["source"] != nil || got[2]["config"] != nil || got[2]["problem"] != nil {
+		t.Fatalf("删除配置后应为空载荷 t:\"mcp\"，got %v", got[2])
+	}
+}

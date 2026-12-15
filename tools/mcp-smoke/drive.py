@@ -842,6 +842,64 @@ def arm_h(core, tmp):
     check("H/stderr: 两次状态更新记录", err.count("status update") >= 2, err[:200])
 
 
+def arm_i(core, tmp):
+    """mcp_reload 热重载（协议 §4 / §3.14）：空工作区写入 .ecdi/mcp.json 后重载、调用、再清空。"""
+    ws = tmp / "ws-i-reload"
+    ecdi_dir = ws / ".ecdi"
+    appdata = tmp / "ws-i-appdata"
+    for d in (ws, ecdi_dir, appdata):
+        d.mkdir(parents=True, exist_ok=True)
+    cfg_path = ecdi_dir / "mcp.json"
+    if cfg_path.exists():
+        cfg_path.unlink()
+
+    llm_i = FakeLLM(script=[("mcp__mock__git_status", {"short": True}), None])
+    srv_i = ThreadingHTTPServer(("127.0.0.1", 0), llm_i.handler())
+    port_i = srv_i.server_address[1]
+    threading.Thread(target=srv_i.serve_forever, daemon=True).start()
+    c = CoreProc(core, None, "http://127.0.0.1:%d/v1" % port_i, "s-smoke-mcp-reload",
+                 ws=ws, extra_env={"APPDATA": str(appdata)})
+    try:
+        hello = wait_for(c, lambda m: m.get("t") == "hello", 10)
+        check("I/hello 到达", hello is not None)
+        check("I/hello 无 mcp 字段", hello is not None and "mcp" not in hello, sorted((hello or {}).keys()))
+        c.send({"t": "hello", "seq": 0})
+
+        cfg_path.write_text(json.dumps({"mcpServers": {
+            "mock": {"command": sys.executable, "args": [str(SERVER)]}
+        }}), encoding="utf-8")
+        c.send({"t": "mcp_reload", "seq": 1, "id": "r1"})
+        m1 = wait_for(c, lambda m: m.get("t") == "mcp", 15)
+        check("I/mcp_reload 后收到 t:\"mcp\"（source=workspace）",
+              m1 is not None and m1.get("source") == "workspace", m1)
+        svcs = (m1 or {}).get("services") or []
+        check("I/services 含 mock", len(svcs) == 1 and svcs[0].get("name") == "mock", svcs)
+
+        c.send({"t": "prompt", "seq": 2, "text": "查一下 git 状态", "client_id": "smoke-i1"})
+        ask = wait_for(c, lambda m: m.get("t") == "ask", 20)
+        check("I/重载后工具过 ask 门", ask is not None)
+        if ask:
+            c.send({"t": "answer", "seq": 3, "id": ask.get("id"), "choice": "allow"})
+        tr = wait_for(c, lambda m: m.get("t") == "block_start" and m.get("kind") == "tool_result", 15)
+        check("I/tool_result 成功返回", tr is not None)
+        idle = wait_for(c, lambda m: m.get("t") == "state" and m.get("value") == "idle", 20)
+        check("I/收尾 idle", idle is not None)
+
+        cfg_path.unlink()
+        c.send({"t": "mcp_reload", "seq": 4, "id": "r2"})
+        m2 = wait_for(c, lambda m: m.get("t") == "mcp", 15)
+        check("I/删除配置并 mcp_reload 后收到空载荷 t:\"mcp\"",
+              m2 is not None and m2.get("services") == [] and "source" not in m2, m2)
+
+        c.send({"t": "bye", "seq": 5})
+        bye = wait_for(c, lambda m: m.get("t") == "bye", 10)
+        code = c.p.wait(timeout=10)
+        check("I/bye 退出码 0", bye is not None and code == 0, code)
+    finally:
+        c.kill_tree()
+        srv_i.shutdown()
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--core", default=str(ROOT / "core" / "bin" / "ecdi-core.exe"))
@@ -897,6 +955,7 @@ def main():
         arm_f(core, port_f)
         arm_g(core, port_g, http_base_g, http_state_g)
         arm_h(core, SMOKE)
+        arm_i(core, SMOKE)
     finally:
         srv.shutdown()
         srv_f.shutdown()

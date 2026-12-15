@@ -254,6 +254,11 @@ void HarnessApp::OnReplayTick() {
         RefreshOrchControls();
         RebuildSettingsOrchModelList();
     }
+    if (m_mcpListDirty) {
+        m_mcpListDirty = false;
+        RebuildSettingsMcpList();
+        RefreshMcpControls();
+    }
     if (m_thinkingPopupDirty) {
         m_thinkingPopupDirty = false;
         if (m_thinkingPopupOpen) {
@@ -466,6 +471,7 @@ void HarnessApp::OnReplayTick() {
                 // ★ 2026-11-06：MCP 产品面可见性。同步组——hello.mcp 在 settle
                 //   前已解析完，卡片/副标/失败行都是终态。
                 {&CliOptions::mcpProbe, &ProbeState::mcpProbeDone, &HarnessApp::RunMcpProbe},
+                {&CliOptions::mcpMgrProbe, &ProbeState::mcpMgrProbeDone, &HarnessApp::RunMcpMgrProbe},
                 // ★★ 2026-11-06：回合级折叠。同步组——折叠发生在 `state:idle`，
                 //   而回放收尾时夹具末尾就是 idle ⇒ settle 那一刻已是折叠态。
                 //   ★ 它必须排在所有"数行"的探针**之后**：本探针会做一次展开↔折叠
@@ -1140,6 +1146,7 @@ void HarnessApp::RouteLastMessage() {
         MaybeStartWorkspaceSync();
         SendPendingModelSwitchIfIdle();
         SendPendingModeSwitchIfIdle();   // ★ v7：排队的权限模式切换在 idle 兑现
+        SendPendingMcpReloadIfIdle();
         return;
     }
     if (t == "state") {
@@ -1155,6 +1162,7 @@ void HarnessApp::RouteLastMessage() {
             MaybeStartWorkspaceSync();
             SendPendingModelSwitchIfIdle();   // ★ P3.6：排队的模型切换在 idle 兑现
             SendPendingModeSwitchIfIdle();    // ★ v7：排队的权限模式切换同理
+            SendPendingMcpReloadIfIdle();
             // ★★ 2026-11-06（回合级折叠）：**回答结束**就是这里——core 报 idle，
             //   这一回合的结论已经落地。此刻把过程行收成一条摘要。
             //   ★ 为什么挂 `state:idle` 而不是 `block_end`：一个回合有多个 block，
@@ -1466,6 +1474,9 @@ void HarnessApp::RouteLastMessage() {
             m_sess->mcp = McpStatus{};   // 收卡（has=false ⇒ 副标/卡片整段消失）
         }
         RebuildMcpCard();
+        if (m_settingsVisible && m_settingsTab == 2) {
+            m_mcpListDirty = true;
+        }
         m_hudDirty = true;
         return;
     }

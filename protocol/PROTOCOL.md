@@ -674,6 +674,7 @@ core **实际会发**的东西，不能靠 GUI 拿本地配置猜——编排器
 | `model` | `id`、`provider`、`model?`、`context?`、`maxOutput?`、`thinkingStyle?`、`thinkingEffort?`、`role?` | ★ **v4**：请求切换提供商/模型（仅 `idle` 时合法；GUI 在 running/waiting 时**排队**，`idle` 后才发——「等上一个完整输出完」在 GUI 侧兑现）。`provider` = 提供商 id；`model`/`context`/`maxOutput` 可选。★ 2026-11-21：`thinkingStyle`/`thinkingEffort` 可选，**空串 = 清零**（见 §3.11「三态」）。★ 2026-12：`role` 可选 ∈ `planner` / `executor`（缺省 = planner），决定这次切换落在哪个编排角色上；`executor` 仅在编排器启用时合法，否则 `ok:false`（见 §3.11「`role`」）。**cap：core 必须声明 `"model"`**，未声明的 core 收到此消息按 I5 忽略并记录 |
 | `mode` | `id`、`mode` | ★ **v7**：请求切换权限模式（仅 `idle` 时合法；GUI 排队，规则同 `model`）。`mode` ∈ `plan` / `ask` / `edit` / `auto`；未知值或前置条件不满足（如 `auto` 缺 L1 沙盒）由 core 回 `ok:false`（§3.15），**不是**拒连。**cap：core 必须声明 `"permission"`**，未声明的 core 收到此消息按 I5 忽略并记录 |
 | `checkpoint` | `id`、`action`、`turn`、`force?` | ★ **v7 增补**：请求回合级文件回退（仅 `idle` 时合法）。`action:"rollback"`，`turn` 为目标回合号（`>= 1`），按栈序倒序撤销第 `turn` 轮及之后所有未撤销回合的 `write_file` / `edit_file` 文件变更（**不含** `run_command` / MCP 副作用，§3.16）。`force:true` 可选：跳过漂移检测、覆盖被外部改动过的文件（仅在用户看过 `drifted` 提示并确认后发）。**cap：core 必须声明 `"checkpoints"`**，未声明的 core 收到此消息按 I5 忽略并记录 |
+| `mcp_reload` | `id?` | 请求 core 按当前工作区/全局配置重新发现并加载 MCP 服务（仅 `idle` 且无未决 `workspace` 请求时受理；core 以权威 `t:"mcp"` 状态消息 + `[MCP]` `system` 块响应） |
 | `bye` | — | GUI 即将关闭，请 core 退出 |
 
 ```json
@@ -827,7 +828,7 @@ GUI 侧对 `prompt` / `cancel` / `workspace` 的按钮使能**只由 `state` 驱
 
 **一句话**：`hello.mcp` 是只读展示数据——会话头给计数、检视栏给明细、失败另发
 `system` 块。它**不改变**工具行为，也不替代 `caps.mcp`。★ 2026-11-07 起，运行期
-状态变化（respawn 重注册 / `list_changed` 重拉 / 工作区重发现）以 `t:"mcp"`（§3.14）
+状态变化（respawn 重注册 / `list_changed` 重拉 / 工作区重发现 / `mcp_reload` 热重载）以 `t:"mcp"`（§3.14）
 **权威覆盖**这份展示：卡片与副标以最近一次收到的（`hello.mcp` 或 `mcp`）为准；
 空载荷收卡。
 

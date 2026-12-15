@@ -157,6 +157,16 @@ bool ProtocolWriter::Mode(const std::string& requestId, const std::string& mode)
     return SendWith(std::move(msg));
 }
 
+bool ProtocolWriter::McpReload(const std::string& requestId) {
+    json::Value msg;
+    msg.type = json::Value::Type::Object;
+    json::Value t; t.type = json::Value::Type::String; t.text = "mcp_reload";
+    json::Value id; id.type = json::Value::Type::String; id.text = requestId;
+    msg.object["t"] = t;
+    msg.object["id"] = id;
+    return SendWith(std::move(msg));
+}
+
 bool ProtocolWriter::CheckpointRollback(const std::string& requestId, int turn, bool force) {
     json::Value msg;
     msg.type = json::Value::Type::Object;

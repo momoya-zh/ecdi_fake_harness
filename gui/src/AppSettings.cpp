@@ -281,6 +281,9 @@ void HarnessApp::LayoutSettingsOverlay() {
     if (m_hud.settingsOrchSv) {
         m_hud.settingsOrchSv->UpdateContentExtent();
     }
+    if (m_hud.settingsMcpSv) {
+        m_hud.settingsMcpSv->UpdateContentExtent();
+    }
 }
 
 void HarnessApp::SetSettingsVisible(bool visible) {
@@ -2591,10 +2594,14 @@ void HarnessApp::ApplySettingsTab() {
     };
     styleTabBtn(m_hud.settingsTabConn, m_settingsTab == 0);
     styleTabBtn(m_hud.settingsTabOrch, m_settingsTab == 1);
+    styleTabBtn(m_hud.settingsTabMcp, m_settingsTab == 2);
     if (m_hud.settingsSv) m_hud.settingsSv->SetVisible(m_settingsTab == 0);
     if (m_hud.settingsOrchSv) m_hud.settingsOrchSv->SetVisible(m_settingsTab == 1);
+    if (m_hud.settingsMcpSv) m_hud.settingsMcpSv->SetVisible(m_settingsTab == 2);
     if (m_hud.settingsSave) {
-        m_hud.settingsSave->SetText(m_settingsTab == 1 ? "保存并应用" : "保存并连接");
+        if (m_settingsTab == 1) m_hud.settingsSave->SetText("保存并应用");
+        else if (m_settingsTab == 2) m_hud.settingsSave->SetText("保存并重载");
+        else m_hud.settingsSave->SetText("保存并连接");
     }
     if (m_hud.settingsPanel && m_hud.settingsPanel->IsVisible()) {
         LayoutSettingsOverlay();
@@ -2602,11 +2609,19 @@ void HarnessApp::ApplySettingsTab() {
         m_hud.settingsPanel->Arrange();
         if (m_hud.settingsSv) m_hud.settingsSv->UpdateContentExtent();
         if (m_hud.settingsOrchSv) m_hud.settingsOrchSv->UpdateContentExtent();
+        if (m_hud.settingsMcpSv) m_hud.settingsMcpSv->UpdateContentExtent();
+    }
+}
+
+void HarnessApp::OpenSettingsPanelOnTab(int tab) {
+    OpenSettingsPanel();
+    if (tab != 0) {
+        SetSettingsTab(tab);
     }
 }
 
 void HarnessApp::SetSettingsTab(int tab) {
-    m_settingsTab = (tab == 1) ? 1 : 0;
+    m_settingsTab = (tab == 1 || tab == 2) ? tab : 0;
     if (m_settingsTab == 1) {
         CacheProviderKeys();
         RefreshOrchControls();
@@ -2614,6 +2629,24 @@ void HarnessApp::SetSettingsTab(int tab) {
         if (m_hud.settingsHint) {
             m_hud.settingsHint->SetText("选择规划模型与执行模型，保存后生效");
             m_hud.settingsHint->SetTextColor(kDarkMuted);
+        }
+    } else if (m_settingsTab == 2) {
+        std::string unavailable;
+        if (m_mcpScope == mcpcfg::McpScope::Workspace &&
+            ActiveMcpScopePath(&unavailable).empty()) {
+            m_mcpScope = mcpcfg::McpScope::Global;
+        }
+        LoadMcpDraftForScope(m_mcpScope);
+        RefreshMcpControls();
+        RebuildSettingsMcpList();
+        if (m_hud.settingsHint) {
+            if (!m_mcpLoadError.empty()) {
+                m_hud.settingsHint->SetText(m_mcpLoadError);
+                m_hud.settingsHint->SetTextColor(kErrorDark);
+            } else {
+                m_hud.settingsHint->SetText("管理工作区或全局 MCP 服务，保存后热重载");
+                m_hud.settingsHint->SetTextColor(kDarkMuted);
+            }
         }
     } else if (m_hud.settingsHint) {
         m_hud.settingsHint->SetText(m_providerKeys.empty()

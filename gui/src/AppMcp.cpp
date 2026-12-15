@@ -75,12 +75,35 @@ void HarnessApp::BuildMcpCard(ECDI::Widget& insp, int rowH) {
     m_hud.inspMcpCard = card.get();
     card->SetVisible(false);   // 有 hello.mcp 时才显形（见 RebuildMcpCard）
     // 算式同「代理」卡：pad12 + 标题 17 + 间距 8 + 列表 + pad12
-    card->SetSize(200, 49 + rowH);
+    card->SetSize(200, 54 + rowH);
     card->SetStyle(ECDI::PanelStyleOverride{
         .background = kContentBg, .cornerRadius = kRadiusCard2,
         .borderWidth = 1.0f, .borderColor = kCardBorder});
     card->SetLayout(std::make_unique<ECDI::VerticalLayout>(8, true, 12));
-    card->AddChild(uikit::Label("MCP", 176, 14, kDarkMuted, harness::kFontMicro));
+
+    auto hdr = std::make_unique<ECDI::Panel>();
+    hdr->SetSize(176, 20);
+    hdr->SetLayout(std::make_unique<ECDI::HorizontalLayout>(4, false, 0));
+    auto titleLbl = uikit::Label("MCP", 120, 18, kDarkMuted, harness::kFontMicro);
+    titleLbl->SetStretch(1);
+    hdr->AddChild(std::move(titleLbl));
+
+    auto manageBtn = std::make_unique<ECDI::Button>("管理");
+    m_hud.inspMcpManageBtn = manageBtn.get();
+    manageBtn->SetTextColor(kDarkMuted);
+    manageBtn->SetFont(harness::SansFont(harness::kFontMicro));
+    manageBtn->SetStyle(ECDI::ButtonStyleOverride{
+        .background = kPanel2,
+        .border = kLine,
+        .borderWidth = 1.0f,
+        .cornerRadius = kRadiusBtn,
+        .pressedBackground = kToolHeaderPressed,
+        .hoverBackground = kToolHeaderHover,
+        .textAlignment = ECDI::TextAlignment::Center});
+    manageBtn->SetSize(44, 18);
+    manageBtn->SetOnClick([this] { OpenSettingsPanelOnTab(2); });
+    hdr->AddChild(std::move(manageBtn));
+    card->AddChild(std::move(hdr));
 
     auto list = std::make_unique<ECDI::Panel>();
     m_hud.mcpList = list.get();
@@ -148,7 +171,7 @@ void HarnessApp::RebuildMcpCard() {
     const int rows = static_cast<int>(m_hud.mcpList->GetChildCount());
     const int listH = rows * kMcpRowH + (rows > 0 ? (rows - 1) * kMcpRowGap : 0);
     const int cardW = std::max(176, m_hud.inspMcpCard->GetWidth());
-    m_hud.inspMcpCard->SetSize(cardW, 49 + listH);
+    m_hud.inspMcpCard->SetSize(cardW, 54 + listH);
     m_hud.mcpList->SetSize(std::max(152, cardW - 24), listH);
     m_hud.inspMcpCard->Arrange();
     SyncInspectorLayout();

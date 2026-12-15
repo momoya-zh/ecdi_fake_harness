@@ -26,6 +26,8 @@ public:
     bool Mode(const std::string& requestId, const std::string& mode);
     // ★ v7 增补（协议 §3.16）：回合级检查点撤销请求（仅 idle）。
     bool CheckpointRollback(const std::string& requestId, int turn, bool force = false);
+    // ★ v6+（协议 §4）：MCP 配置热重载请求（仅 idle）。
+    bool McpReload(const std::string& requestId);
 
     bool Model(const std::string& requestId, const std::string& provider,
                const std::string& model, int context, int maxOutput,

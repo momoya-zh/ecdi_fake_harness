@@ -348,6 +348,7 @@ struct CliOptions {
     //   失败 system 块与模型侧一致」，负对照（demo）断「没有 mcp 字段就一段都
     //   不出现」——见 ProbeMcp.cpp。
     bool mcpProbe = false;             // --mcp-probe：MCP 状态可见性判据
+    bool mcpMgrProbe = false;          // --mcp-mgr-probe：MCP 管理页与配置持久化判据
     // ★★ 2026-11-06：回合级折叠（--fold-probe）。正臂证明"过程行真的从屏上消失
     //   且摘要条在位"，负臂证明"过程行不足时不折"。详见 ProbeFold.cpp。
     bool foldProbe = false;
@@ -380,7 +381,7 @@ struct CliOptions {
                sidebarProbe || answerProbe || themeProbe || historyProbe ||
                workspaceProbe || menuProbe || overlayProbe || resizeProbe || enterProbe ||
                growProbe || valignProbe || hudProbe || legacyPoll || asyncProbe || tableProbe || mdProbe || copyProbe ||
-               agentProbe || proposalProbe || jobProbe || mcpProbe || foldProbe || importProbe || imageProbe ||
+               agentProbe || proposalProbe || jobProbe || mcpProbe || mcpMgrProbe || foldProbe || importProbe || imageProbe ||
                permProbe || todoProbe || clarifyProbe || planProbe || checkpointProbe || orchestratorProbe;
     }
 };

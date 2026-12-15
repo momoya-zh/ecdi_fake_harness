@@ -569,6 +569,8 @@ func (s *session) processLine(sl wire.StampedLine) bool {
 		s.handleModeSwitch(msg, arrived)
 	case "checkpoint":
 		s.handleCheckpoint(msg, arrived)
+	case "mcp_reload":
+		s.handleMCPReload(msg, arrived)
 	case "cancel":
 		s.log("cancel received between turns (state=%s) — ignored", s.st())
 	case "answer":
@@ -1841,6 +1843,7 @@ func (s *session) rebuildMCPHubForWorkspace() {
 		hub.onStatusChange = s.onMCPStatusChange
 		s.mcp = hub
 	}
+	s.toolDefsEstOK = false
 	if s.mcp == nil {
 		return
 	}
@@ -1862,6 +1865,64 @@ func (s *session) rebuildMCPHubForWorkspace() {
 		}
 		s.emitNotice(fmt.Sprintf("[MCP] 工作区已切换：按新工作区重发现（%s：%d 个服务 %d 个工具）",
 			st.Config, len(st.Services), tools), true)
+	}
+	s.emitMCPStatus()
+}
+
+// handleMCPReload：响应 GUI 的 mcp_reload 请求，在 idle 态热重载 MCP 配置并推送最新 t:"mcp"。
+func (s *session) handleMCPReload(msg wire.GuiMsg, arrived wire.State) {
+	s.log("mcp_reload request: id=%q (arrived=%s)", msg.ID, arrived)
+	if arrived != wire.StateIdle {
+		s.emit(map[string]any{"t": "error", "fatal": false,
+			"message": fmt.Sprintf("请求到达时状态是 %s，MCP 重载只在 idle 受理", arrived)})
+		return
+	}
+	if s.pendingWs != nil {
+		s.emit(map[string]any{"t": "error", "fatal": false,
+			"message": "工作区请求未决，暂不可重载 MCP"})
+		return
+	}
+	if !s.mcpAutoDiscovery {
+		s.emitNotice("[MCP] 当前为脚本演示模式，未启用 MCP 重载", false)
+		return
+	}
+	if s.mcp != nil {
+		s.mcp.Close()
+	}
+	hub, err := NewMCPHub(s.mcpConfigPath, s.cwd, s.mcpTimeout)
+	if hub != nil {
+		hub.onStatusChange = s.onMCPStatusChange
+		s.mcp = hub
+	}
+	s.toolDefsEstOK = false
+	s.invalidateUsageBase()
+	if s.mcp == nil {
+		return
+	}
+	st := s.mcp.Status()
+	switch {
+	case err != nil || st.Problem != "":
+		s.emitNotice(fmt.Sprintf("[MCP] 已重载：配置读取失败（%s）：%s",
+			st.Config, st.Problem), false)
+	case len(st.Services) == 0 && len(st.Failed) == 0 && st.Disabled == 0:
+		s.emitNotice("[MCP] 已重载：未发现可用配置，外部工具已清空", true)
+	default:
+		tools := 0
+		for _, svc := range st.Services {
+			tools += svc.Tools
+		}
+		summary := fmt.Sprintf("[MCP] 已重载：%s（%d 个服务 / %d 个工具", st.Config, len(st.Services), tools)
+		if len(st.Failed) > 0 {
+			summary += fmt.Sprintf("，%d 个失败", len(st.Failed))
+		}
+		if st.Disabled > 0 {
+			summary += fmt.Sprintf("，%d 个禁用", st.Disabled)
+		}
+		summary += "）"
+		s.emitNotice(summary, len(st.Failed) == 0)
+		for _, f := range st.Failed {
+			s.emitNotice(fmt.Sprintf("[MCP] 服务 %s 启动失败：%s（本次未启用）", f.Name, f.Error), false)
+		}
 	}
 	s.emitMCPStatus()
 }

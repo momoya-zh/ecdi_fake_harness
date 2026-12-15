@@ -123,6 +123,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
             options.jobProbe = true;        // ★ 协议 v6：后台作业卡片判据
         } else if (arg == L"--mcp-probe") {
             options.mcpProbe = true;        // ★ 2026-11-06：MCP 状态可见性判据
+        } else if (arg == L"--mcp-mgr-probe") {
+            options.mcpMgrProbe = true;     // ★ MCP 管理页与配置持久化判据
         } else if (arg == L"--fold-probe") {
             options.foldProbe = true;       // ★ 2026-11-06：回合级折叠判据
         } else if (arg == L"--overlay-probe") {

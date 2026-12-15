@@ -622,7 +622,7 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildMoreMenuPopup() {
     constexpr int kPadY = 6;
     constexpr int kRowH = 28;
     constexpr int kGapY = 2;
-    constexpr int kItemCount = 6;
+    constexpr int kItemCount = 7;
     constexpr int kPopH = 2 * kPadY + kItemCount * kRowH + (kItemCount - 1) * kGapY;
 
     auto menu = std::make_unique<ECDI::Panel>();
@@ -665,6 +665,8 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildMoreMenuPopup() {
     mkMenuItem("复制全部", "复制全部智能体回答到剪贴板", [this] { CopyAllTranscriptText(); });
     mkMenuItem("设置", "提供商连接设置（识别名 / BaseURL / API Key / 模型）",
                [this] { OpenSettingsPanel(); });
+    mkMenuItem("MCP 服务", "管理工作区与全局 MCP 服务",
+               [this] { OpenSettingsPanelOnTab(2); });
     mkMenuItem("归档", "归档当前会话", [this] {
         if (!m_sess) return;
         for (size_t i = 0; i < m_sessions.size(); ++i) {
@@ -723,9 +725,16 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildSettingsSheet() {
             auto tabOrch = std::make_unique<ECDI::Button>("双模型编排");
             m_hud.settingsTabOrch = tabOrch.get();
             tabOrch->SetFont(harness::SansFont(harness::kFontSmall));
-            tabOrch->SetSize(130, 28);
+            tabOrch->SetSize(120, 28);
             tabOrch->SetOnClick([this] { SetSettingsTab(1); });
             tabBar->AddChild(std::move(tabOrch));
+
+            auto tabMcp = std::make_unique<ECDI::Button>("MCP 服务");
+            m_hud.settingsTabMcp = tabMcp.get();
+            tabMcp->SetFont(harness::SansFont(harness::kFontSmall));
+            tabMcp->SetSize(120, 28);
+            tabMcp->SetOnClick([this] { SetSettingsTab(2); });
+            tabBar->AddChild(std::move(tabMcp));
 
             panel->AddChild(std::move(tabBar));
         }
@@ -1369,6 +1378,332 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildSettingsSheet() {
             panel->AddChild(std::move(orchSv));
         }
 
+        // ── 第三选项卡：MCP 服务（独立 ScrollView）──
+        {
+            auto mcpSv = std::make_unique<ECDI::ScrollView>();
+            m_hud.settingsMcpSv = mcpSv.get();
+            mcpSv->SetSize(520, 400);
+            mcpSv->SetStretch(1);
+            mcpSv->SetScrollStep(28);
+            ApplyCompactScrollBars(*mcpSv);
+            ECDI::Widget* mcpContent = &mcpSv->GetContentView();
+            mcpContent->SetLayout(std::make_unique<ECDI::VerticalLayout>(6, false, 4));
+            mcpSv->SetVisible(false);
+
+            auto addMcpLabel = [&mcpContent](const std::string& text) {
+                auto l = std::make_unique<ECDI::Label>(text);
+                l->SetTextColor(kDarkMuted);
+                l->SetFont(harness::SansFont(harness::kFontSmall));
+                l->SetSize(500, 20);
+                mcpContent->AddChild(std::move(l));
+            };
+            auto addMcpInput = [this, &mcpContent](ECDI::Widget* parent, ECDI::TextBox** slot,
+                                                   bool singleLine, int height) {
+                auto box = std::make_unique<ECDI::TextBox>();
+                *slot = box.get();
+                (*slot)->SetSingleLine(singleLine);
+                (*slot)->SetFont(harness::SansFont(harness::kFontSmall));
+                (*slot)->SetTextColor(kDarkInk);
+                (*slot)->SetStyle(ECDI::TextBoxStyleOverride{
+                    .background = m_options.probeContrast ? kProbeBg : kPanel2,
+                    .borderColor = m_options.probeContrast ? kProbeBg : kLine,
+                    .borderWidth = 1.0f,
+                    .cornerRadius = 6.0f,
+                    .padding = 6.0f,
+                    .verticalAlign = singleLine ? ECDI::VerticalAlignment::Center
+                                                : ECDI::VerticalAlignment::Top});
+                (*slot)->SetSize(500, height);
+                parent->AddChild(std::move(box));
+            };
+            auto styleSmallBtn = [](ECDI::Button* b) {
+                b->SetTextColor(kDarkInk);
+                b->SetFont(harness::SansFont(harness::kFontSmall));
+                b->SetStyle(ECDI::ButtonStyleOverride{
+                    .background = kPanel2,
+                    .border = kLine,
+                    .borderWidth = 1.0f,
+                    .cornerRadius = kRadiusBtn,
+                    .pressedBackground = kToolHeaderPressed,
+                    .hoverBackground = kToolHeaderHover});
+            };
+
+            addMcpLabel("配置作用域（工作区 .ecdi/mcp.json 优先于全局 mcp.json）");
+            {
+                auto row = std::make_unique<ECDI::Panel>();
+                row->SetSize(500, 30);
+                row->SetLayout(std::make_unique<ECDI::HorizontalLayout>(6, false, 0));
+
+                auto wsBtn = std::make_unique<ECDI::Button>("工作区");
+                m_hud.mcpScopeWorkspaceBtn = wsBtn.get();
+                wsBtn->SetFont(harness::SansFont(harness::kFontSmall));
+                wsBtn->SetSize(110, 26);
+                wsBtn->SetOnClick([this] {
+                    LoadMcpDraftForScope(mcpcfg::McpScope::Workspace);
+                    RefreshMcpControls();
+                    RebuildSettingsMcpList();
+                    RequestRepaint();
+                });
+                row->AddChild(std::move(wsBtn));
+
+                auto glBtn = std::make_unique<ECDI::Button>("全局");
+                m_hud.mcpScopeGlobalBtn = glBtn.get();
+                glBtn->SetFont(harness::SansFont(harness::kFontSmall));
+                glBtn->SetSize(110, 26);
+                glBtn->SetOnClick([this] {
+                    LoadMcpDraftForScope(mcpcfg::McpScope::Global);
+                    RefreshMcpControls();
+                    RebuildSettingsMcpList();
+                    RequestRepaint();
+                });
+                row->AddChild(std::move(glBtn));
+
+                auto spacer = std::make_unique<ECDI::Panel>();
+                spacer->SetSize(0, 26);
+                spacer->SetStretch(1);
+                row->AddChild(std::move(spacer));
+
+                auto reloadBtn = std::make_unique<ECDI::Button>("仅重载");
+                m_hud.mcpReloadOnlyBtn = reloadBtn.get();
+                styleSmallBtn(reloadBtn.get());
+                reloadBtn->SetSize(90, 26);
+                reloadBtn->SetOnClick([this] {
+                    RequestMcpReload();
+                    RequestRepaint();
+                });
+                row->AddChild(std::move(reloadBtn));
+
+                mcpContent->AddChild(std::move(row));
+            }
+            {
+                auto pLbl = std::make_unique<ECDI::Label>("路径：—");
+                m_hud.mcpScopePathLabel = pLbl.get();
+                pLbl->SetTextColor(kDarkMuted);
+                pLbl->SetFont(harness::SansFont(harness::kFontMicro));
+                pLbl->SetSize(500, 18);
+                mcpContent->AddChild(std::move(pLbl));
+            }
+
+            addMcpLabel("已配置服务（点击选择编辑，右侧可快速启用/禁用或删除）");
+            {
+                auto list = std::make_unique<ECDI::Panel>();
+                m_hud.mcpServerList = list.get();
+                list->SetSize(500, 22);
+                list->SetLayout(std::make_unique<ECDI::VerticalLayout>(4, false, 0));
+                mcpContent->AddChild(std::move(list));
+            }
+            {
+                auto row = std::make_unique<ECDI::Panel>();
+                row->SetSize(500, 28);
+                row->SetLayout(std::make_unique<ECDI::HorizontalLayout>(6, false, 0));
+
+                auto newBtn = std::make_unique<ECDI::Button>("新增服务");
+                m_hud.mcpNewBtn = newBtn.get();
+                styleSmallBtn(newBtn.get());
+                newBtn->SetSize(110, 26);
+                newBtn->SetOnClick([this] {
+                    ClearMcpForm();
+                    RefreshMcpControls();
+                    RebuildSettingsMcpList();
+                    if (m_hud.settingsHint) {
+                        m_hud.settingsHint->SetText("填写新 MCP 服务信息，点「保存并重载」生效");
+                        m_hud.settingsHint->SetTextColor(kDarkMuted);
+                    }
+                    RequestRepaint();
+                });
+                row->AddChild(std::move(newBtn));
+
+                auto impBtn = std::make_unique<ECDI::Button>("粘贴 JSON 导入");
+                m_hud.mcpImportToggleBtn = impBtn.get();
+                styleSmallBtn(impBtn.get());
+                impBtn->SetSize(140, 26);
+                impBtn->SetOnClick([this] {
+                    m_mcpImportOpen = !m_mcpImportOpen;
+                    RefreshMcpControls();
+                    RequestRepaint();
+                });
+                row->AddChild(std::move(impBtn));
+
+                mcpContent->AddChild(std::move(row));
+            }
+
+            // ── 折叠的 JSON 粘贴导入区 ──
+            {
+                auto impPanel = std::make_unique<ECDI::Panel>();
+                m_hud.mcpImportPanel = impPanel.get();
+                impPanel->SetSize(500, 146);
+                impPanel->SetLayout(std::make_unique<ECDI::VerticalLayout>(4, false, 0));
+                impPanel->SetVisible(false);
+
+                auto impLbl = std::make_unique<ECDI::Label>(
+                    "粘贴 {\"mcpServers\": {...}} 或单个服务对象（同名服务将覆盖）");
+                impLbl->SetTextColor(kDarkMuted);
+                impLbl->SetFont(harness::SansFont(harness::kFontMicro));
+                impLbl->SetSize(500, 18);
+                impPanel->AddChild(std::move(impLbl));
+
+                addMcpInput(impPanel.get(), &m_hud.mcpImportBox, false, 92);
+
+                auto actRow = std::make_unique<ECDI::Panel>();
+                actRow->SetSize(500, 28);
+                actRow->SetLayout(std::make_unique<ECDI::HorizontalLayout>(6, false, 0));
+
+                auto applyBtn = std::make_unique<ECDI::Button>("合并导入并重载");
+                m_hud.mcpImportApplyBtn = applyBtn.get();
+                styleSmallBtn(applyBtn.get());
+                applyBtn->SetSize(140, 26);
+                applyBtn->SetOnClick([this] {
+                    OnMcpImportApply();
+                    RequestRepaint();
+                });
+                actRow->AddChild(std::move(applyBtn));
+
+                auto clrBtn = std::make_unique<ECDI::Button>("清空");
+                styleSmallBtn(clrBtn.get());
+                clrBtn->SetSize(70, 26);
+                clrBtn->SetOnClick([this] {
+                    if (m_hud.mcpImportBox) m_hud.mcpImportBox->SetText("");
+                    RequestRepaint();
+                });
+                actRow->AddChild(std::move(clrBtn));
+
+                impPanel->AddChild(std::move(actRow));
+                mcpContent->AddChild(std::move(impPanel));
+            }
+
+            addMcpLabel("快速模板（点击预填下方表单）");
+            {
+                auto row = std::make_unique<ECDI::Panel>();
+                row->SetSize(500, 28);
+                row->SetLayout(std::make_unique<ECDI::HorizontalLayout>(4, false, 0));
+                const struct {
+                    const char* id;
+                    const char* label;
+                    int w;
+                } presets[] = {
+                    {"filesystem", "Filesystem", 90},
+                    {"github", "GitHub", 76},
+                    {"tavily", "Tavily 搜索", 96},
+                    {"http", "HTTP 远程", 92},
+                    {"sse", "SSE 远程", 86},
+                };
+                for (const auto& pr : presets) {
+                    auto b = std::make_unique<ECDI::Button>(pr.label);
+                    styleSmallBtn(b.get());
+                    b->SetFont(harness::SansFont(harness::kFontMicro));
+                    b->SetSize(pr.w, 24);
+                    const std::string pid = pr.id;
+                    b->SetOnClick([this, pid] { ApplyMcpPreset(pid); });
+                    row->AddChild(std::move(b));
+                }
+                mcpContent->AddChild(std::move(row));
+            }
+
+            addMcpLabel("服务名称（唯一标识，如 filesystem / tavily / remote）");
+            addMcpInput(mcpContent, &m_hud.mcpNameBox, true, 30);
+
+            addMcpLabel("传输类型、启停与超时（秒，留空=默认 60s，0=不超时）");
+            {
+                auto row = std::make_unique<ECDI::Panel>();
+                row->SetSize(500, 30);
+                row->SetLayout(std::make_unique<ECDI::HorizontalLayout>(6, false, 0));
+
+                auto mkTr = [&](const char* tr, const char* label, ECDI::Button** slot) {
+                    auto b = std::make_unique<ECDI::Button>(label);
+                    *slot = b.get();
+                    b->SetFont(harness::SansFont(harness::kFontMicro));
+                    b->SetSize(64, 26);
+                    const std::string trStr = tr;
+                    b->SetOnClick([this, trStr] {
+                        m_draftMcpTransport = trStr;
+                        RefreshMcpControls();
+                        RequestRepaint();
+                    });
+                    row->AddChild(std::move(b));
+                };
+                mkTr("stdio", "stdio", &m_hud.mcpTransportStdioBtn);
+                mkTr("http", "http", &m_hud.mcpTransportHttpBtn);
+                mkTr("sse", "sse", &m_hud.mcpTransportSseBtn);
+
+                auto disBtn = std::make_unique<ECDI::Button>("状态：启用");
+                m_hud.mcpDisabledBtn = disBtn.get();
+                disBtn->SetFont(harness::SansFont(harness::kFontMicro));
+                disBtn->SetSize(96, 26);
+                disBtn->SetOnClick([this] {
+                    m_draftMcpDisabled = !m_draftMcpDisabled;
+                    RefreshMcpControls();
+                    RequestRepaint();
+                });
+                row->AddChild(std::move(disBtn));
+
+                auto tBox = std::make_unique<ECDI::TextBox>();
+                m_hud.mcpTimeoutBox = tBox.get();
+                tBox->SetSingleLine(true);
+                tBox->SetFont(harness::SansFont(harness::kFontSmall));
+                tBox->SetTextColor(kDarkInk);
+                tBox->SetStyle(ECDI::TextBoxStyleOverride{
+                    .background = m_options.probeContrast ? kProbeBg : kPanel2,
+                    .borderColor = m_options.probeContrast ? kProbeBg : kLine,
+                    .borderWidth = 1.0f,
+                    .cornerRadius = 6.0f,
+                    .padding = 6.0f,
+                    .verticalAlign = ECDI::VerticalAlignment::Center});
+                tBox->SetSize(80, 26);
+                tBox->SetStretch(1);
+                row->AddChild(std::move(tBox));
+
+                mcpContent->AddChild(std::move(row));
+            }
+
+            // ── stdio 字段组 ──
+            {
+                auto stdioGrp = std::make_unique<ECDI::Panel>();
+                m_hud.mcpStdioGroup = stdioGrp.get();
+                stdioGrp->SetSize(500, 224);
+                stdioGrp->SetLayout(std::make_unique<ECDI::VerticalLayout>(4, false, 0));
+
+                auto addGrpLbl = [&stdioGrp](const std::string& text) {
+                    auto l = std::make_unique<ECDI::Label>(text);
+                    l->SetTextColor(kDarkMuted);
+                    l->SetFont(harness::SansFont(harness::kFontMicro));
+                    l->SetSize(500, 18);
+                    stdioGrp->AddChild(std::move(l));
+                };
+                addGrpLbl("Command（可执行文件，如 npx / node / python）");
+                addMcpInput(stdioGrp.get(), &m_hud.mcpCommandBox, true, 30);
+                addGrpLbl("Args（每行一个参数）");
+                addMcpInput(stdioGrp.get(), &m_hud.mcpArgsBox, false, 64);
+                addGrpLbl("Env（每行一个 KEY=VALUE）");
+                addMcpInput(stdioGrp.get(), &m_hud.mcpEnvBox, false, 64);
+
+                mcpContent->AddChild(std::move(stdioGrp));
+            }
+
+            // ── http / sse 字段组 ──
+            {
+                auto remGrp = std::make_unique<ECDI::Panel>();
+                m_hud.mcpRemoteGroup = remGrp.get();
+                remGrp->SetSize(500, 134);
+                remGrp->SetLayout(std::make_unique<ECDI::VerticalLayout>(4, false, 0));
+                remGrp->SetVisible(false);
+
+                auto addGrpLbl = [&remGrp](const std::string& text) {
+                    auto l = std::make_unique<ECDI::Label>(text);
+                    l->SetTextColor(kDarkMuted);
+                    l->SetFont(harness::SansFont(harness::kFontMicro));
+                    l->SetSize(500, 18);
+                    remGrp->AddChild(std::move(l));
+                };
+                addGrpLbl("URL（http:// 或 https://）");
+                addMcpInput(remGrp.get(), &m_hud.mcpUrlBox, true, 30);
+                addGrpLbl("Headers（每行一个 Key: Value）");
+                addMcpInput(remGrp.get(), &m_hud.mcpHeadersBox, false, 72);
+
+                mcpContent->AddChild(std::move(remGrp));
+            }
+
+            panel->AddChild(std::move(mcpSv));
+        }
+
         {
             auto row = std::make_unique<ECDI::Panel>();
             // ★★ 2026-10-27（用户要求「按键靠右」）：行宽跟字段列对齐（520），
@@ -1399,6 +1734,7 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildSettingsSheet() {
             save->SetSize(140, 30);
             save->SetOnClick([this] {
                 if (m_settingsTab == 1) OnOrchestratorSave();
+                else if (m_settingsTab == 2) OnMcpSave();
                 else OnSettingsSave();
             });
             row->AddChild(std::move(save));
@@ -1465,6 +1801,8 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildSettingsSheet() {
     RebuildSettingsModelList();
     RefreshOrchControls();
     RebuildSettingsOrchModelList();
+    RefreshMcpControls();
+    RebuildSettingsMcpList();
     ApplySettingsTab();
 
     return settingsSheetOwned;

@@ -12,6 +12,7 @@
 #include "ReplaySource.h"
 #include "Transcript.h"
 #include "AppConfig.h"
+#include "McpConfig.h"
 #include "SessionStore.h"
 
 #include "ECDI/Application/Application.h"
@@ -273,7 +274,32 @@ private:
         ECDI::Panel* settingsTabBar = nullptr;
         ECDI::Button* settingsTabConn = nullptr;
         ECDI::Button* settingsTabOrch = nullptr;
+        ECDI::Button* settingsTabMcp = nullptr;
         ECDI::ScrollView* settingsOrchSv = nullptr;
+        ECDI::ScrollView* settingsMcpSv = nullptr;
+        ECDI::Button* mcpScopeWorkspaceBtn = nullptr;
+        ECDI::Button* mcpScopeGlobalBtn = nullptr;
+        ECDI::Button* mcpReloadOnlyBtn = nullptr;
+        ECDI::Label* mcpScopePathLabel = nullptr;
+        ECDI::Panel* mcpServerList = nullptr;
+        ECDI::Button* mcpNewBtn = nullptr;
+        ECDI::Button* mcpImportToggleBtn = nullptr;
+        ECDI::Panel* mcpImportPanel = nullptr;
+        ECDI::TextBox* mcpImportBox = nullptr;
+        ECDI::Button* mcpImportApplyBtn = nullptr;
+        ECDI::TextBox* mcpNameBox = nullptr;
+        ECDI::Button* mcpTransportStdioBtn = nullptr;
+        ECDI::Button* mcpTransportHttpBtn = nullptr;
+        ECDI::Button* mcpTransportSseBtn = nullptr;
+        ECDI::Button* mcpDisabledBtn = nullptr;
+        ECDI::TextBox* mcpTimeoutBox = nullptr;
+        ECDI::Panel* mcpStdioGroup = nullptr;
+        ECDI::TextBox* mcpCommandBox = nullptr;
+        ECDI::TextBox* mcpArgsBox = nullptr;
+        ECDI::TextBox* mcpEnvBox = nullptr;
+        ECDI::Panel* mcpRemoteGroup = nullptr;
+        ECDI::TextBox* mcpUrlBox = nullptr;
+        ECDI::TextBox* mcpHeadersBox = nullptr;
         ECDI::Button* orchEnableOffBtn = nullptr;
         ECDI::Button* orchEnableOnBtn = nullptr;
         ECDI::Button* orchApprovalAutoBtn = nullptr;
@@ -307,6 +333,7 @@ private:
         //   显形；行内容由 RebuildMcpCard 从 core 快照重建。
         ECDI::Panel* inspMcpCard = nullptr;
         ECDI::Panel* mcpList = nullptr;
+        ECDI::Button* inspMcpManageBtn = nullptr;
         ECDI::Panel* inspChangesCard = nullptr;
         ECDI::Panel* changesList = nullptr;
         ECDI::Button* changesReviewBtn = nullptr;
@@ -1180,6 +1207,7 @@ private:
         //   ★ 和 memories 同一纪律：信息**只来自 core**，GUI 不扫配置推断；
         //     没有 `mcp` 字段 ⇒ has=false ⇒ 副标/卡片都不出现（不发 0 服务）。
         McpStatus mcp;
+        bool queuedMcpReload = false;
 
         // ── 子代理视图切换（空串 = 主对话；非空 = 对应子代理 id）──
         std::string activeAgentTab;
@@ -2028,8 +2056,17 @@ private:
     //   必须在 tick 里做：OnClick 回调里 RemoveChild 会在 Down/Up 之间摘掉被点击的
     //   Button 自己，ForgetSubtree 连清焦点/捕获/hover ⇒ 光标卡 SIZEWE、拖拽不跟手。
     bool m_settingsListDirty = false;
-    int m_settingsTab = 0;                 // 0=连接与模型, 1=双模型编排
+    int m_settingsTab = 0;                 // 0=连接与模型, 1=双模型编排, 2=MCP 服务
     bool m_orchListDirty = false;
+    bool m_mcpListDirty = false;
+    mcpcfg::McpScope m_mcpScope = mcpcfg::McpScope::Workspace;
+    mcpcfg::McpConfigDoc m_mcpDoc;
+    bool m_mcpFileExists = false;
+    std::string m_mcpLoadError;
+    std::string m_editingMcpName;
+    std::string m_draftMcpTransport = "stdio";
+    bool m_draftMcpDisabled = false;
+    bool m_mcpImportOpen = false;
     bool m_draftOrchEnabled = false;
     std::string m_draftOrchApproval = "auto";
     std::string m_draftPlannerProvider;
@@ -2482,7 +2519,24 @@ private:
     void AppendCheckpointProbeSummary(std::string& json);
     void AppendOrchestratorArgs(std::string& args) const;
     void SetSettingsTab(int tab);
+    void OpenSettingsPanelOnTab(int tab);
     void ApplySettingsTab();
+    void LoadMcpDraftForScope(mcpcfg::McpScope scope);
+    std::filesystem::path ActiveMcpScopePath(std::string* outUnavailableReason = nullptr) const;
+    void RefreshMcpControls();
+    void RebuildSettingsMcpList();
+    void FillMcpFormFromEntry(const mcpcfg::McpServerEntry& entry, const std::string& editingName);
+    void ClearMcpForm();
+    void ApplyMcpPreset(const std::string& presetId);
+    void OnMcpSave();
+    void OnMcpImportApply();
+    void ToggleMcpServerDisabled(const std::string& name);
+    void DeleteMcpServer(const std::string& name);
+    void RequestMcpReload();
+    void SendMcpReload();
+    void SendPendingMcpReloadIfIdle();
+    void RunMcpMgrProbe();
+    void AppendMcpMgrProbeSummary(std::string& json);
     void SyncOrchDraftFromConfig();
     void RefreshOrchControls();
     void RebuildSettingsOrchModelList();

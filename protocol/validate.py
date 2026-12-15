@@ -37,6 +37,7 @@ KNOWN_TYPES = {
     "agent",                              # v5: core -> gui subagent lifecycle (control plane)
     "job",                                # v6: core -> gui background job lifecycle (control plane)
     "mcp",                                # v6: core -> gui MCP status update (§3.14, 2026-11-07)
+    "mcp_reload",                         # v6+: gui -> core MCP config reload request (§4)
     "mode",                               # v7: gui -> core request; also core -> gui ack (§3.15)
     "checkpoint",                         # v7: core -> gui snapshot created / rollback ack; gui -> core rollback (§3.16)
     "orchestrator",                       # v7: core -> gui dual-model phase switch (§3.17)

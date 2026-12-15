@@ -70,6 +70,9 @@ struct ProbeState {
     std::vector<McpProbeRec> mcpProbeLog;
     bool mcpProbeDone = false;
 
+    std::vector<MdProbeRec> mcpMgrProbeLog;
+    bool mcpMgrProbeDone = false;
+
     // ★★ 2026-11-06：回合级折叠（--fold-probe）。同步探针，一相。
     std::vector<FoldProbeRec> foldProbeLog;
     bool foldProbeDone = false;

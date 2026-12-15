@@ -41,7 +41,7 @@ OUT = ROOT / ".scratch"
 #   冒烟逻辑本身在 tools/mcp-smoke/ 里，不复制一份到门内。
 MCP_SMOKE = ROOT / "tools" / "mcp-smoke" / "drive.py"
 MCP_RESULT = OUT / "mcp-smoke" / "result.json"
-MCP_SMOKE_CHECKS = 119  # 数量钉死：少一条 = 有断言被删/漏跑，不能绿（28→32：提案卡 detail；32→37：hello.mcp；37→64：HTTP/SSE 两臂；64→71：HTTP 不可达失败臂；71→83：F 臂 env minimal + 按需重启，均 2026-11-06；83→101：G 臂通知流——tools/list_changed 重拉兑现 11 条 + legacy 断流 Last-Event-ID 重连自愈 7 条，2026-11-07；101→119：九版 t:"mcp" 状态覆盖——F 重启后 +1、G① 重拉后 +1、H 臂工作区重发现 16 条（含幽灵工具调不通的行为级判据），2026-11-07）
+MCP_SMOKE_CHECKS = 128  # 数量钉死：少一条 = 有断言被删/漏跑，不能绿（含 Arm I mcp_reload +9）
 
 # 2026-12-01：script provider 真二进制冒烟（2f-b）。数量同样钉死。
 SCRIPT_SMOKE = ROOT / "tools" / "script-smoke" / "drive.py"
@@ -401,6 +401,7 @@ EXTRA_PROBES = [
     #   正向：副标计数、检视栏卡行、失败 system 块三者都必须与模型侧一致；
     #   负向对照另跑一支（demo 无 mcp 字段 ⇒ 卡片/副标/失败行全缺）。
     ("--mcp-probe", "mcpProbe", MCP_STATUS, [], []),
+    ("--mcp-mgr-probe", "mcpMgrProbe", DEMO, [], []),
     # ★★ 2026-11-06：回合级折叠（回答结束后收起过程行）。
     #   正向：realistic（32 回合、过程行密集）⇒ 必须至少折一个回合，且
     #   模型侧 foldHidden 与视图侧不可见行逐项相等、摘要条文案含步数。
