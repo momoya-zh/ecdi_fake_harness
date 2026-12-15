@@ -262,6 +262,7 @@ HarnessApp::HarnessApp(CliOptions options)
     if (m_options.firstRun) {
         if (!TryAutoConnectFromConfig()) {
             m_settingsVisible = true;   // 首启引导（或配置失效——hint 会说明原因）
+            m_prefillSettingsOnBuild = true;
         }
     }
     // ★★ 0d：构造第一个会话（源选择逻辑搬进 `CreateSessionFromOptions`，
@@ -682,6 +683,11 @@ int HarnessApp::Run() {
     // ★ --probe-contrast：白底（探针测量用；默认路径逐位不变）
     win.SetBackgroundColor(m_options.probeContrast ? kProbeCanvas : harness::kContentBg);
     BuildUi(win);
+    // ★ 首启/缺默认工作区：建树后按已加载配置预填设置面板（无配置 ⇒ 保持空字段）。
+    if (m_prefillSettingsOnBuild) {
+        m_prefillSettingsOnBuild = false;
+        OpenSettingsPanel();
+    }
     RefreshHud();  // Before hello, live controls are deliberately gated closed.
     uikit::WarnZeroSized(win.GetRootWidget());   // F2/D9 巡检：漏 SetSize 的 0×0 静默不可见 → 告警
 
@@ -1146,4 +1152,3 @@ void HarnessApp::OnWindowResized(int width, int height) {
 // 因此靠 m_hudDirty + settled 判定避免 30Hz 空转。
 
 // ── 退出摘要（规格 §6.3）───────────────────────────────────────
-

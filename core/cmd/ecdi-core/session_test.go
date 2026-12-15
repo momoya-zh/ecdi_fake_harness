@@ -1107,6 +1107,7 @@ func TestLoopE2E_PromptDuringTurnRejected(t *testing.T) {
 		fmt.Fprintf(w, "data: %s\n\n", deltaChunk("第一段。", "", ""))
 		w.(http.Flusher).Flush()
 		<-block
+		fmt.Fprint(w, "data: [DONE]\n\n")
 	}))
 	t.Cleanup(func() { release(); srv.Close() })
 
@@ -1835,4 +1836,44 @@ func TestApplyThinkingParams(t *testing.T) {
 
 	check("enable_thinking", "on", "enable_thinking", true)
 	check("enable_thinking", "off", "enable_thinking", false)
+}
+
+
+func TestBadToolArguments_RejectedInRootAndSubagent(t *testing.T) {
+	if _, bad := badToolArguments(""); bad {
+		t.Fatalf("empty arguments should be allowed")
+	}
+	if _, bad := badToolArguments("{}"); bad {
+		t.Fatalf("{} should be allowed")
+	}
+	for _, raw := range []string{"[1,2]", "null", `{"path":`} {
+		if _, bad := badToolArguments(raw); !bad {
+			t.Fatalf("%q should be rejected as non-object JSON", raw)
+		}
+	}
+
+	ws := t.TempDir()
+	s, _, _, _ := newTestSession(t, "http://127.0.0.1:1", "", ws)
+	s.allowTools = map[string]bool{"write_file": true}
+	s.runToolCall(t.Context(), aggregatedCall{
+		ID:        "c1",
+		Name:      "write_file",
+		Arguments: `{"path":"bad.txt","content":`,
+	}, make(chan wire.GuiMsg, 1))
+	if _, err := os.Stat(ws + "/bad.txt"); !os.IsNotExist(err) {
+		t.Fatalf("bad.txt must not be created on invalid JSON arguments")
+	}
+	if len(s.history) != 1 || !strings.Contains(s.history[0].Content, "工具参数不是合法 JSON 对象") {
+		t.Fatalf("unexpected history observation: %+v", s.history)
+	}
+
+	sa := &subagent{sess: s, id: "a1", parentCall: "p1"}
+	res := sa.runTool(aggregatedCall{
+		ID:        "sc1",
+		Name:      "read_file",
+		Arguments: `{"path":`,
+	})
+	if res.OK || !strings.Contains(res.Output, "工具参数不是合法 JSON 对象") {
+		t.Fatalf("subagent should reject malformed JSON arguments, got %+v", res)
+	}
 }

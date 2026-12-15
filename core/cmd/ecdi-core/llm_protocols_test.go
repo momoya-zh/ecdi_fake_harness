@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -622,4 +623,242 @@ func TestLLMCodecs_ParseFinishReason(t *testing.T) {
 	if resResp.FinishReason != "max_output_tokens" || !isTruncatedFinishReason(resResp.FinishReason) {
 		t.Fatalf("openaiResponses FinishReason = %q, want max_output_tokens (truncated=true)", resResp.FinishReason)
 	}
+}
+
+
+func TestLLMCodecs_CleanEOFWithoutTerminatorRetries(t *testing.T) {
+	cases := []struct {
+		name      string
+		apiFormat string
+		partial   string
+		complete  string
+	}{
+		{
+			name:      "openai-chat",
+			apiFormat: llmAPIFormatOpenAIChat,
+			partial:   "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"half\"}}]}\n\n",
+			complete:  "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"full\"}}]}\n\ndata: [DONE]\n\n",
+		},
+		{
+			name:      "anthropic",
+			apiFormat: llmAPIFormatAnthropic,
+			partial:   "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"half\"}}\n\n",
+			complete:  "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"full\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+		},
+		{
+			name:      "openai-responses",
+			apiFormat: llmAPIFormatOpenAIResponses,
+			partial:   "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"half\"}\n\n",
+			complete:  "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"full\"}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":5,\"output_tokens\":2}}}\n\n",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var attempts atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				if attempts.Add(1) == 1 {
+					fmt.Fprint(w, tc.partial)
+					return
+				}
+				fmt.Fprint(w, tc.complete)
+			}))
+			t.Cleanup(srv.Close)
+
+			c := newLLMClient(llmConfig{
+				APIFormat: tc.apiFormat,
+				BaseURL:   srv.URL,
+				Model:     "m",
+				Key:       "k",
+			}, t.Logf)
+			c.retryWait = func(ctx context.Context, d time.Duration) error { return nil }
+
+			var retries []llmRetryEvent
+			var got strings.Builder
+			_, err := c.Stream(context.Background(), []chatMessage{{Role: "user", Content: "hi"}}, nil,
+				func(content, _ string) { got.WriteString(content) },
+				func(ev llmRetryEvent) { retries = append(retries, ev) })
+			if err != nil {
+				t.Fatalf("expected retry to succeed, got %v", err)
+			}
+			if attempts.Load() != 2 {
+				t.Fatalf("attempts = %d, want 2", attempts.Load())
+			}
+			if len(retries) != 1 || !retries[0].HadPartialOut || !errors.Is(retries[0].Err, errStreamUnterminated) {
+				t.Fatalf("unexpected retry events: %+v", retries)
+			}
+
+			// Exhausted retries must fail
+			srvFail := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				fmt.Fprint(w, tc.partial)
+			}))
+			t.Cleanup(srvFail.Close)
+			cFail := newLLMClient(llmConfig{
+				APIFormat: tc.apiFormat,
+				BaseURL:   srvFail.URL,
+				Model:     "m",
+				Key:       "k",
+			}, t.Logf)
+			cFail.maxRetries = 1
+			cFail.retryWait = func(ctx context.Context, d time.Duration) error { return nil }
+			if _, err := cFail.Stream(context.Background(), []chatMessage{{Role: "user", Content: "hi"}}, nil, nil, nil); err == nil {
+				t.Fatalf("expected exhausted unterminated stream to return error")
+			}
+		})
+	}
+}
+
+func TestAnthropicCodec_MessageDeltaPreservesCachePromptTokens(t *testing.T) {
+	sse := "event: message_start\n" +
+		`data: {"type":"message_start","message":{"usage":{"input_tokens":100,"cache_creation_input_tokens":500,"cache_read_input_tokens":2000,"output_tokens":1}}}` + "\n\n" +
+		"event: message_delta\n" +
+		`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":100,"output_tokens":50}}` + "\n\n" +
+		"event: message_stop\n" +
+		`data: {"type":"message_stop"}` + "\n\n"
+
+	res, _, err := (anthropicCodec{}).ParseSSE(t.Context(), strings.NewReader(sse), nil, nil)
+	if err != nil {
+		t.Fatalf("ParseSSE failed: %v", err)
+	}
+	if res.Usage == nil || res.Usage.PromptTokens != 2600 || res.Usage.CompletionTokens != 50 {
+		t.Fatalf("usage = %+v, want PromptTokens=2600 CompletionTokens=50", res.Usage)
+	}
+}
+
+func TestOpenAIChatCodec_WireHygiene(t *testing.T) {
+	msgs := []chatMessage{
+		{Role: "user", Content: "hi"},
+		{
+			Role:             "assistant",
+			Content:          "calling",
+			ReasoningContent: "same-turn-thought",
+			ToolCalls: []apiToolCall{{
+				ID:       "c1",
+				Type:     "function",
+				Index:    1,
+				Function: funcSpec{Name: "read_file", Arguments: `{"path":"a.txt"}`},
+			}},
+		},
+		{Role: "tool", ToolCallID: "c1", Content: "ok"},
+		{
+			Role:             "assistant",
+			Content:          "final",
+			ReasoningContent: "no-tool-thought",
+		},
+	}
+	raw, err := (openaiChatCodec{}).BuildPayload(llmConfig{Model: "deepseek-reasoner"}, msgs, nil)
+	if err != nil {
+		t.Fatalf("BuildPayload failed: %v", err)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(raw, &body); err != nil {
+		t.Fatalf("Unmarshal failed: %v", err)
+	}
+	sentMsgs, _ := body["messages"].([]any)
+	asstWithTools, _ := sentMsgs[1].(map[string]any)
+	if asstWithTools["reasoning_content"] != "same-turn-thought" {
+		t.Fatalf("expected reasoning_content on same-turn assistant with tool_calls, got %v", asstWithTools["reasoning_content"])
+	}
+	tcs, _ := asstWithTools["tool_calls"].([]any)
+	tc0, _ := tcs[0].(map[string]any)
+	if _, hasIdx := tc0["index"]; hasIdx {
+		t.Fatalf("tool_calls[0] must not contain index, got %v", tc0)
+	}
+	asstFinal, _ := sentMsgs[3].(map[string]any)
+	if _, hasR := asstFinal["reasoning_content"]; hasR {
+		t.Fatalf("assistant without tool_calls must not emit reasoning_content, got %v", asstFinal)
+	}
+}
+
+func TestOpenAIChatCodec_NilToolSchemaFallback(t *testing.T) {
+	raw, err := (openaiChatCodec{}).BuildPayload(
+		llmConfig{Model: "m"},
+		[]chatMessage{{Role: "user", Content: "hi"}},
+		[]toolDef{{Name: "ping", Description: "d", Parameters: nil}},
+	)
+	if err != nil {
+		t.Fatalf("BuildPayload failed: %v", err)
+	}
+	var body map[string]any
+	_ = json.Unmarshal(raw, &body)
+	tools, _ := body["tools"].([]any)
+	fn, _ := tools[0].(map[string]any)["function"].(map[string]any)
+	params, _ := fn["parameters"].(map[string]any)
+	if params == nil || params["type"] != "object" {
+		t.Fatalf("expected object schema fallback, got %v", fn["parameters"])
+	}
+}
+
+func TestAnthropicCodec_EmptyUserContentDefensive(t *testing.T) {
+	raw, err := (anthropicCodec{}).BuildPayload(
+		llmConfig{Model: "claude-sonnet-4-5"},
+		[]chatMessage{{Role: "user", Content: ""}},
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("BuildPayload failed: %v", err)
+	}
+	var body map[string]any
+	_ = json.Unmarshal(raw, &body)
+	msgs, _ := body["messages"].([]any)
+	blocks, _ := msgs[0].(map[string]any)["content"].([]any)
+	b0, _ := blocks[0].(map[string]any)
+	if txt, _ := b0["text"].(string); txt == "" {
+		t.Fatalf("expected non-empty defensive text block, got %v", b0)
+	}
+}
+
+func TestModelSwitchAck_EffectiveMaxOutputAndThinkingTruth(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(srv.Close)
+
+	ws := t.TempDir()
+	s, col, lines, stc := newTestSessionCfg(t, llmConfig{
+		BaseURL:    srv.URL,
+		Model:      "m0",
+		Key:        "k",
+		ProviderID: "prov-a",
+	}, "", ws)
+	s.providers["prov-ant"] = llmConfig{
+		Driver: llmDriverOpenAI, APIFormat: llmAPIFormatAnthropic,
+		BaseURL: srv.URL, Model: "claude-sonnet-4-5", Key: "k", ProviderID: "prov-ant",
+	}
+	done := runSession(s)
+
+	sendLine(lines, stc, `{"t":"hello","seq":0,"protocol":7,"gui":"test"}`)
+	waitFor(t, col, "hello", func(m map[string]any) bool { return m["t"] == "hello" })
+
+	// 1. Anthropic with MaxOutput:0, ThinkingEffort:"high" -> maxOutput == 28672, thinkingStyle omitted
+	sendLine(lines, stc, `{"t":"model","seq":1,"id":"m1","provider":"prov-ant","model":"claude-sonnet-4-5","maxOutput":0,"thinkingStyle":"reasoning_effort","thinkingEffort":"high"}`)
+	ack1 := waitFor(t, col, "m1 ack", func(m map[string]any) bool { return m["t"] == "model" && m["id"] == "m1" })
+	if ack1["ok"] != true {
+		t.Fatalf("m1 ack failed: %v", ack1)
+	}
+	if ack1["maxOutput"] != float64(28672) {
+		t.Fatalf("anthropic maxOutput = %v, want 28672", ack1["maxOutput"])
+	}
+	if _, hasStyle := ack1["thinkingStyle"]; hasStyle {
+		t.Fatalf("anthropic ack must omit thinkingStyle, got %v", ack1["thinkingStyle"])
+	}
+	if ack1["thinkingEffort"] != "high" {
+		t.Fatalf("anthropic thinkingEffort = %v, want high", ack1["thinkingEffort"])
+	}
+
+	// 2. openai-chat with unknown thinkingStyle -> both thinkingStyle & thinkingEffort omitted
+	sendLine(lines, stc, `{"t":"model","seq":2,"id":"m2","provider":"prov-a","model":"m0","thinkingStyle":"bogus_style","thinkingEffort":"high"}`)
+	ack2 := waitFor(t, col, "m2 ack", func(m map[string]any) bool { return m["t"] == "model" && m["id"] == "m2" })
+	if ack2["ok"] != true {
+		t.Fatalf("m2 ack failed: %v", ack2)
+	}
+	if _, hasStyle := ack2["thinkingStyle"]; hasStyle {
+		t.Fatalf("unknown thinkingStyle must be omitted from ack, got %v", ack2["thinkingStyle"])
+	}
+	if _, hasEff := ack2["thinkingEffort"]; hasEff {
+		t.Fatalf("thinkingEffort with unknown style must be omitted from ack, got %v", ack2["thinkingEffort"])
+	}
+
+	sendLine(lines, stc, `{"t":"bye","seq":3}`)
+	<-done
 }

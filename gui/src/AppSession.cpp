@@ -210,9 +210,17 @@ HarnessApp::Session* HarnessApp::CreateSessionFromOptions(const std::string& wor
         //     就回落自己的 cwd），故本参数只是必要条件的下限，不是充分保证。
         //   ★ 与 `m_options.coreArgs` 里可能已有的 `--workspace` 共存：Go 的 `flag`
         //     对同一 flag 的后一次出现覆盖前一次 ⇒ 这里追加的（用户点的那一个）生效。
-        if (!workspacePath.empty()) {
+        // ★ 普通启动（非 CLI 来源）且调用方未显式给工作区：优先继承活动会话工作区，
+        //   否则用配置里的默认工作区（首次打开初始化设置的那个）——不再让子 core
+        //   继承 GUI 进程 cwd（双击 exe 时 = exe 所在目录）。CLI/探针保持旧行为。
+        std::string spawnWorkspace = workspacePath;
+        if (spawnWorkspace.empty() && !m_options.sourceFromCli) {
+            spawnWorkspace = InheritedWorkspacePath();
+            if (spawnWorkspace.empty()) spawnWorkspace = StartupWorkspacePath();
+        }
+        if (!spawnWorkspace.empty()) {
             if (!startArgs.empty()) startArgs += " ";
-            startArgs += "--workspace \"" + workspacePath + "\"";
+            startArgs += "--workspace \"" + spawnWorkspace + "\"";
         }
         if (!child->Start(m_options.corePath, startArgs, error)) {
             ECDI::Logger::Log(ECDI::LogLevel::Error,
@@ -407,11 +415,12 @@ void HarnessApp::ContinueCurrentSession() {
             }
         }
         if (found) {
-            if (m_sess->writer && m_sess->protocolVer >= 4) {
+            if (m_sess->writer && m_sess->protocolVer >= 4 &&
+                m_sess->coreState == "idle" && m_sess->pendingWorkspaceId.empty() &&
+                m_sess->pendingModelId.empty()) {
                 SendModelSwitch(provId, model);
             } else {
-                m_sess->queuedModelProvider = provId;
-                m_sess->queuedModelName = model;
+                EnqueueModelSwitch(Session::QueuedModelSwitch{provId, model});
                 m_sess->providerId = provId;
                 m_sess->modelName = model;
             }

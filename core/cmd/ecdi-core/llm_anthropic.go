@@ -58,10 +58,15 @@ func (anthropicCodec) BuildPayload(cfg llmConfig, msgs []chatMessage, tools []to
 				sysParts = append(sysParts, m.Content)
 			}
 		case "user":
-			if m.Content != "" || len(m.Images) == 0 {
+			if m.Content != "" {
 				appendBlock("user", map[string]any{
 					"type": "text",
 					"text": m.Content,
+				})
+			} else if len(m.Images) == 0 {
+				appendBlock("user", map[string]any{
+					"type": "text",
+					"text": " ",
 				})
 			}
 			for _, img := range m.Images {
@@ -130,6 +135,8 @@ func (anthropicCodec) BuildPayload(cfg llmConfig, msgs []chatMessage, tools []to
 					var parsed map[string]any
 					if err := json.Unmarshal([]byte(raw), &parsed); err == nil && parsed != nil {
 						inputObj = parsed
+					} else {
+						inputObj = map[string]any{"_invalid_json": tc.Function.Arguments}
 					}
 				}
 				blocks = append(blocks, map[string]any{
@@ -179,6 +186,15 @@ func (anthropicCodec) BuildPayload(cfg llmConfig, msgs []chatMessage, tools []to
 		body["tool_choice"] = map[string]any{"type": "auto"}
 	}
 	return json.Marshal(body)
+}
+
+func effectiveAnthropicMaxTokens(cfg llmConfig) int {
+	maxTokens := cfg.MaxOutput
+	hasExplicitMax := maxTokens > 0
+	if !hasExplicitMax {
+		maxTokens = anthropicDefaultMaxTokens
+	}
+	return applyAnthropicThinkingParams(map[string]any{}, cfg.ThinkingEffort, maxTokens, hasExplicitMax)
 }
 
 func applyAnthropicThinkingParams(body map[string]any, effort string, maxTokens int, hasExplicitMax bool) int {
@@ -245,6 +261,11 @@ func (anthropicCodec) ParseSSE(ctx context.Context, r io.Reader,
 	var finishReason string
 	var sigBuilder strings.Builder
 	var redacted []string
+	terminated := false // 见到 message_stop（或 [DONE]）才算完整收尾
+	// ★ 子 protocol 口径修正（A2）：message_start 的 prompt 用量已含 cache 三项，
+	//   message_delta 只带 output_tokens；但若网关在 delta 里又回 input_tokens，
+	//   不能直接覆盖（会把 cache_creation/cache_read 抹掉）。分量单独存。
+	var cacheCreationTokens, cacheReadTokens int
 
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
@@ -266,6 +287,7 @@ func (anthropicCodec) ParseSSE(ctx context.Context, r io.Reader,
 		}
 		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
 		if data == "[DONE]" {
+			terminated = true
 			break
 		}
 
@@ -323,6 +345,8 @@ func (anthropicCodec) ParseSSE(ctx context.Context, r io.Reader,
 		case "message_start":
 			if ev.Message != nil && ev.Message.Usage != nil {
 				u := ev.Message.Usage
+				cacheCreationTokens = u.CacheCreationInputTokens
+				cacheReadTokens = u.CacheReadInputTokens
 				usage = &chatUsage{
 					PromptTokens:     u.InputTokens + u.CacheCreationInputTokens + u.CacheReadInputTokens,
 					CompletionTokens: u.OutputTokens,
@@ -407,14 +431,17 @@ func (anthropicCodec) ParseSSE(ctx context.Context, r io.Reader,
 				if usage == nil {
 					usage = &chatUsage{}
 				}
-				if ev.Usage.InputTokens > 0 {
-					usage.PromptTokens = ev.Usage.InputTokens
+				// ★ 取 max，绝不覆盖成更小的值：context 百分比虚低会让
+				//   ensureContextBudget 的压缩/硬顶判据跟着偏。
+				if p := ev.Usage.InputTokens + cacheCreationTokens + cacheReadTokens; p > usage.PromptTokens {
+					usage.PromptTokens = p
 				}
-				if ev.Usage.OutputTokens > 0 {
+				if ev.Usage.OutputTokens > usage.CompletionTokens {
 					usage.CompletionTokens = ev.Usage.OutputTokens
 				}
 			}
 		case "message_stop":
+			terminated = true
 			goto done
 		case "error":
 			errType := ""
@@ -427,6 +454,7 @@ func (anthropicCodec) ParseSSE(ctx context.Context, r io.Reader,
 				Usage:              usage,
 				ReasoningSignature: sigBuilder.String(),
 				RedactedThinking:   redacted,
+				Terminated:         terminated,
 			}, hadPartial, anthropicStreamError(errType, errMsg)
 		}
 	}
@@ -436,6 +464,7 @@ done:
 			Usage:              usage,
 			ReasoningSignature: sigBuilder.String(),
 			RedactedThinking:   redacted,
+			Terminated:         terminated,
 		}, hadPartial, err
 	}
 
@@ -457,6 +486,7 @@ done:
 		FinishReason:       finishReason,
 		ReasoningSignature: sigBuilder.String(),
 		RedactedThinking:   redacted,
+		Terminated:         terminated,
 	}, hadPartial, nil
 }
 

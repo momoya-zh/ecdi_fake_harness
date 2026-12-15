@@ -12,9 +12,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -672,5 +674,53 @@ func TestLLM_HTTP2ProtocolErrorAutoDowngradeToHTTP1(t *testing.T) {
 	}
 	if h2Conns.Load() != 1 || h1Conns.Load() != 2 {
 		t.Fatalf("第 2 次连接统计异常: h2=%d h1=%d（期望 h2=1, h1=2）", h2Conns.Load(), h1Conns.Load())
+	}
+}
+
+
+func TestLLMRetry_PermanentNetworkErrorsNotRetried(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+	}{
+		{"dns-not-found", &net.DNSError{Err: "no such host", Name: "bad.invalid", IsNotFound: true}},
+		{"tls-verify", &tls.CertificateVerificationError{}},
+		{"x509-unknown-auth", x509.UnknownAuthorityError{}},
+		{"x509-hostname", x509.HostnameError{}},
+		{"x509-invalid", x509.CertificateInvalidError{}},
+		{"econnrefused", syscall.ECONNREFUSED},
+		{"wrapped-url-dns", &url.Error{Op: "Post", URL: "https://bad.invalid", Err: &net.DNSError{IsNotFound: true}}},
+	}
+	if runtime.GOOS == "windows" {
+		cases = append(cases, struct {
+			name string
+			err  error
+		}{"windows-wsaeconnrefused", syscall.Errno(10061)})
+	}
+	for _, tc := range cases {
+		if ok, _ := isRetryableLLMError(tc.err); ok {
+			t.Errorf("%s: expected non-retryable, got retryable", tc.name)
+		}
+	}
+}
+
+func TestIdleTimeoutReader_ReuseAndStop(t *testing.T) {
+	data := strings.NewReader("line1\nline2\nline3\n")
+	r := &idleTimeoutReader{
+		rc:      io.NopCloser(data),
+		timeout: 200 * time.Millisecond,
+	}
+	buf := make([]byte, 6)
+	for i := 0; i < 3; i++ {
+		if _, err := io.ReadFull(r, buf); err != nil {
+			t.Fatalf("read %d failed: %v", i, err)
+		}
+	}
+	r.Stop()
+	r.mu.Lock()
+	timerAfterStop := r.timer
+	r.mu.Unlock()
+	if timerAfterStop != nil {
+		t.Fatalf("expected timer to be nil after Stop()")
 	}
 }

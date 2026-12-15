@@ -268,6 +268,8 @@ private:
         ECDI::TextBox* settingsPermissionMode = nullptr; // v6：默认权限模式（plan / ask / edit / auto）
         ECDI::TextBox* settingsAllowReadOnlyCmds = nullptr; // v6：只读 git 命令自动放行（off / on）
         ECDI::TextBox* settingsLiveStepFold = nullptr;      // v6：运行中次级折叠（b1 / b2）
+        ECDI::TextBox* settingsWorkspace = nullptr;         // v7：默认工作区（首次使用必填）
+        ECDI::Button* settingsWorkspaceBrowse = nullptr;    // v7：默认工作区「浏览…」
         ECDI::Panel* settingsTabBar = nullptr;
         ECDI::Button* settingsTabConn = nullptr;
         ECDI::Button* settingsTabOrch = nullptr;
@@ -1108,15 +1110,19 @@ private:
         std::string todoBarLastCallId;     // T2：最近一次已生效的 todo_write id
         int ctxCapacity = 0;             // 当下分母：hello.context ⇒ usage.context ⇒ model ack 逐级覆盖
         std::string pendingModelId;      // 已发出未确认的切换请求 id（I11 在途）
-        std::string queuedModelProvider; // running/waiting 时排队；state 回 idle 后发出
-        // ★ 2026-10-27（v4 拆层）：排队的**目标模型名**。只存 provider 的话，
-        //   同一家下连点两个模型，后一次会覆盖前一次的 provider 而丢掉模型名
-        //   ——排队语义就退化成"随便切到那家的某个模型"。
-        std::string queuedModelName;
-        std::string queuedModelRole;            // "" / "planner" / "executor"
-        bool queuedHasThinkingOverride = false;
-        std::string queuedThinkingStyle;
-        std::string queuedThinkingEffort;
+        // ★ 2026-12：排队槽改 **FIFO 队列**（原先是 6 个标量 = 单槽）。
+        //   为什么要队列：编排器下一次保存可能同时影响 planner 与 executor 两个
+        //   角色（两份独立配置），单槽只能记住最后一个，前一个请求会丢。
+        //   ★ 每一项都要带**目标模型名**（v4 拆层）：只存 provider 的话，同一家下
+        //     连点两个模型，后一次会覆盖前一次的 provider 而丢掉模型名。
+        struct QueuedModelSwitch {
+            std::string provider, model;
+            std::string role;                  // "" / "planner" / "executor"
+            bool hasThinkingOverride = false;  // true ⇒ 用下面两个字段覆盖模型默认
+            std::string thinkingStyle;
+            std::string thinkingEffort;
+        };
+        std::deque<QueuedModelSwitch> queuedModelSwitches;  // running/waiting 时排队；idle + 无在途时发
 
         // ── 权限询问历史（右栏三行）──
         std::deque<std::pair<std::string, std::string>> askHist;   // {choice, question}
@@ -1596,6 +1602,10 @@ private:
     // 无参启动：配置 + 凭据都可用 ⇒ 填 options.corePath/coreArgs + m_coreApiKey
     // 返回 true（构造函数随后照常建 live 会话）；否则 false + 面板打开。
     bool TryAutoConnectFromConfig();
+    // ★ v7：默认工作区是否已配置且目录可用；StartupWorkspacePath 在普通启动且有效时
+    //   返回归一化路径，否则空（CLI/探针路径恒空，保留旧 cwd 行为）。
+    bool HasValidDefaultWorkspace() const;
+    std::string StartupWorkspacePath() const;
     void RunSettingsProbe();
     // ── P4 Phase I 探针（--preview-probe）：预览链的相判据在 RunPreviewProbe 内 ──
     void RunPreviewProbe();
@@ -1651,6 +1661,10 @@ private:
                          const std::string& thinkingStyleOverride = "",
                          const std::string& thinkingEffortOverride = "");
     void SendPendingModelSwitchIfIdle();                   // state=idle 时的排队兑现点
+    // ★ 2026-12：唯一入队口（FIFO + 同 (provider, model, role) 去重合并）。
+    //   "同键替换"而不是"整体追加"：连点/连存同一个目标时，参数以最新一次为准，
+    //   且不会因为排了 N 个相同请求而在 idle 后连发 N 次。
+    void EnqueueModelSwitch(const Session::QueuedModelSwitch& item);
     void CacheProviderKeys();           // 凭据库 → m_providerKeys（全部提供商；env 兜底见下）
     // ── ★★ §9.5（2026-10-27）：识别名（id）/ 显示名（name）分离 ──────────
     // 界面**唯一**的取名入口：name 空 ⇒ 回落 id（规格 9.5.2「不引入无名状态」）。
@@ -1961,6 +1975,8 @@ private:
     // ★★ P3.5（2026-10-24）：设置面板显隐是**模型侧状态**（与 m_sidebarVisible
     //   同一条纪律：只存在于控件上的显隐会被任何重建丢掉）。首启无配置 ⇒ true。
     bool m_settingsVisible = false;
+    // ★ 首启/缺默认工作区：面板在构造期标记打开，字段等建树后由 OpenSettingsPanel 预填。
+    bool m_prefillSettingsOnBuild = false;
     // ★★ P4 Phase I（2026-10-26）：预览 sheet 的模型侧状态（与 m_settingsVisible
     //   同一条纪律——只活在控件上的显隐会被任何重建丢掉）。内容（lines/error）
     //   也在模型侧：OpenPreview 时读一次盘，重建按它重新投影，**重建不读盘**。

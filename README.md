@@ -90,7 +90,7 @@ cd ..
 
 ### C. 常用运行方式
 
-- **直接启动（用户模式）**：双击 `harness_gui.exe` 读取 `%APPDATA%\ecdi-fake-harness\config.json`（首次启动显示设置引导面板）。API Key 仅保存在 Windows 凭据管理器，配置文件类型层面不包含密钥；可用 `--config <path>` 指定隔离配置。界面默认处于**用户模式**，按 `Ctrl+Shift+D` 或通过中栏 `···` 菜单可切换**开发者模式**。
+- **直接启动（用户模式）**：双击 `harness_gui.exe` 读取 `%APPDATA%\ecdi-fake-harness\config.json`（首次启动显示设置引导面板，且必须初始化**默认工作区**；普通启动不再把 GUI 所在目录当作默认工作区）。API Key 仅保存在 Windows 凭据管理器，配置文件类型层面不包含密钥；可用 `--config <path>` 指定隔离配置。界面默认处于**用户模式**，按 `Ctrl+Shift+D` 或通过中栏 `···` 菜单可切换**开发者模式**。
 - **零凭据真工具试跑（`--provider=script`）**：走真 Agent 循环、真实文件读写、`ask` 门与后台作业，不是静态回放：
   ```bat
   harness_gui.exe --core core/bin/ecdi-core.exe --core-args "--provider=script --workspace=."

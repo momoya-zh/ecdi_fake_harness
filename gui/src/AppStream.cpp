@@ -1362,6 +1362,12 @@ void HarnessApp::RouteLastMessage() {
                 m_thinkingPopupDirty = true;
             }
         }
+        // ★ 2026-12：FIFO 队列的**链式兑现**。一次保存可能排进 planner + executor
+        //   两个角色，而 idle 只触发一次（SendPendingModelSwitchIfIdle 每次只发队首，
+        //   且在有在途时不发）⇒ 必须在这里接着发下一条，否则第二条永远留在队列里。
+        //   pendingModelId 已在上方 OK/mismatch 分支清空；失败路径也走到这里——
+        //   一条切换失败不应把后面的请求一起饿死（每条独立 ok:false）。
+        SendPendingModelSwitchIfIdle();
         m_hudDirty = true;
         return;
     }

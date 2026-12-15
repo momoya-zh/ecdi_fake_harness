@@ -910,6 +910,53 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildSettingsSheet() {
             }
         };
 
+        // ── ★★ v7（2026-12-15）：默认工作区（首次使用必填）──
+        //   普通启动不再把 GUI 进程 cwd（双击 exe 时 = exe 所在目录）当默认工作区。
+        //   这里同时提供可编辑输入框与目录选择；保存时 OnSettingsSave 校验必须是已存在目录。
+        addLabel("默认工作区（首次使用必填；新会话从此目录开始，不再默认使用程序所在目录）");
+        {
+            auto row = std::make_unique<ECDI::Panel>();
+            row->SetSize(500, 30);
+            row->SetLayout(std::make_unique<ECDI::HorizontalLayout>(6, false, 0));
+            auto box = std::make_unique<ECDI::TextBox>();
+            m_hud.settingsWorkspace = box.get();
+            box->SetSingleLine(true);
+            box->SetTextColor(kDarkInk);
+            box->SetStyle(ECDI::TextBoxStyleOverride{
+                .background = kPanel2,
+                .border = kLine,
+                .cornerRadius = harness::kRadiusBtn,
+                .borderWidth = 1.0f,
+                .borderColor = kLine,
+                .verticalAlign = ECDI::VerticalAlignment::Center});
+            box->SetSize(410, 30);
+            box->SetStretch(1);
+            row->AddChild(std::move(box));
+
+            auto browse = std::make_unique<ECDI::Button>("浏览…");
+            m_hud.settingsWorkspaceBrowse = browse.get();
+            browse->SetTextColor(kDarkInk);
+            browse->SetFont(harness::SansFont(harness::kFontSmall));
+            browse->SetStyle(ECDI::ButtonStyleOverride{
+                .background = kPanel2,
+                .border = kLine,
+                .borderWidth = 1.0f,
+                .cornerRadius = kRadiusBtn,
+                .pressedBackground = kToolHeaderPressed,
+                .hoverBackground = kToolHeaderHover});
+            browse->SetSize(84, 30);
+            browse->SetOnClick([this] {
+                std::string picked;
+                if (harness::internal::BrowseForFolderPath(L"选择默认工作区", picked) ==
+                        harness::internal::FolderPickResult::Ok &&
+                    m_hud.settingsWorkspace) {
+                    m_hud.settingsWorkspace->SetText(picked);
+                }
+            });
+            row->AddChild(std::move(browse));
+            content->AddChild(std::move(row));
+        }
+
         // ── ★★ 2026-10-25 修复（实测反馈「上面空一大片」）─────────────
         //   此前这三件**分居两处**：`list` 挂在 content 首位（字段之前）、`listCap`
         //   挂在 panel 底部（字段之后）⇒ ① 空列表时字段上方恒留 108px 纯空白
@@ -1374,8 +1421,21 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildSettingsSheet() {
                     if (sp->originKind == "live") { anyLive = true; break; }
                 }
                 if (!anyLive && m_sess) {
-                    AddNoticeRow("[未连接提供商：用 ··· 菜单的「设置」填写连接信息]",
-                                 kDarkMuted);
+                    std::string normalized;
+                    const bool workspaceMissing =
+                        !m_options.sourceFromCli &&
+                        !harness::internal::NormalizeExistingDirectory(
+                            m_appConfig.defaultWorkspace, normalized);
+                    if (workspaceMissing) {
+                        AddNoticeRow(
+                            m_appConfig.defaultWorkspace.empty()
+                                ? "[未设置默认工作区：用 ··· 菜单的「设置」选择默认工作区]"
+                                : "[默认工作区不可用：用 ··· 菜单的「设置」重新选择]",
+                            kDarkMuted);
+                    } else {
+                        AddNoticeRow("[未连接提供商：用 ··· 菜单的「设置」填写连接信息]",
+                                     kDarkMuted);
+                    }
                     Relayout();
                     RequestRepaint();
                 }

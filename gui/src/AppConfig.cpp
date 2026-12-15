@@ -199,6 +199,12 @@ bool AppConfig::Load(std::string& error) {
         corePath = core->text;
     }
 
+    // ★ v7（2026-12-15）：默认工作区。老配置缺失 ⇒ 空（首次打开会要求初始化）。
+    defaultWorkspace.clear();
+    if (const auto* dw = root.Find("defaultWorkspace"); dw && dw->IsString()) {
+        defaultWorkspace = dw->text;
+    }
+
     knownWorkspaces.clear();
     if (const auto* kw = root.Find("knownWorkspaces"); kw && kw->IsArray()) {
         for (const auto& item : kw->array) {
@@ -520,6 +526,12 @@ bool AppConfig::Save(std::string& error) const {
         v.type = json::Value::Type::String;
         v.text = corePath;
         root.object["corePath"] = std::move(v);
+    }
+    {
+        json::Value v;
+        v.type = json::Value::Type::String;
+        v.text = defaultWorkspace;
+        root.object["defaultWorkspace"] = std::move(v);
     }
     {
         json::Value kwArr;

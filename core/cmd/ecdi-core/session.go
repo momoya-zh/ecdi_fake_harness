@@ -1385,6 +1385,26 @@ func (s *session) runToolCall(turnCtx context.Context, c aggregatedCall, answerC
 	s.emit(map[string]any{"t": "block_start", "id": callID,
 		"kind": "tool_call", "name": c.Name, "args": argsMap})
 
+	// ★ A4 统一闸门：参数只能是合法 JSON object（空串 = 无参调用）。
+	//   旧实现三协议处置不一（chat/responses 塞 _invalid_json、anthropic 直接 {}），
+	//   半截流下 MCP 工具会被无参转发、写类工具拿到空参数——统一成
+	//   「不可解析 ⇒ 不执行，把解析错误作为工具观察回给模型」。
+	if raw, bad := badToolArguments(c.Arguments); bad {
+		s.log("tool %s rejected: arguments are not a valid JSON object (len=%d)", c.Name, len(c.Arguments))
+		out := "工具参数不是合法 JSON 对象，已拒绝执行。原始参数（可能因流截断而不完整）：" + raw
+		resultID := s.nextBlockID()
+		s.emit(map[string]any{"t": "block_start", "id": resultID,
+			"kind": "tool_result", "for": callID})
+		s.emit(map[string]any{"t": "delta", "id": resultID, "text": out})
+		s.emit(map[string]any{"t": "block_end", "id": resultID, "ok": false})
+		s.emit(map[string]any{"t": "block_end", "id": callID, "ok": false, "summary": "参数无效"})
+		s.history = append(s.history, chatMessage{Role: "tool", ToolCallID: c.ID, Content: out})
+		if s.ctxWriter != nil {
+			_ = s.ctxWriter.AppendMsg(contextlog.Message{Role: "tool", Content: out, ToolCallID: c.ID})
+		}
+		return
+	}
+
 	if c.Name == "ask_user" {
 		var res toolResult
 		var summary string
@@ -2737,6 +2757,24 @@ func parseArgs(raw string) map[string]any {
 	return map[string]any{"_raw": raw}
 }
 
+// badToolArguments：工具参数必须是合法的 JSON object（空串 = 无参调用的合法写法）。
+// 返回 true 时 raw 是（按 rune 截到 500 的）原始参数，供工具观察回给模型。
+func badToolArguments(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", false
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &obj); err == nil && obj != nil {
+		return "", false
+	}
+	runes := []rune(raw)
+	if len(runes) > 500 {
+		return string(runes[:500]) + "…", true
+	}
+	return raw, true
+}
+
 // summarizeArgs：ask 问题里的参数摘要（≤200 字符——问题要一眼能读完）。
 // ★ 按 rune 截断：省略号「…」占 3 字节，按字节切会把摘要切在多字节字符中间。
 func summarizeArgs(raw string) string {
@@ -2879,24 +2917,6 @@ func (s *session) handleModelSwitch(msg wire.GuiMsg, arrived wire.State) {
 		s.emit(ack)
 		return
 	}
-	// ★★ 2026-10-27（v4 第三步）：两个参数**跟着模型走**，所以"没带"与"带了 0"
-	//   必须分开处理：没带（老 GUI）= 沿用；带了 0 = 这个模型没标容量 ⇒ **清零**，
-	//   让 usage 不再带 context（GUI 显示 —），请求体也不再带 max_tokens。
-	//   原来一律 `> 0 才覆盖`，于是切到"没标容量"的模型时分母还是上一个模型的
-	//   （百分比是假的），max_tokens 也照旧发上一个模型的上限。
-	if msg.Context != nil {
-		s.ctxCapacity = int(*msg.Context)
-	}
-	if msg.MaxOutput != nil {
-		s.maxOutput = int(*msg.MaxOutput)
-	}
-	if msg.ThinkingStyle != nil {
-		pc.ThinkingStyle = *msg.ThinkingStyle
-	}
-	if msg.ThinkingEffort != nil {
-		pc.ThinkingEffort = *msg.ThinkingEffort
-	}
-
 	// ★★ 2026-12：executor 分支在此**分道**——只覆盖实施模型的配置与流，
 	//   planner 侧（s.llm / s.activeCfg / phase）一概不动，除非此刻正处于
 	//   execute 阶段（那时激活模型本来就是 executor，必须跟着对齐容量与折叠，
@@ -2905,15 +2925,31 @@ func (s *session) handleModelSwitch(msg wire.GuiMsg, arrived wire.State) {
 		s.handleExecutorModelSwitch(msg, pc, ack)
 		return
 	}
-	pc.Context = s.ctxCapacity
-	pc.MaxOutput = s.maxOutput
-	s.providers[msg.Provider] = pc
+	nextCtx := s.ctxCapacity
+	if msg.Context != nil {
+		nextCtx = int(*msg.Context)
+	}
+	nextOut := s.maxOutput
+	if msg.MaxOutput != nil {
+		nextOut = int(*msg.MaxOutput)
+	}
+	if msg.ThinkingStyle != nil {
+		pc.ThinkingStyle = *msg.ThinkingStyle
+	}
+	if msg.ThinkingEffort != nil {
+		pc.ThinkingEffort = *msg.ThinkingEffort
+	}
+	pc.Context = nextCtx
+	pc.MaxOutput = nextOut
 	stream, err := newLLMStreamer(pc, s.log)
 	if err != nil {
 		ack["message"] = err.Error()
 		s.emit(ack)
 		return
 	}
+	s.ctxCapacity = nextCtx
+	s.maxOutput = nextOut
+	s.providers[msg.Provider] = pc
 	s.llm = stream
 	s.activeCfg = pc
 	if s.orch != nil && s.orch.enabled {
@@ -2936,16 +2972,22 @@ func (s *session) handleModelSwitch(msg wire.GuiMsg, arrived wire.State) {
 	ack["ok"] = true
 	ack["model"] = pc.Model
 	ack["context"] = s.ctxCapacity
-	ack["maxOutput"] = s.maxOutput
-	if pc.ThinkingStyle != "" {
-		ack["thinkingStyle"] = pc.ThinkingStyle
+	effOut := effectiveMaxOutput(pc)
+	ack["maxOutput"] = effOut
+	effStyle, effEffort := effectiveThinkingAck(pc.APIFormat, pc.ThinkingStyle, pc.ThinkingEffort)
+	if (pc.APIFormat == "" || pc.APIFormat == llmAPIFormatOpenAIChat) &&
+		strings.TrimSpace(pc.ThinkingStyle) != "" && effStyle == "" {
+		s.log("model switch: unknown thinkingStyle %q ignored", pc.ThinkingStyle)
 	}
-	if pc.ThinkingEffort != "" {
-		ack["thinkingEffort"] = pc.ThinkingEffort
+	if effStyle != "" {
+		ack["thinkingStyle"] = effStyle
+	}
+	if effEffort != "" {
+		ack["thinkingEffort"] = effEffort
 	}
 	s.emit(ack)
 	s.log("model switched: provider=%q apiFormat=%s model=%q context=%d maxOutput=%d thinking=%s/%s (history kept)",
-		msg.Provider, pc.APIFormat, pc.Model, s.ctxCapacity, s.maxOutput, pc.ThinkingStyle, pc.ThinkingEffort)
+		msg.Provider, pc.APIFormat, pc.Model, s.ctxCapacity, effOut, effStyle, effEffort)
 }
 
 // handleExecutorModelSwitch：`model` 请求带 `role:"executor"` 的分支（协议 §3.11）。
@@ -3032,17 +3074,23 @@ func (s *session) handleExecutorModelSwitch(msg wire.GuiMsg, pc llmConfig, ack m
 	ack["role"] = roleExecutor
 	ack["model"] = base.Model
 	ack["context"] = base.Context
-	ack["maxOutput"] = base.MaxOutput
-	if base.ThinkingStyle != "" {
-		ack["thinkingStyle"] = base.ThinkingStyle
+	effOut := effectiveMaxOutput(base)
+	ack["maxOutput"] = effOut
+	effStyle, effEffort := effectiveThinkingAck(base.APIFormat, base.ThinkingStyle, base.ThinkingEffort)
+	if (base.APIFormat == "" || base.APIFormat == llmAPIFormatOpenAIChat) &&
+		strings.TrimSpace(base.ThinkingStyle) != "" && effStyle == "" {
+		s.log("executor model switch: unknown thinkingStyle %q ignored", base.ThinkingStyle)
 	}
-	if base.ThinkingEffort != "" {
-		ack["thinkingEffort"] = base.ThinkingEffort
+	if effStyle != "" {
+		ack["thinkingStyle"] = effStyle
+	}
+	if effEffort != "" {
+		ack["thinkingEffort"] = effEffort
 	}
 	s.emit(ack)
 	s.log("executor model switched: provider=%q apiFormat=%s model=%q context=%d maxOutput=%d thinking=%s/%s phase=%s active=%t",
-		msg.Provider, base.APIFormat, base.Model, base.Context, base.MaxOutput,
-		base.ThinkingStyle, base.ThinkingEffort, s.orch.phase, inExecute)
+		msg.Provider, base.APIFormat, base.Model, base.Context, effOut,
+		effStyle, effEffort, s.orch.phase, inExecute)
 }
 
 // ── v3：工作区租约（与假 core 同构；注释从简，语义见 wire/session 原始出处）──

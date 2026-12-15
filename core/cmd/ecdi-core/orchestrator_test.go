@@ -962,3 +962,59 @@ func TestOrchestrator_RoleExecutorModelSwitch(t *testing.T) {
 		t.Fatalf("expected ok:false when orchestrator disabled, got %v", m4Ack)
 	}
 }
+
+
+func TestOrchestrator_RoleExecutorDoesNotPollutePlanPhaseCapacity(t *testing.T) {
+	var mu sync.Mutex
+	planSrv := httptest.NewServer(sseScriptHandler(t, []sseScript{
+		{chunks: []string{deltaChunk("", "", `[{"index":0,"id":"p1","function":{"name":"handoff_to_executor","arguments":"{\"title\":\"Do\",\"plan\":\"Step\"}"}}]`)}},
+	}, nil, &mu))
+	defer planSrv.Close()
+	execSrv := httptest.NewServer(sseScriptHandler(t, []sseScript{
+		{chunks: []string{deltaChunk("Done.", "", "")}},
+	}, nil, &mu))
+	defer execSrv.Close()
+
+	s, lines, out := newOrchTestSession(t, planSrv.URL, execSrv.URL, orchApprovalAuto, 4, permissionEdit)
+	s.ctxCapacity = 200000
+	s.maxOutput = 4096
+	s.orch.plannerCfg.Context = 200000
+	s.orch.plannerCfg.MaxOutput = 4096
+	s.providers["prov-exec"] = s.orch.executorCfg
+
+	done := make(chan error, 1)
+	go func() { done <- s.run() }()
+
+	lines <- wire.StampedLine{
+		Text: `{"t":"model","id":"m1","provider":"prov-exec","model":"exec-v1","context":1000000,"maxOutput":65536,"role":"executor"}`,
+		St:   wire.CodeIdle,
+	}
+	for i := 0; i < 200; i++ {
+		if strings.Contains(out.String(), `"id":"m1"`) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if s.ctxCapacity != 200000 || s.maxOutput != 4096 {
+		t.Fatalf("plan phase capacity polluted by executor switch: ctx=%d maxOut=%d", s.ctxCapacity, s.maxOutput)
+	}
+	if s.orch.executorCfg.Context != 1000000 || s.orch.executorCfg.MaxOutput != 65536 {
+		t.Fatalf("executorCfg not updated: ctx=%d maxOut=%d", s.orch.executorCfg.Context, s.orch.executorCfg.MaxOutput)
+	}
+
+	lines <- wire.StampedLine{Text: `{"t":"prompt","client_id":"c1","text":"go"}`, St: wire.CodeIdle}
+	for i := 0; i < 300; i++ {
+		if strings.Contains(out.String(), `"value":"idle"`) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if s.ctxCapacity != 1000000 || s.maxOutput != 65536 {
+		t.Fatalf("expected execute phase to adopt updated executor capacity, got ctx=%d maxOut=%d", s.ctxCapacity, s.maxOutput)
+	}
+
+	close(lines)
+	if err := <-done; err != nil {
+		t.Fatalf("run: %v", err)
+	}
+}

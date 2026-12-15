@@ -16,6 +16,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,10 +25,12 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -82,7 +86,17 @@ type llmStreamResult struct {
 	FinishReason       string
 	ReasoningSignature string
 	RedactedThinking   []string
+	// Terminated = 本轮流见到了协议终止符（chat 的 [DONE] / finish_reason，
+	// anthropic 的 message_stop，responses 的 response.completed/incomplete/failed）。
+	// term 为 false 表示 TCP 干净关闭但流没走到终点——半截流不得算成功
+	// （半截 tool_calls 参数会被当成合法调用执行，半截正文会污染 history）。
+	Terminated bool
 }
+
+// errStreamUnterminated：SSE 读到 EOF 却没见到协议终止符。
+// 归为**可重试**（连接本身是好的，重发一次通常能拿到完整流）；
+// 重试耗尽后由 Stream 作为错误返回，本轮不落历史。
+var errStreamUnterminated = errors.New("流提前结束：未收到协议终止符")
 
 // llmStreamer = 模型来源的唯一契约。HTTP 与 script 都必须走同一套 agent loop；
 // 不为演示另建 session，避免工具执行、ask、持久化和 job 出现第二套语义。
@@ -267,7 +281,10 @@ type chatMessage struct {
 	Role               string        `json:"role"`
 	Content            string        `json:"content"`
 	Images             []chatImage   `json:"-"`
-	ReasoningContent   string        `json:"reasoning_content,omitempty"`
+	// ★ B2（请求体卫生）：reasoning_content 是**响应侧**字段。带 omitempty 反序列化时
+	//   会把同轮工具循环内的思维链原样回传给任何 chat 兼容端点（DeepSeek 白花 token，
+	//   严格网关直接 400）。anthropic codec 直接读字段构造 thinking 块，不从 JSON 取。
+	ReasoningContent   string        `json:"-"`
 	ReasoningSignature string        `json:"-"`
 	RedactedThinking   []string      `json:"-"`
 	ModelTag           string        `json:"-"`
@@ -277,10 +294,11 @@ type chatMessage struct {
 }
 
 // apiToolCall = assistant 消息里的工具调用（回传给 API 的形态）。
+// Index 只在**流式响应**（tool_delta）里存在，请求侧没有这个字段的位置（B2）。
 type apiToolCall struct {
 	ID       string   `json:"id"`
 	Type     string   `json:"type"` // 恒 "function"
-	Index    int      `json:"index,omitempty"`
+	Index    int      `json:"-"`
 	Function funcSpec `json:"function"`
 }
 
@@ -421,6 +439,37 @@ func isHTTP2TransportError(err error) bool {
 		strings.Contains(msg, "PROTOCOL_ERROR")
 }
 
+// isPermanentNetworkError：DNS 不存在 / 证书类错误 / 连接被拒——重试一万次也一样。
+// ★ C2：这些错误都实现了 net.Error（或包在 url.Error 里），不显式排掉就会被
+//   「任何 net.Error → 可重试」的旧逻辑吃满退避表（~31s）才报“host 写错了”。
+func isPermanentNetworkError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) && dnsErr.IsNotFound {
+		return true
+	}
+	var certErr *tls.CertificateVerificationError
+	if errors.As(err, &certErr) {
+		return true
+	}
+	var unknownAuthErr x509.UnknownAuthorityError
+	if errors.As(err, &unknownAuthErr) {
+		return true
+	}
+	var hostErr x509.HostnameError
+	if errors.As(err, &hostErr) {
+		return true
+	}
+	var invalidErr x509.CertificateInvalidError
+	if errors.As(err, &invalidErr) {
+		return true
+	}
+	return errors.Is(err, syscall.ECONNREFUSED) ||
+		(runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(10061)))
+}
+
 func isRetryableLLMError(err error) (bool, time.Duration) {
 	if err == nil {
 		return false, 0
@@ -439,6 +488,9 @@ func isRetryableLLMError(err error) (bool, time.Duration) {
 	var httpErr *llmHTTPError
 	if errors.As(err, &httpErr) {
 		return httpErr.retryable(), httpErr.retryAfter
+	}
+	if isPermanentNetworkError(err) {
+		return false, 0
 	}
 	var urlErr *url.Error
 	if errors.As(err, &urlErr) {
@@ -475,37 +527,80 @@ func isRetryableLLMError(err error) (bool, time.Duration) {
 	if errors.As(err, &opErr) {
 		return true, 0
 	}
+	if errors.Is(err, errStreamUnterminated) {
+		return true, 0
+	}
 	if strings.HasPrefix(err.Error(), "读取流中断: ") {
 		return true, 0
 	}
 	return false, 0
 }
 
+// idleTimeoutReader：流内无数据超过 timeout ⇒ 取消请求。
+// ★ C3：单 timer 复用（旧实现每次 Read 都 time.AfterFunc，SSE 小行几千次读
+//   就是几千个定时器）。用 gen/armGen 保证在途回调不会误自杀：
+//   Read 前 gen++ 并记 armGen = gen；Read 返回后再 gen++（作废回调）。
+//   回调触发时仅当 gen == armGen（仍在同一次阻塞读）才视为超时。
 type idleTimeoutReader struct {
 	rc       io.ReadCloser
 	timeout  time.Duration
 	onIdle   func()
 	timedOut atomic.Bool
+
+	mu    sync.Mutex
+	timer *time.Timer
+	armed bool
+}
+
+func (r *idleTimeoutReader) Stop() {
+	r.mu.Lock()
+	r.armed = false
+	if r.timer != nil {
+		r.timer.Stop()
+		r.timer = nil
+	}
+	r.mu.Unlock()
 }
 
 func (r *idleTimeoutReader) Read(p []byte) (int, error) {
 	if r.timeout <= 0 {
 		return r.rc.Read(p)
 	}
-	var done atomic.Bool
-	t := time.AfterFunc(r.timeout, func() {
-		if done.CompareAndSwap(false, true) {
-			r.timedOut.Store(true)
-			if r.onIdle != nil {
-				r.onIdle()
+	r.mu.Lock()
+	r.armed = true
+	if r.timer == nil {
+		var self *time.Timer
+		self = time.AfterFunc(r.timeout, func() {
+			r.mu.Lock()
+			hit := r.armed && r.timer == self
+			if hit {
+				r.armed = false
+				r.timer = nil
 			}
-		}
-	})
-	n, err := r.rc.Read(p)
-	if done.CompareAndSwap(false, true) {
-		t.Stop()
+			r.mu.Unlock()
+			if hit {
+				r.timedOut.Store(true)
+				if r.onIdle != nil {
+					r.onIdle()
+				}
+			}
+		})
+		r.timer = self
+	} else {
+		r.timer.Reset(r.timeout)
 	}
-	if r.timedOut.Load() && err != nil {
+	r.mu.Unlock()
+
+	n, err := r.rc.Read(p)
+
+	r.mu.Lock()
+	r.armed = false
+	if r.timer != nil && !r.timer.Stop() {
+		r.timer = nil
+	}
+	timedOut := r.timedOut.Load()
+	r.mu.Unlock()
+	if timedOut && err != nil {
 		return n, &streamIdleTimeoutError{timeout: r.timeout}
 	}
 	return n, err
@@ -688,6 +783,7 @@ func (c *llmClient) streamOnce(ctx context.Context, codec llmCodec, urlStr strin
 			_ = resp.Body.Close()
 		},
 	}
+	defer idleReader.Stop()
 
 	res, hadPartial, err = codec.ParseSSE(ctx, idleReader, onDelta, c.log)
 	if err != nil {
@@ -708,6 +804,12 @@ func (c *llmClient) streamOnce(ctx context.Context, codec llmCodec, urlStr strin
 			return res, hadPartial, usedHTTP1, err
 		}
 		return res, hadPartial, usedHTTP1, fmt.Errorf("读取流中断: %w", err)
+	}
+	// 干净 EOF 但没见到协议终止符 ⇒ 半截流不算成功。hadPartial 为 true 时
+	// 半截 tool_calls 参数 / 半截正文会被当成合法结果落进 history，所以
+	// 必须在返回前把它变成一个**可重试错误**，交给 Stream 的退避循环重发。
+	if !res.Terminated {
+		return res, hadPartial, usedHTTP1, errStreamUnterminated
 	}
 	return res, hadPartial, usedHTTP1, nil
 }
@@ -784,6 +886,27 @@ func sanitizeOpenAIChatMessages(msgs []chatMessage) []chatMessage {
 	return out
 }
 
+type openaiChatWireMsg struct {
+	Role             string        `json:"role"`
+	Content          string        `json:"content"`
+	ReasoningContent string        `json:"reasoning_content,omitempty"`
+	ToolCalls        []apiToolCall `json:"tool_calls,omitempty"`
+	ToolCallID       string        `json:"tool_call_id,omitempty"`
+}
+
+func toOpenAIChatWireMsg(m chatMessage) openaiChatWireMsg {
+	wm := openaiChatWireMsg{
+		Role:       m.Role,
+		Content:    m.Content,
+		ToolCalls:  m.ToolCalls,
+		ToolCallID: m.ToolCallID,
+	}
+	if m.Role == "assistant" && len(m.ToolCalls) > 0 && m.ReasoningContent != "" {
+		wm.ReasoningContent = m.ReasoningContent
+	}
+	return wm
+}
+
 func (openaiChatCodec) BuildPayload(cfg llmConfig, msgs []chatMessage, tools []toolDef) ([]byte, error) {
 	msgs = sanitizeOpenAIChatMessages(msgs)
 	hasImages := false
@@ -793,8 +916,14 @@ func (openaiChatCodec) BuildPayload(cfg llmConfig, msgs []chatMessage, tools []t
 			break
 		}
 	}
-	var payloadMsgs any = msgs
-	if hasImages {
+	var payloadMsgs any
+	if !hasImages {
+		wireMsgs := make([]openaiChatWireMsg, len(msgs))
+		for i, m := range msgs {
+			wireMsgs[i] = toOpenAIChatWireMsg(m)
+		}
+		payloadMsgs = wireMsgs
+	} else {
 		wireMsgs := make([]any, 0, len(msgs)+2)
 		var pendingToolImages []chatImage
 		makeImagePart := func(img chatImage) map[string]any {
@@ -827,7 +956,7 @@ func (openaiChatCodec) BuildPayload(cfg llmConfig, msgs []chatMessage, tools []t
 		}
 		for _, m := range msgs {
 			if m.Role == "tool" {
-				wireMsgs = append(wireMsgs, chatMessage{
+				wireMsgs = append(wireMsgs, openaiChatWireMsg{
 					Role:       "tool",
 					Content:    m.Content,
 					ToolCallID: m.ToolCallID,
@@ -852,7 +981,7 @@ func (openaiChatCodec) BuildPayload(cfg llmConfig, msgs []chatMessage, tools []t
 				})
 				continue
 			}
-			wireMsgs = append(wireMsgs, m)
+			wireMsgs = append(wireMsgs, toOpenAIChatWireMsg(m))
 		}
 		flushToolImages()
 		payloadMsgs = wireMsgs
@@ -870,6 +999,9 @@ func (openaiChatCodec) BuildPayload(cfg llmConfig, msgs []chatMessage, tools []t
 		// tools 上交前套 OpenAI 兼容协议的包装层（toolEnvelope）。
 		enveloped := make([]toolEnvelope, len(tools))
 		for i, td := range tools {
+			if td.Parameters == nil {
+				td.Parameters = map[string]any{"type": "object", "properties": map[string]any{}, "required": []string{}}
+			}
 			enveloped[i] = toolEnvelope{Type: "function", Function: td}
 		}
 		body["tools"] = enveloped
@@ -900,6 +1032,7 @@ func (openaiChatCodec) ParseSSE(ctx context.Context, r io.Reader,
 	var usage *chatUsage
 	var hadPartial bool
 	var finishReason string
+	terminated := false // 见到 [DONE] 或 finish_reason 才算完整收尾（见 errStreamUnterminated）
 
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
@@ -913,6 +1046,7 @@ func (openaiChatCodec) ParseSSE(ctx context.Context, r io.Reader,
 		}
 		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
 		if data == "[DONE]" {
+			terminated = true
 			break
 		}
 		var chunk streamChunk
@@ -959,8 +1093,10 @@ func (openaiChatCodec) ParseSSE(ctx context.Context, r io.Reader,
 		}
 		if chunk.Choices[0].Finish != "" {
 			// finish_reason 出现不代表流结束（后面还有 usage 块），
-			// 记录但继续读到 [DONE] / EOF。
+			// 记录但继续读到 [DONE] / EOF。★ 它也是完整的完成信号：
+			// 部分老网关不发 [DONE]，只有 finish_reason 收尾。
 			finishReason = chunk.Choices[0].Finish
+			terminated = true
 			continue
 		}
 	}
@@ -971,7 +1107,7 @@ func (openaiChatCodec) ParseSSE(ctx context.Context, r io.Reader,
 	for _, i := range order {
 		calls = append(calls, *agg[i])
 	}
-	return &llmStreamResult{Calls: calls, Usage: usage, FinishReason: finishReason}, hadPartial, nil
+	return &llmStreamResult{Calls: calls, Usage: usage, FinishReason: finishReason, Terminated: terminated}, hadPartial, nil
 }
 
 // streamChunk = SSE data 行的解析目标（只取需要的字段）。
@@ -1027,4 +1163,41 @@ func applyThinkingParams(body map[string]any, style, effort string) {
 	case "enable_thinking":
 		body["enable_thinking"] = !isOff
 	}
+}
+
+func isValidChatThinkingStyle(style string) bool {
+	switch strings.ToLower(strings.TrimSpace(style)) {
+	case "reasoning_effort", "thinking", "enable_thinking":
+		return true
+	default:
+		return false
+	}
+}
+
+func effectiveThinkingAck(apiFormat, style, effort string) (effStyle, effEffort string) {
+	norm, err := normalizeAPIFormat(apiFormat)
+	if err != nil {
+		norm = llmAPIFormatOpenAIChat
+	}
+	effort = strings.TrimSpace(effort)
+	if strings.EqualFold(effort, "default") {
+		effort = ""
+	}
+	switch norm {
+	case llmAPIFormatAnthropic, llmAPIFormatOpenAIResponses:
+		return "", effort
+	default:
+		style = strings.ToLower(strings.TrimSpace(style))
+		if !isValidChatThinkingStyle(style) {
+			return "", ""
+		}
+		return style, effort
+	}
+}
+
+func effectiveMaxOutput(cfg llmConfig) int {
+	if norm, err := normalizeAPIFormat(cfg.APIFormat); err == nil && norm == llmAPIFormatAnthropic {
+		return effectiveAnthropicMaxTokens(cfg)
+	}
+	return cfg.MaxOutput
 }

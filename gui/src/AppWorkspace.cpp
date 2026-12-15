@@ -33,6 +33,28 @@
 using harness::internal::PathToUtf8;
 using harness::internal::Utf8FromWidePath;
 
+namespace harness {
+namespace internal {
+
+FolderPickResult BrowseForFolderPath(const wchar_t* title, std::string& outPath) {
+    BROWSEINFOW browse{};
+    browse.lpszTitle = title;
+    browse.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+    LPITEMIDLIST item = SHBrowseForFolderW(&browse);
+    if (!item) return FolderPickResult::Cancelled;
+    wchar_t selected[MAX_PATH]{};
+    const bool ok = SHGetPathFromIDListW(item, selected) != FALSE;
+    CoTaskMemFree(item);
+    if (!ok) return FolderPickResult::Failed;
+    std::string path = Utf8FromWidePath(selected);
+    if (path.empty()) return FolderPickResult::Failed;
+    outPath = path;
+    return FolderPickResult::Ok;
+}
+
+}  // namespace internal
+}  // namespace harness
+
 // P1.5：发送路径（发送按钮与 --auto-prompt 共用）
 bool HarnessApp::SendPrompt(const std::string& text, const std::vector<std::string>& images) {
     const std::string owned = text;
@@ -263,6 +285,11 @@ bool HarnessApp::RemoveWorkspace(const std::string& workspaceId) {
     }
 
     // 2. 从工作区注册表中移除（在可能新建兜底会话前摘除，避免继承已删工作区）
+    // ★ 若默认工作区正是被移除的这个目录，先清空配置值（在兜底会话创建之前）：
+    //   否则兜底会话会立刻按旧默认值重新把它注册回侧栏。
+    if (harness::internal::PathsEquivalent(m_appConfig.defaultWorkspace, wsPath)) {
+        m_appConfig.defaultWorkspace.clear();
+    }
     m_workspaces.erase(
         std::remove_if(m_workspaces.begin(), m_workspaces.end(),
                        [&workspaceId](const std::unique_ptr<Workspace>& w) {
@@ -299,9 +326,13 @@ bool HarnessApp::RemoveWorkspace(const std::string& workspaceId) {
             Session* fb = CreateSessionFromOptions();
             if (fb) {
                 fb->label = "会话 1";
-                // 最后一个工作区被用户主动移除时，阻止自动把 GUI cwd 重新注册为工作区
-                fb->workspaceSyncStarted = true;
-                fb->workspaceStatus = "未选择工作区";
+                // 最后一个工作区被用户主动移除：没有可用默认工作区时阻止自动把
+                // GUI cwd 重新注册为工作区；若另有已初始化的默认工作区，则让首次
+                // 同步按它确认（兜底会话的子 core 也按同一路径启动）。
+                if (StartupWorkspacePath().empty()) {
+                    fb->workspaceSyncStarted = true;
+                    fb->workspaceStatus = "未选择工作区";
+                }
                 SwitchToSession(m_sessions.size() - 1);
                 if (fb->writer) fb->writer->Hello("0.0.1");
                 if (m_options.timed) fb->timedAnchor = std::chrono::steady_clock::now();
@@ -440,14 +471,28 @@ void HarnessApp::MaybeStartWorkspaceSync() {
     //   core 的 stderr 才能发现——所以这条不是"体验优化"，是**纠错**。
     std::string initialPath = m_sess->workspaceInheritedPath;
     if (initialPath.empty()) {
-        const std::filesystem::path cwd = std::filesystem::current_path(ec);
-        if (ec) {
-            m_sess->workspaceSyncStarted = true;
-            m_sess->workspaceStatus = "无法读取启动工作目录：" + ec.message();
-            RefreshHud();
-            return;
+        // ★ 默认工作区（2026-12-15）：普通启动（无 --replay/--core）不再回落到 GUI
+        //   进程 cwd（双击 exe 时就是 exe 所在目录）。必须用首次打开时初始化的默认
+        //   工作区；没有就停在未设置状态、如实上屏，而不是悄悄猜一个目录。
+        //   CLI/探针路径（sourceFromCli）保持旧的 cwd 行为，既有探针基线不变。
+        if (!m_options.sourceFromCli) {
+            initialPath = StartupWorkspacePath();
+            if (initialPath.empty()) {
+                m_sess->workspaceSyncStarted = true;
+                m_sess->workspaceStatus = "未设置默认工作区";
+                RefreshHud();
+                return;
+            }
+        } else {
+            const std::filesystem::path cwd = std::filesystem::current_path(ec);
+            if (ec) {
+                m_sess->workspaceSyncStarted = true;
+                m_sess->workspaceStatus = "无法读取启动工作目录：" + ec.message();
+                RefreshHud();
+                return;
+            }
+            initialPath = PathToUtf8(cwd);
         }
-        initialPath = PathToUtf8(cwd);
     }
     // ★ 继承路径只消费一次：若这次请求被 core 拒绝，**不**自动改用 cwd 重试。
     //   被拒不等于"路径不存在"（core 可能因自己的原因拒），而擅自换一个目录重问
@@ -499,20 +544,14 @@ void HarnessApp::ChooseWorkspaceFolder() {
         }
         return;
     }
-    BROWSEINFOW browse{};
-    browse.lpszTitle = L"选择工作区文件夹";
-    browse.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
-    LPITEMIDLIST item = SHBrowseForFolderW(&browse);
-    if (!item) return;
-    wchar_t selected[MAX_PATH]{};
-    const bool ok = SHGetPathFromIDListW(item, selected) != FALSE;
-    CoTaskMemFree(item);
-    if (!ok) {
+    std::string path;
+    const auto picked = harness::internal::BrowseForFolderPath(L"选择工作区文件夹", path);
+    if (picked == harness::internal::FolderPickResult::Cancelled) return;
+    if (picked != harness::internal::FolderPickResult::Ok) {
         m_sess->workspaceStatus = "无法读取所选文件夹";
         RefreshHud();
         return;
     }
-    const std::string path = Utf8FromWidePath(selected);
     if (path.empty() || !RequestWorkspace(path, false)) {
         if (!m_sess->disconnected) {
             m_sess->workspaceStatus = "工作区请求未能发送";

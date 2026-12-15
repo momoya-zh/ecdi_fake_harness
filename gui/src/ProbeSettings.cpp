@@ -188,6 +188,10 @@ void HarnessApp::RunSettingsProbe() {
                  !m_hud.settingsKey || !m_hud.settingsKey->GetText().empty())) {
                 bad = "first-run fields must start empty (no prefill of secrets)";
             }
+            if (bad.empty() &&
+                (!m_hud.settingsWorkspace || !m_hud.settingsWorkspace->GetText().empty())) {
+                bad = "first-run default workspace field must start empty";
+            }
             report("first-run", bad);
         }
         // ② save：真填字段（SetText）+ 真点保存（SynthesizeClickAt 走派发链）。
@@ -215,6 +219,28 @@ void HarnessApp::RunSettingsProbe() {
         if (m_hud.settingsThinkingEffort) {
             m_hud.settingsThinkingEffort->SetText("high");
         }
+        // ★ 2026-12-15：默认工作区必填。先验证空工作区会被拒绝（配置不得落盘），
+        //   再填一个真实目录并保存成功。
+        bool workspaceGateOk = false;
+        {
+            const ECDI::Point gateAbs = m_hud.settingsSave->GetAbsolutePosition();
+            SynthesizeClickAt(static_cast<int>(gateAbs.x) + m_hud.settingsSave->GetWidth() / 2,
+                              static_cast<int>(gateAbs.y) + m_hud.settingsSave->GetHeight() / 2);
+            const std::string gateHint =
+                m_hud.settingsHint ? m_hud.settingsHint->GetText() : "";
+            std::error_code gateEc;
+            const bool configAbsent =
+                !std::filesystem::exists(AppConfig::DefaultPath(), gateEc);
+            workspaceGateOk =
+                gateHint.find("默认工作区") != std::string::npos && configAbsent;
+        }
+        std::error_code wsEc;
+        const std::filesystem::path probeWorkspace =
+            std::filesystem::temp_directory_path(wsEc) / "ecdi-settings-probe-workspace";
+        if (!wsEc) std::filesystem::create_directories(probeWorkspace, wsEc);
+        if (m_hud.settingsWorkspace && !wsEc) {
+            m_hud.settingsWorkspace->SetText(PathToUtf8(probeWorkspace));
+        }
         const ECDI::Point abs = m_hud.settingsSave->GetAbsolutePosition();
         SynthesizeClickAt(static_cast<int>(abs.x) + m_hud.settingsSave->GetWidth() / 2,
                           static_cast<int>(abs.y) + m_hud.settingsSave->GetHeight() / 2);
@@ -236,6 +262,15 @@ void HarnessApp::RunSettingsProbe() {
                     text.find(model) == std::string::npos) {
                     bad += std::string(bad.empty() ? "" : "; ") +
                            "config is missing baseUrl/model";
+                }
+                if (!workspaceGateOk) {
+                    bad += std::string(bad.empty() ? "" : "; ") +
+                           "save accepted an empty default workspace on first run";
+                }
+                if (text.find("\"defaultWorkspace\"") == std::string::npos ||
+                    text.find("ecdi-settings-probe-workspace") == std::string::npos) {
+                    bad += std::string(bad.empty() ? "" : "; ") +
+                           "config is missing defaultWorkspace";
                 }
                 // ★ 2026-11-21：思考参数也必须落盘（① 段）。判**两个键名 + 值**，
                 //   不判散文式子串——`"high"` 单独出现可能是别处的词。
@@ -1514,4 +1549,3 @@ void HarnessApp::AppendWorkspaceProbeSummary(std::string& json) {
     json += std::string("  \"workspaceProbePassed\": ") +
             (probePassed ? "true,\n" : "false,\n");
 }
-

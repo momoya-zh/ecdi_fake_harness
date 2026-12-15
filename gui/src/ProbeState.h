@@ -217,7 +217,7 @@ struct ProbeState {
     bool capRefusalTried = false;
     bool capRefusalModelCap = false;   // 试的那一刻 hasModelCap 的读数（应 false）
     bool capRefusalNotice = false;     // 拒绝通知行上屏
-    bool capRefusalNoPending = false;  // pendingModelId/queuedModelProvider 均空
+    bool capRefusalNoPending = false;  // pendingModelId 空 + queuedModelSwitches 空
 
     std::vector<SettingsProbeRec> settingsProbeLog;
     bool settingsProbeDone = false;

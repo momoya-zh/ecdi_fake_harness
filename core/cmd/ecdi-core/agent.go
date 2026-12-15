@@ -102,6 +102,13 @@ func (s *session) prepareDelegation(turnCtx context.Context, c aggregatedCall,
 		"kind": "tool_call", "name": c.Name, "args": argsMap})
 
 	d := &delegation{sess: s, call: c, callID: callID}
+	if raw, bad := badToolArguments(c.Arguments); bad {
+		s.log("delegation %s rejected: arguments are not a valid JSON object (len=%d)", c.Name, len(c.Arguments))
+		d.summary = "工具参数不是合法 JSON 对象，已拒绝执行。原始参数：" + raw
+		d.ok = false
+		d.reason = "invalid"
+		return d
+	}
 	d.task, _ = argsMap["task"].(string)
 	d.task = strings.TrimSpace(d.task)
 	d.name, _ = argsMap["name"].(string)
@@ -376,6 +383,9 @@ func (a *subagent) runTool(c aggregatedCall) toolResult {
 
 	var res toolResult
 	switch {
+	case func() bool { _, bad := badToolArguments(c.Arguments); return bad }():
+		raw, _ := badToolArguments(c.Arguments)
+		res = toolResult{OK: false, Output: "工具参数不是合法 JSON 对象，已拒绝执行。原始参数（可能因流截断而不完整）：" + raw}
 	case c.Name == "task":
 		res = toolResult{OK: false, Output: "子代理不能再派子代理（深度固定为 1）；需要更多探查就把结论说清，让主代理再派"}
 	case !isReadOnlyTool(c.Name):

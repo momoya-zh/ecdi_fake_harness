@@ -37,6 +37,17 @@ std::string Utf8FromWidePath(const std::wstring& value);
 std::wstring WideFromUtf8Path(const std::string& value);
 std::string PathToUtf8(const std::filesystem::path& value);
 
+// ── 默认工作区 / 文件夹选择（2026-12-15）──
+//   路径校验与归一化收在这里，保存配置、启动判定、移除工作区共用同一口径。
+//   `NormalizeExistingDirectory`：输入必须存在且是目录；成功时输出绝对、`/` 分隔、
+//   去尾随斜杠的 UTF-8 路径（与 core 的 workspace ack 规范化形式一致）。
+bool NormalizeExistingDirectory(const std::string& input, std::string& out);
+// 两个路径是否指向同一目录（先 filesystem::equivalent，失败时大小写不敏感比较）。
+bool PathsEquivalent(const std::string& a, const std::string& b);
+// 文件夹选择对话框（SHBrowseForFolderW）。
+enum class FolderPickResult { Cancelled, Failed, Ok };
+FolderPickResult BrowseForFolderPath(const wchar_t* title, std::string& outPath);
+
 // ── 几何常量（原先散在 App.cpp 匿名 ns 顶部）──
 //   ★ kPinThreshold：转录「贴底」判定阈值。跟随新行与「跳到最新」按钮的显隐
 //     共用同一条语义，两处各写一个数会漂移，故只留一份。

@@ -2424,7 +2424,7 @@ void HarnessApp::RefreshHud() {
             }
             m_probeState.capRefusalNotice = notice;
             m_probeState.capRefusalNoPending =
-                m_sess->pendingModelId.empty() && m_sess->queuedModelProvider.empty();
+                m_sess->pendingModelId.empty() && m_sess->queuedModelSwitches.empty();
         }
     }
     if (HudTouch("stateChip"), m_hud.stateChip) {

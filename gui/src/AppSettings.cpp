@@ -353,6 +353,20 @@ bool HarnessApp::TryAutoConnectFromConfig() {
         return false;
     }
     CacheProviderKeys();
+    // ★ v7（2026-12-15）：自动连接前必须有可用的默认工作区。缺失/失效就停在
+    //   首启设置面板要求初始化——不再把 GUI 进程 cwd（双击 exe 时即 exe 所在目录）
+    //   当成默认工作区。
+    {
+        std::string normalizedWorkspace;
+        if (!harness::internal::NormalizeExistingDirectory(m_appConfig.defaultWorkspace,
+                                                          normalizedWorkspace)) {
+            ECDI::Logger::Log(
+                ECDI::LogLevel::Warning,
+                ECDI::UTF8ToWide("AppConfig: default workspace missing or not a directory; onboarding required"));
+            return false;
+        }
+        m_appConfig.defaultWorkspace = normalizedWorkspace;
+    }
     std::string coreArgs;
     std::string apiKey;
     std::string displayModel;
@@ -376,6 +390,22 @@ bool HarnessApp::TryAutoConnectFromConfig() {
     m_options.coreArgs = coreArgs;
     m_options.fixtureName = displayModel + " (live)";
     return true;
+}
+
+bool HarnessApp::HasValidDefaultWorkspace() const {
+    std::string normalized;
+    return harness::internal::NormalizeExistingDirectory(m_appConfig.defaultWorkspace,
+                                                        normalized);
+}
+
+std::string HarnessApp::StartupWorkspacePath() const {
+    if (m_options.sourceFromCli) return {};
+    std::string normalized;
+    if (!harness::internal::NormalizeExistingDirectory(m_appConfig.defaultWorkspace,
+                                                      normalized)) {
+        return {};
+    }
+    return normalized;
 }
 
 bool HarnessApp::ResolveCoreLaunchConfig(std::string& outArgs, std::string& outApiKey,
@@ -527,6 +557,10 @@ void HarnessApp::OpenSettingsPanel() {
     m_pendingRenameFrom.clear();
     m_pendingRenameTo.clear();
     if (m_hud.settingsBase) {
+        // 默认工作区是全局值：面板入口每次覆盖成配置里的当前值（空 = 尚未初始化）。
+        if (m_hud.settingsWorkspace) {
+            m_hud.settingsWorkspace->SetText(m_appConfig.defaultWorkspace);
+        }
         const ProviderConfig* edit = m_appConfig.Find(m_editingProviderId);
         if (!edit) edit = m_appConfig.DefaultProvider();
         if (edit) {
@@ -581,7 +615,12 @@ void HarnessApp::OpenSettingsPanel() {
         RebuildSettingsOrchModelList();
         SetSettingsTab(0);
         m_hud.settingsKey->SetText("");
-        if (m_providerKeys.empty()) {
+        if (!m_options.sourceFromCli && !HasValidDefaultWorkspace()) {
+            m_hud.settingsHint->SetText(
+                m_appConfig.defaultWorkspace.empty()
+                    ? "请先选择默认工作区（必填，新会话从这里开始）"
+                    : "默认工作区不存在，请重新选择");
+        } else if (m_providerKeys.empty()) {
             m_hud.settingsHint->SetText("填写提供商连接信息，保存后连接");
         } else {
             m_hud.settingsHint->SetText("已保存的密钥不回显——留空则保持不变");
@@ -637,6 +676,22 @@ void HarnessApp::OnSettingsSave() {
     if (liveStepFold != "b1" && liveStepFold != "b2") {
         setHint("运行中次级折叠只认 b1 或 b2", kErrorDark);
         return;
+    }
+    // ★ v7：默认工作区。普通启动（非 CLI 来源）必填且必须是已存在目录；
+    //   不允许用 GUI cwd / exe 所在目录自动兜底。CLI/探针路径保持旧口径。
+    const std::string workspaceText = TrimCopy(
+        m_hud.settingsWorkspace ? m_hud.settingsWorkspace->GetText() : std::string());
+    std::string workspaceNorm;
+    if (!workspaceText.empty()) {
+        if (!harness::internal::NormalizeExistingDirectory(workspaceText, workspaceNorm)) {
+            setHint("默认工作区不存在或不是目录，请重新选择", kErrorDark);
+            return;
+        }
+    } else if (!m_options.sourceFromCli) {
+        setHint("请先选择默认工作区（必填，新会话从这里开始）", kErrorDark);
+        return;
+    } else {
+        workspaceNorm = m_appConfig.defaultWorkspace;
     }
     if (baseUrl.empty() || model.empty()) {
         setHint("BaseURL 和模型名不能为空", kErrorDark);
@@ -857,6 +912,8 @@ void HarnessApp::OnSettingsSave() {
             m_appConfig.executorModel = model;
         }
     }
+    const std::string defaultWorkspaceBefore = m_appConfig.defaultWorkspace;
+    m_appConfig.defaultWorkspace = workspaceNorm;
     m_appConfig.permissionMode = permissionMode;
     m_appConfig.allowReadOnlyCmds = (allowReadOnlyText == "on");
     m_appConfig.liveStepFold = liveStepFold;
@@ -887,6 +944,7 @@ void HarnessApp::OnSettingsSave() {
         m_appConfig.plannerModel = plannerModelBefore;
         m_appConfig.executorProviderId = execProvBefore;
         m_appConfig.executorModel = execModelBefore;
+        m_appConfig.defaultWorkspace = defaultWorkspaceBefore;
         setHint("配置写入失败：" + saveError, kErrorDark);
         return;
     }
@@ -961,13 +1019,81 @@ void HarnessApp::OnSettingsSave() {
              providerId == m_appConfig.executorProviderId ||
              (!oldId.empty() && (oldId == m_appConfig.plannerProviderId ||
                                  oldId == m_appConfig.executorProviderId)));
-        if (!hasLive || (touchesOrchProvider && (keyChanged || providerTransportChanged || renamed))) {
+        const bool mustRestart =
+            !hasLive || (touchesOrchProvider && (keyChanged || providerTransportChanged || renamed));
+        if (mustRestart) {
             Session* live = CreateSessionFromOptions();
             if (!live) {
                 setHint("core 启动失败（见 core-stderr 日志）", kErrorDark);
                 return;
             }
             SwitchToSessionByPtr(live);
+        } else if (m_sess) {
+            // ★★ 2026-12：**保存成功但没重启 core** ⇒ 参数改动必须推给运行中的 core。
+            //   缺这一段时的实测链条：编排会话里把 executor 的输出上限从 4396 改成
+            //   265000 保存 → 配置文件确实变了、`m_options.coreArgs` 也换成新值，
+            //   但 live core 的 executorCfg.MaxOutput 还是 4396 ⇒ 继续对话照旧按
+            //   4396 截断（「保存成功了却不生效」）。单模型分支下面有
+            //   RequestModelSwitch，编排分支原本**没有**任何等价动作。
+            //   ★ 走 SendModelSwitch（带 role）而不是 RequestModelSwitch：后者不带
+            //     role（永远落到 planner），且会被「已是当前模型」的 (provider, model)
+            //     名字比对拦掉——同名改参数（正是本场景）100% 被静默吞掉。
+            //   ★ 参数从 m_appConfig 现读（Save 已 Upsert，取到的就是刚保存的新值）；
+            //     思考强度按角色取 EffectiveRoleThinkingEffort（与启动装配同一取法）。
+            if (!m_sess->hasModelCap) {
+                AddNoticeRow(
+                    "[当前 core 不支持热切换（cap 未声明），模型参数修改将在重启会话后生效]",
+                    kDarkMuted);
+            } else {
+                // 角色当前 (provider, model) 优先取会话里 core 回显的真值（hello /
+                // orchestrator 事件 / model ack），空才回落配置——配置是"用户想要的"，
+                // 会话值才是"core 里实际生效的"。
+                const std::string plannerProv = !m_sess->orchPlannerProvider.empty()
+                    ? m_sess->orchPlannerProvider : m_appConfig.plannerProviderId;
+                const std::string plannerModel = !m_sess->orchPlannerModel.empty()
+                    ? m_sess->orchPlannerModel : m_appConfig.plannerModel;
+                const std::string execProv = !m_sess->orchExecutorProvider.empty()
+                    ? m_sess->orchExecutorProvider : m_appConfig.executorProviderId;
+                const std::string execModel = !m_sess->orchExecutorModel.empty()
+                    ? m_sess->orchExecutorModel : m_appConfig.executorModel;
+                const ModelConfig* savedMc = nullptr;
+                if (const ProviderConfig* savedPc = m_appConfig.Find(providerId)) {
+                    for (const auto& m : savedPc->models) {
+                        if (m.name == model) { savedMc = &m; break; }
+                    }
+                }
+                if (!savedMc) {
+                    // 理论到不了（上面刚校验过模型非空）；防御：不发请求也别静默。
+                    AddNoticeRow("[模型参数未推送：配置里找不到 " + providerId + " / " + model + "]",
+                                 kErrorDark);
+                } else {
+                    const auto tryEnqueueRole = [&](const std::string& role,
+                                                    const std::string& roleProv,
+                                                    const std::string& roleModel) {
+                        if (roleProv != providerId || roleModel != model) return false;
+                        EnqueueModelSwitch(Session::QueuedModelSwitch{
+                            providerId, model, role, true, savedMc->thinkingStyle,
+                            EffectiveRoleThinkingEffort(role, savedMc)});
+                        return true;
+                    };
+                    // 两个角色独立判：planner 与 executor 恰好同一 (provider, model)
+                    // 时也要发两条（core 里是两份独立 cfg，role 是唯一的寻址键）。
+                    const bool qPlanner = tryEnqueueRole("planner", plannerProv, plannerModel);
+                    const bool qExecutor = tryEnqueueRole("executor", execProv, execModel);
+                    if (qPlanner || qExecutor) {
+                        const bool busyBefore = (m_sess->coreState != "idle" ||
+                                                 !m_sess->pendingWorkspaceId.empty());
+                        const bool inFlightBefore = !m_sess->pendingModelId.empty();
+                        SendPendingModelSwitchIfIdle();
+                        if (busyBefore) {
+                            AddNoticeRow("[模型参数更新已排队（本轮结束后生效）]", kDarkMuted);
+                        } else if (inFlightBefore) {
+                            AddNoticeRow("[模型参数更新已排队（等待前一条切换确认）]", kDarkMuted);
+                        }
+                    }
+                    // 本次保存的模型不属于任何编排角色 ⇒ 只落盘、不发请求（正确行为）。
+                }
+            }
         }
         setHint(keyFromEnv ? "已保存；key 来自环境变量"
                            : "已保存：" + providerId + " / " + model,
@@ -993,8 +1119,21 @@ void HarnessApp::OnSettingsSave() {
                 kDarkMuted);
         SetSettingsVisible(false);
         emitRenameNotice();
-        // ★ v4：切到刚保存的那个模型（`model` 是表单值，可能不是该家的激活项）。
-        RequestModelSwitch(providerId, model);
+        if (m_sess->providerId == providerId && m_sess->modelName == model) {
+            const bool busyBefore = (m_sess->coreState != "idle" ||
+                                     !m_sess->pendingWorkspaceId.empty());
+            const bool inFlightBefore = !m_sess->pendingModelId.empty();
+            EnqueueModelSwitch(Session::QueuedModelSwitch{providerId, model});
+            SendPendingModelSwitchIfIdle();
+            if (busyBefore) {
+                AddNoticeRow("[模型参数更新已排队（本轮结束后生效）]", kDarkMuted);
+            } else if (inFlightBefore) {
+                AddNoticeRow("[模型参数更新已排队（等待前一条切换确认）]", kDarkMuted);
+            }
+        } else {
+            // ★ v4：切到刚保存的那个模型（`model` 是表单值，可能不是该家的激活项）。
+            RequestModelSwitch(providerId, model);
+        }
         return;
     }
     if (hasLive && !m_sess->hasModelCap && !liveOnRenamed && !keyChanged && !providerTransportChanged) {
@@ -1875,14 +2014,10 @@ void HarnessApp::RequestModelSwitch(const std::string& providerId, const std::st
         AddNoticeRow("[已是当前模型] " + providerId + " / " + target, kDarkMuted);
         return;
     }
-    if (m_sess->coreState != "idle" || !m_sess->pendingWorkspaceId.empty()) {
-        // ★ I11 排队语义：running/waiting 时**不发**——等上一个模型完整输出完。
-        m_sess->queuedModelProvider = providerId;
-        m_sess->queuedModelName = target;
-        m_sess->queuedModelRole.clear();
-        m_sess->queuedHasThinkingOverride = false;
-        m_sess->queuedThinkingStyle.clear();
-        m_sess->queuedThinkingEffort.clear();
+    if (m_sess->coreState != "idle" || !m_sess->pendingWorkspaceId.empty() ||
+        !m_sess->pendingModelId.empty()) {
+        // ★ I11 排队语义：running/waiting 或已有在途切换时**不发**——排队等兑现。
+        EnqueueModelSwitch(Session::QueuedModelSwitch{providerId, target});
         AddNoticeRow("[模型切换已排队：" + providerId + " / " + target + "（本轮结束后生效）]",
                      kDarkMuted);
         return;
@@ -1934,22 +2069,32 @@ void HarnessApp::SendModelSwitch(const std::string& providerId, const std::strin
     }
 }
 
+void HarnessApp::EnqueueModelSwitch(const Session::QueuedModelSwitch& item) {
+    if (!m_sess) return;
+    // 同键（provider, model, role）已有排队项 ⇒ 用新项覆盖它，保持原队列位置。
+    // 为什么不是"追加"：连点/连存同一个目标时参数以**最新一次**为准；追加会让
+    // idle 后连发多次无意义请求，且旧参数会先于新参数被采用（短暂的错配置）。
+    for (auto& q : m_sess->queuedModelSwitches) {
+        if (q.provider == item.provider && q.model == item.model && q.role == item.role) {
+            q = item;
+            return;
+        }
+    }
+    m_sess->queuedModelSwitches.push_back(item);
+}
+
 void HarnessApp::SendPendingModelSwitchIfIdle() {
-    if (!m_sess || !m_sess->writer || m_sess->queuedModelProvider.empty()) return;
+    if (!m_sess || !m_sess->writer || m_sess->queuedModelSwitches.empty()) return;
     if (m_sess->coreState != "idle" || !m_sess->pendingWorkspaceId.empty()) return;
-    const std::string provider = m_sess->queuedModelProvider;
-    const std::string model = m_sess->queuedModelName;
-    const std::string role = m_sess->queuedModelRole;
-    const bool hasOv = m_sess->queuedHasThinkingOverride;
-    const std::string ts = m_sess->queuedThinkingStyle;
-    const std::string te = m_sess->queuedThinkingEffort;
-    m_sess->queuedModelProvider.clear();
-    m_sess->queuedModelName.clear();
-    m_sess->queuedModelRole.clear();
-    m_sess->queuedHasThinkingOverride = false;
-    m_sess->queuedThinkingStyle.clear();
-    m_sess->queuedThinkingEffort.clear();
-    SendModelSwitch(provider, model, role, hasOv, ts, te);
+    // ★ 2026-12：**在途未确认不发下一个**。以前单槽时"排队"与"在途"天然互斥；
+    //   改成 FIFO 后一次 idle 可能看到队列里还有 N 项，若全发掉会把 pendingModelId
+    //   覆盖成最后一项的 id ⇒ 前面各条的 ack 全被判「ack 不匹配」而红屏。
+    //   改为**每次只发队首**，后续靠 model ack 里的链式兑现（AppStream.cpp）。
+    if (!m_sess->pendingModelId.empty()) return;
+    const Session::QueuedModelSwitch item = m_sess->queuedModelSwitches.front();
+    m_sess->queuedModelSwitches.pop_front();
+    SendModelSwitch(item.provider, item.model, item.role, item.hasThinkingOverride,
+                    item.thinkingStyle, item.thinkingEffort);
 }
 
 std::string HarnessApp::EffectiveRoleThinkingEffort(const std::string& role,
@@ -2352,13 +2497,10 @@ void HarnessApp::ApplyThinkingEffort(const std::string& effort, const std::strin
         }
         UpdateThinkingChip();
         if (m_sess->writer && m_sess->hasModelCap && pc) {
-            if (m_sess->coreState != "idle" || !m_sess->pendingWorkspaceId.empty()) {
-                m_sess->queuedModelProvider = pid;
-                m_sess->queuedModelName = targetModel;
-                m_sess->queuedModelRole = role;
-                m_sess->queuedHasThinkingOverride = true;
-                m_sess->queuedThinkingStyle = style;
-                m_sess->queuedThinkingEffort = effort;
+            if (m_sess->coreState != "idle" || !m_sess->pendingWorkspaceId.empty() ||
+                !m_sess->pendingModelId.empty()) {
+                EnqueueModelSwitch(Session::QueuedModelSwitch{
+                    pid, targetModel, role, true, style, effort});
                 AddNoticeRow(std::string("[") + (role == "executor" ? "执行" : "规划") +
                                  "思考设置已排队（本轮结束后生效）]",
                              kDarkMuted);
@@ -2404,13 +2546,9 @@ void HarnessApp::ApplyThinkingEffort(const std::string& effort, const std::strin
     m_sess->activeThinkingEffort = effort;
     UpdateThinkingChip();
     if (m_sess->writer && m_sess->hasModelCap) {
-        if (m_sess->coreState != "idle" || !m_sess->pendingWorkspaceId.empty()) {
-            m_sess->queuedModelProvider = pc->id;
-            m_sess->queuedModelName = mc->name;
-            m_sess->queuedModelRole.clear();
-            m_sess->queuedHasThinkingOverride = false;
-            m_sess->queuedThinkingStyle.clear();
-            m_sess->queuedThinkingEffort.clear();
+        if (m_sess->coreState != "idle" || !m_sess->pendingWorkspaceId.empty() ||
+            !m_sess->pendingModelId.empty()) {
+            EnqueueModelSwitch(Session::QueuedModelSwitch{pc->id, mc->name});
             AddNoticeRow("[思考设置已排队（本轮结束后生效）]", kDarkMuted);
         } else {
             SendModelSwitch(pc->id, mc->name);

@@ -200,6 +200,7 @@ func (openaiResponsesCodec) ParseSSE(ctx context.Context, r io.Reader,
 	var hadPartial bool
 	var lastEvent string
 	var finishReason string
+	terminated := false // 见到 response.completed/incomplete/failed 才算正格收尾
 
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
@@ -315,6 +316,7 @@ func (openaiResponsesCodec) ParseSSE(ctx context.Context, r io.Reader,
 				}
 			}
 		case "response.completed", "response.incomplete":
+			terminated = true
 			if evType == "response.completed" {
 				finishReason = "completed"
 			} else {
@@ -340,6 +342,7 @@ func (openaiResponsesCodec) ParseSSE(ctx context.Context, r io.Reader,
 				}
 			}
 		case "response.failed", "error":
+			terminated = true
 			errObj := ev.Error
 			if errObj == nil && ev.Response != nil {
 				errObj = ev.Response.Error
@@ -351,7 +354,7 @@ func (openaiResponsesCodec) ParseSSE(ctx context.Context, r io.Reader,
 		}
 	}
 	if err := sc.Err(); err != nil {
-		return &llmStreamResult{Usage: usage}, hadPartial, err
+		return &llmStreamResult{Usage: usage, Terminated: terminated}, hadPartial, err
 	}
 
 	calls := make([]aggregatedCall, 0, len(order))
@@ -361,7 +364,7 @@ func (openaiResponsesCodec) ParseSSE(ctx context.Context, r io.Reader,
 		}
 		calls = append(calls, rc.call)
 	}
-	return &llmStreamResult{Calls: calls, Usage: usage, FinishReason: finishReason}, hadPartial, nil
+	return &llmStreamResult{Calls: calls, Usage: usage, FinishReason: finishReason, Terminated: terminated}, hadPartial, nil
 }
 
 func responsesStreamError(code, typ, msg string) error {

@@ -1,4 +1,5 @@
-// AppConfig v3 → v4 → v5 迁移判据（2026-10-28，v5 增加 knownWorkspaces）。
+// AppConfig v3 → v4 → v5 → v6 → v7 迁移判据（2026-10-28 v5 knownWorkspaces；
+// 2026-12-15 v7 defaultWorkspace）。
 //
 // 为什么必须单独测：迁移的失败方式**全部是静默的**——模型名丢了、context 归零、
 // id 被重算（凭据目标名跟着变 ⇒ key 断）、defaultProviderId 指向不存在的项、
@@ -355,6 +356,38 @@ int main() {
         Check("11d 非法 orchestratorApproval 回落 auto",
               badOrch.Load(err) && badOrch.orchestratorApproval == "auto",
               badOrch.orchestratorApproval);
+    }
+
+    // ── 12. v7 新字段：defaultWorkspace 往返 / 老配置缺失 ⇒ 空 ──
+    {
+        // 先写一份 v6 配置（没有 defaultWorkspace）⇒ 载入后必须为空，
+        // 这样首次打开才会触发默认工作区初始化。
+        WriteFile(path, R"({
+  "version": 6,
+  "providers": [
+    {"id": "p6", "name": "P6", "baseUrl": "https://p6.invalid/v1",
+     "credentialTarget": "ECDI.FakeHarness.v1.Provider.p6",
+     "models": [{"name": "m6", "context": 1000, "maxOutput": 10}],
+     "activeModel": "m6"}
+  ],
+  "defaultProviderId": "p6",
+  "knownWorkspaces": ["D:/Project/ECDI"]
+})");
+        AppConfig legacy;
+        Check("12a v6 配置载入成功", legacy.Load(err), err);
+        Check("12b 缺 defaultWorkspace ⇒ 空", legacy.defaultWorkspace.empty(),
+              legacy.defaultWorkspace);
+
+        legacy.defaultWorkspace = "D:/Project/ECDI";
+        Check("12c Save defaultWorkspace", legacy.Save(err), err);
+        const std::string text = ReadFile(path);
+        Check("12d 配置含 defaultWorkspace",
+              Has(text, "\"defaultWorkspace\":\"D:/Project/ECDI\""));
+        AppConfig back;
+        Check("12e Reload defaultWorkspace",
+              back.Load(err) && back.defaultWorkspace == "D:/Project/ECDI",
+              back.defaultWorkspace);
+        Check("12f 二次 Save 逐字节相同", back.Save(err) && ReadFile(path) == text);
     }
 
     fs::remove(path);

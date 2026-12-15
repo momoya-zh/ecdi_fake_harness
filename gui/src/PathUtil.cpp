@@ -45,5 +45,63 @@ std::string PathToUtf8(const std::filesystem::path& value) {
     return Utf8FromWidePath(value.native());
 }
 
+bool NormalizeExistingDirectory(const std::string& input, std::string& out) {
+    const auto isSpace = [](unsigned char c) {
+        return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+    };
+    size_t begin = 0;
+    size_t end = input.size();
+    while (begin < end && isSpace(static_cast<unsigned char>(input[begin]))) ++begin;
+    while (end > begin && isSpace(static_cast<unsigned char>(input[end - 1]))) --end;
+    const std::string trimmed = input.substr(begin, end - begin);
+    if (trimmed.empty()) return false;
+    const std::wstring wide = WideFromUtf8Path(trimmed);
+    if (wide.empty()) return false;
+    std::error_code ec;
+    std::filesystem::path p(wide);
+    if (!std::filesystem::exists(p, ec) || ec ||
+        !std::filesystem::is_directory(p, ec) || ec) {
+        return false;
+    }
+    std::filesystem::path abs = std::filesystem::absolute(p, ec);
+    if (ec) abs = p;
+    abs = abs.lexically_normal();
+    std::string text = PathToUtf8(abs);
+    if (text.empty()) return false;
+    for (char& c : text) {
+        if (c == '\\') c = '/';
+    }
+    while (text.size() > 1 && text.back() == '/' &&
+           !(text.size() == 3 && text[1] == ':')) {
+        text.pop_back();
+    }
+    out = std::move(text);
+    return true;
+}
+
+bool PathsEquivalent(const std::string& a, const std::string& b) {
+    if (a == b) return true;
+    if (a.empty() || b.empty()) return false;
+    std::error_code ec;
+    const std::filesystem::path pa(WideFromUtf8Path(a));
+    const std::filesystem::path pb(WideFromUtf8Path(b));
+    if (!pa.empty() && !pb.empty()) {
+        const bool same = std::filesystem::equivalent(pa, pb, ec);
+        if (!ec) return same;
+    }
+    auto norm = [](std::string s) {
+        for (char& c : s) {
+            if (c == '\\') c = '/';
+            else if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        }
+        while (s.size() > 1 && s.back() == '/' &&
+               !(s.size() == 3 && s[1] == ':')) {
+            s.pop_back();
+        }
+        return s;
+    };
+    return norm(a) == norm(b);
+}
+
 }  // namespace internal
 }  // namespace harness
