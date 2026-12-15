@@ -81,6 +81,18 @@ void PaintProbe::DrawFocusRect(const Rect& rect, float cornerRadius,
     m_inner->DrawFocusRect(rect, cornerRadius, color);
 }
 
+void PaintProbe::StrokePath(const Path& path, float width, const Color& color) {
+    ++m_strokePaths;
+    OnCommand();
+    m_inner->StrokePath(path, width, color);
+}
+
+void PaintProbe::FillPath(const Path& path, const Color& color, FillRule fillRule) {
+    ++m_fillPaths;
+    OnCommand();
+    m_inner->FillPath(path, color, fillRule);
+}
+
 void PaintProbe::EndFrame() {
     const auto executeUs = std::chrono::duration_cast<std::chrono::microseconds>(
                                std::chrono::steady_clock::now() - m_frameStart)

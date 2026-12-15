@@ -40,6 +40,8 @@ public:
     void PopClip() override;
     void DrawFocusRect(const Rect& rect, float cornerRadius,
                        const Color& color) override;
+    void StrokePath(const Path& path, float width, const Color& color) override;
+    void FillPath(const Path& path, const Color& color, FillRule fillRule) override;
     void EndFrame() override;
 
     // ── 读数（帧 = BeginFrame..EndFrame 完整周期）─────────
@@ -64,6 +66,8 @@ public:
     [[nodiscard]] size_t PushClipCommands() const noexcept { return m_pushClips; }
     [[nodiscard]] size_t PopClipCommands() const noexcept { return m_popClips; }
     [[nodiscard]] size_t FocusRectCommands() const noexcept { return m_focusRects; }
+    [[nodiscard]] size_t StrokePathCommands() const noexcept { return m_strokePaths; }
+    [[nodiscard]] size_t FillPathCommands() const noexcept { return m_fillPaths; }
 
 private:
     void OnCommand() noexcept { ++m_frameCommandsCount; }
@@ -84,6 +88,8 @@ private:
     size_t m_pushClips = 0;
     size_t m_popClips = 0;
     size_t m_focusRects = 0;
+    size_t m_strokePaths = 0;
+    size_t m_fillPaths = 0;
 };
 
 } // namespace ECDI

@@ -121,7 +121,9 @@ void HarnessApp::WriteSummary() {
                 ", \"image\": " + std::to_string(m_probe->ImageCommands()) +
                 ", \"pushClip\": " + std::to_string(m_probe->PushClipCommands()) +
                 ", \"popClip\": " + std::to_string(m_probe->PopClipCommands()) +
-                ", \"focusRect\": " + std::to_string(m_probe->FocusRectCommands()) + "},\n";
+                ", \"focusRect\": " + std::to_string(m_probe->FocusRectCommands()) +
+                ", \"strokePath\": " + std::to_string(m_probe->StrokePathCommands()) +
+                ", \"fillPath\": " + std::to_string(m_probe->FillPathCommands()) + "},\n";
     }
     if (m_options.cullProbe && m_measureProbe) {
         // 测量链读数：调用次数 / 累计墙钟 / 单次峰值 / 累计字符（us/char 归一化用）
