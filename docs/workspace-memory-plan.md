@@ -34,3 +34,17 @@
 
 - 新增控制面消息 `t: "memories"`（`PROTOCOL.md` §3.18），在记忆写入/删除、工作区切换、检查点回滚时权威覆盖刷新 GUI，严守「core 是唯一权威、GUI 不扫盘」纪律。
 - GUI 右栏「记忆」卡区分 `[契约]`、`[索引]`、`[专题]`，失效项标黄 `[待复核]`，点击任意条目可直接打开侧边预览面板查看原文。
+
+## 5. 实施回写（2026-12-14）
+
+| 项 | 落地位置 / 事实 |
+|---|---|
+| 记忆引擎 | `core/internal/memory/memory.go`（常驻层加载与 10% 预算）+ `topics.go`（frontmatter 解析、slug 校验、`MEMORY.md` 受控索引区原子同步、`refs` 过时校验） |
+| 工具层 | `core/cmd/ecdi-core/memory_tools.go`：`memory_search` / `memory_read` 免 ask；`memory_save` / `memory_delete` 过 ask（`detail.diff`）；子代理不暴露 |
+| 宿主集成 | `session.go`：启动时 `loadMemories()` 注入 system prompt 并下发可选 `hello.memories`；写入 / 删除 / 工作区切换 / 检查点回滚时下发 `t:"memories"` 权威覆盖 |
+| 协议 | `PROTOCOL.md` §3.1 可选 `hello.memories` + §3.18 `t:"memories"`；`validate.py` 已收 `memories` 进已知 `t` 集 |
+| GUI | `AppStream.cpp` 消费 `hello.memories` / `t:"memories"`；`AppHud.cpp RebuildMemoryList` 重建右栏「记忆」卡；HUD 会话副标追加「记忆 N」 |
+| 预算边界 | `contextLimit > 0` 才启用 `contextLimit × 10%` 预算；`contextLimit <= 0`（容量未知）**不裁剪**，避免把「未知」当 0 处理 |
+| 权限边界 | `edit` / `auto` 自动写并入回合检查点 + 系统提示；`ask` / `plan` 走 ask 门；Planner 阶段特许记忆写工具，同时仍拦截代码写入与命令 |
+| 验证 | `memory_tools_test.go` 5 用例：仓库 / 专题分离、edit 自动写 + rollback、ask diff + deny、Planner 放行 + 跨工作区隔离、delete + stale 检索 |
+| ★ 覆盖缺口（诚实登记） | GUI 侧**尚无专用 `--*-probe`**，也没有专门消费 `t:"memories"` 的协议夹具；当前回归门不直接断言记忆卡/Runtime 覆盖，只由 Go 测试与 `validate.py` 的已知类型检查兜底 |

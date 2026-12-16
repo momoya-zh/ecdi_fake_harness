@@ -76,6 +76,8 @@
 | `core/cmd/ecdi-core/script_llm_test.go` | script 单测 + session E2E：真文件 allow/deny、取消、真实 job、MCP 默认关闭 |
 | `tools/script-smoke/drive.py` | 真二进制无 key 冒烟：启动校验、协议 seq/block/job 不变量、真工具与 ask；接在 `regress.py` §2f-b |
 | `core/cmd/ecdi-core/tools.go` | 只读四件 + 写入/执行三件（2026-11-04）+ 作业控制三件（2026-11-05，只给根代理）：参数校验（workspace 根解析 + 越界拒绝）、执行、结果截断（§4.4 / §4.4.1）；子进程创建标志在 `proc_windows.go` |
+| `core/cmd/ecdi-core/memory_tools.go` | 工作区记忆四工具（2026-12-14）：`memory_search` / `memory_read` / `memory_save` / `memory_delete`；只读两件免 ask，写两件过 ask，`detail.diff` 预览（§4.4.4） |
+| `core/cmd/ecdi-core/timers.go` | 一次性会话定时器（2026-12-16）：`schedule_timer` / `timer_list` / `timer_cancel`，1–86400s / 并发 ≤8 / 仅会话内存 / 只在 idle 注入 prompt（§4.4.5） |
 | `core/go.mod` | 不变（module `ecdi-fake-core`；改名推后，避免一次实施两个动作） |
 | `core/bin/ecdi-core.exe` | 构建产物（`go build -o bin/ecdi-core.exe ./cmd/ecdi-core`；`/core/bin/` 已 gitignore） |
 | **gui/ 侧** | **预期零改动**（B2）。若有缺口 → 登记需求，不在本阶段顺手改 |
@@ -282,6 +284,34 @@ hooks / config 可被写成可执行代码，不属于「改源码」授权覆�
 | 回合折叠 | `todo_write` 的 call/result **不参与回合折叠**（`RetagTurns` 里排除）：清单的价值正是事后看整体进度，被收进摘要条就什么都不剩 |
 | 判据 | core：`todo_test.go`（正负表 + 边界 + 摘要 + 免 ask A/B + 根代理独有）；GUI：`--todo-probe` 4 相；协议：`fixtures/todo/todo-session.jsonl`（结构基线 8/4/24） |
 | ★ 不可机检的边界 | 删除线：`TextWidget` 的 span 状态查询（`HasActiveSpans` / `SpansActiveForLayout`）在 ECDI 侧是 **protected**，无公开读法 ⇒ 探针只断言「三种状态符号齐备」，**不**假装测了删除线 |
+
+#### 4.4.4 `memory_*` 工作区记忆（协议 v7 §3.18，2026-12-14）
+
+**动机**：跨会话的结论（构建约定、踩坑、决策）此前只能落进会话转录或仓库文档——前者被下次会话遗忘，后者不适合记「本项目自己的操作习惯」。
+
+| 项 | 内容 |
+|---|---|
+| 工具 | `memory_search{query?, type?, path?}` / `memory_read{slug}`（只读，免 ask）；`memory_save{slug, type, summary, content, paths?, refs?}` / `memory_delete{slug}`（写，ask 门控）；**仅根代理**（`depth >= 1` 的工具表里没有这四件） |
+| 作用域 | **纯工作区**：`<ws>/AGENTS.md`（`source:"repo"`、`readonly:true`，工具拒绝修改）+ `<ws>/.ecdi/memory/`（`MEMORY.md` 常驻索引 + `topics/<slug>.md` 专题，`.ecdi/.gitignore` 默认忽略）；**不跨工作区**，`--global-memory` 与全局 `data/memory` 已移除 |
+| 两层注入 | 常驻层（`AGENTS.md` + `MEMORY.md` + 兼容直连 `.md`）受 `contextLimit × 10%` 预算，超限整份跳过并在 `hello.memories[].skipped` 交代原因；`contextLimit <= 0`（容量未知）时**不做预算裁剪**，不当成 0；专题层不整份注入，只暴露索引摘要 |
+| slug 纪律 | `^[a-z0-9][a-z0-9_-]{0,63}$`，路径穿越在 `ValidateSlug` 前置拦截 |
+| 过时校验 | `refs` 指向的文件不存在 / 越界 ⇒ `stale:true` + `[待复核]`（检索结果与 GUI 卡同口径） |
+| 授权矩阵 | `edit` / `auto`：自动写入 / 删除，发 `[记忆已自动写入 / 删除]` system 提示并入回合检查点回滚；`ask` / `plan`：走 ask 门（`detail.diff` 预览）；Planner 阶段**特许**记忆写工具可用，同时仍拦截代码写入与命令 |
+| 协议面 | §3.1 可选 `hello.memories` + §3.18 `t:"memories"` 权威覆盖（写入 / 删除、工作区切换、检查点回滚时下发）；GUI 不扫盘 |
+| GUI | 右栏「记忆」卡区分 `[契约]` / `[索引]` / `[专题]`，失效项标黄；HUD 会话副标追加「记忆 N」 |
+| 判据 | `memory_tools_test.go` 5 用例（仓库 / 专题分离、edit 自动写 + rollback、ask diff + deny、Planner 放行 + 工作区隔离、delete + stale 检索）；★ **诚实缺口**：GUI 侧尚无专用 `--*-probe`，记忆卡目前只有 Go 侧与协议校验覆盖，回归门不直接断言它 |
+
+#### 4.4.5 `schedule_timer` 会话定时器（协议 v7 §3.19 + I18，2026-12-16）
+
+**动机**：Agent 需要「隔 N 分钟回来检查构建 / 等外部条件」，而阻塞等待会占死一轮对话。
+
+| 项 | 内容 |
+|---|---|
+| 工具 | `schedule_timer{delay_seconds, prompt, label?}`；`timer_list` / `timer_cancel{timer_id}` 为控制工具（免 ask，同 `job_*`）；**仅根代理** |
+| 边界 | `delay_seconds` 1–86400；并发活跃 ≤8；**仅会话内存**，会话退出 / 冻结（`bye` / EOF）全部取消并补发 `cancel(session_closed)`；不跨重启持久化 |
+| 到期语义 | 到期后由主循环在 `idle` 注入 `[定时触发 <id>] <prompt>` 唤醒 Agent；若处于 `running` / `waiting`（含 I3 未决 ask）则排队到 `idle` 后补发——**不打断轮次、不违反 I3** |
+| 协议面 | `t:"timer"`（`create` / `fire` / `cancel`）+ `caps.timers`；`gui→core timer_cancel` 取消后 core 回 `reason:"user"`（I18 在 `validate.py` 侧机检） |
+| 判据 | `timers_test.go` 3 用例（校验 / 取消、ask 暂停缓冲、真实 session 触发 prompt）；GUI `--timer-probe` + `fixtures/timers/oneshot-timer.jsonl`；hostile `timer-fire-before-create.jsonl` 钉 I18 |
 
 ### 4.5 workspace（协议 §3.9 真消费）
 

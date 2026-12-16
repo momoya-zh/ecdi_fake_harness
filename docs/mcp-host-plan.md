@@ -594,3 +594,31 @@ tool_result 行；全部改动在 core（`mcp_runtime.go` / `mcp.go` / `mcp_stdi
 - respawn 上限计数、每次 respawn 的次数不进快照（通知走 system 块）。
 - OAuth 动态注册：**刻意不做（2026-12-01 拍板）**——静态 `headers` + stdio 桥接器（如 `mcp-remote`）已覆盖实际需求，且浏览器授权跳转受 `REQ-19-B` 阻塞，不再列为开放待办。
 - `notifications/progress` token 往返 + GUI 进度面仍未做（另批）。
+
+---
+
+## 十四、 十一版（2026-12-15）：GUI MCP 管理页 + `mcp_reload` 热重载
+
+### 需求
+此前配置只能手改 `mcp.json` 或全局文件，且改完必须重启会话才能生效——「配置了没有」在产品面上仍然只能靠 `hello.mcp` 的启动期快照猜。
+
+### GUI（设置面板第三页签）
+- **两作用域**：工作区（`<ws>/.ecdi/mcp.json`）与全局（`%APPDATA%\ecdi-fake-harness\mcp.json`），路径实时显示，不可用时说明原因（如无工作区）。
+- **服务列表**：启用/禁用切换、删除、表单编辑（name / command / args / env / url / headers / transport / timeout / disabled）；**预置**（`tavily`、`http`）只填表，不落盘。
+- **JSON 导入**：兼容 `{"mcpServers":{...}}`；解析失败整批拒绝、不半写；`command` 与 `url` 互斥、空 `command` 拒绝。
+- **保存并重载**：保存到当前作用域文件后发 `mcp_reload`；非 `idle` 或工作区请求未决时显示「已排队，本轮结束后自动生效」，回到 `idle` 自动发送。
+
+### core（`mcp_reload`，协议 §4）
+- 受理条件：`idle` 且无未决 `workspace`；否则回 `error`（不静默吞）。
+- 行为：`Close()` 旧 hub → 用当前工作区 + 显式配置路径重建 → 权威 `t:"mcp"` 状态 + `[MCP]` `system` 提示（配置读取失败 / 未发现配置 / N 个服务 M 个工具 / 失败与禁用数）。
+- 脚本模式（`--provider=script`）不启用 MCP 自动发现，回显式提示而不是假成功。
+
+### 判据与读数
+- `--mcp-mgr-probe` **7 相**：页签切换、预置+保存、启停+删除、JSON 导入（合法 + 非法拒绝）、全局作用域、校验拒绝、检视栏入口；临时工作区/全局路径隔离，结束恢复现场并清理临时目录。
+- MCP 真链路冒烟 **119 → 128**（Arm I `mcp_reload` +9），`tools/regress.py` 将数量钉死为 128。
+- Go：`TestSession_MCPReload`、`TestSession_WorkspaceMCPRediscovery`。
+
+### 诚实边界（本版）
+- **整 hub 重建**：不做单服务粒度热插拔；入口必须 `idle`，因此不存在「迁移进行中的调用」。
+- **非 idle 排队在 GUI**：core 对非 `idle` 请求直接回 `error`；GUI 置 `queuedMcpReload`，回到 `idle` 再发。
+- OAuth 动态注册仍刻意不做；`notifications/progress` 仍在另批。
