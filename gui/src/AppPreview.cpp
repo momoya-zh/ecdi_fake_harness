@@ -463,6 +463,64 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildPreviewSheet() {
         }
     });
     foot->AddChild(std::move(copyDiff));
+
+    auto copyTranscript = std::make_unique<ECDI::Button>("复制转录");
+    m_hud.previewCopyTranscriptBtn = copyTranscript.get();
+    copyTranscript->SetVisible(false);
+    copyTranscript->SetFont(harness::SansFont(13.0f));
+    copyTranscript->SetSize(82, 28);
+    copyTranscript->SetTextColor(Pick(m_options.probeContrast, kDarkInk, kProbeInk));
+    copyTranscript->SetStyle(ECDI::ButtonStyleOverride{
+        .background = Pick(m_options.probeContrast, kToolHeaderBg, kProbeBg),
+        .border = Pick(m_options.probeContrast, kCardBorder, kProbeBg),
+        .borderWidth = 1.0f,
+        .cornerRadius = kRadiusBtn,
+        .pressedBackground = Pick(m_options.probeContrast, kToolHeaderPressed, kProbeBg),
+        .hoverBackground = Pick(m_options.probeContrast, kToolHeaderHover, kProbeBg)});
+    copyTranscript->SetOnClick([this, copyRaw = copyTranscript.get()] {
+        if (m_window) {
+            std::string joined;
+            for (size_t i = 0; i < m_previewLines.size(); ++i) {
+                if (i > 0) joined += '\n';
+                joined += m_previewLines[i];
+            }
+            m_window->GetPlatformWindow().SetClipboardText(joined);
+        }
+        copyRaw->SetText("已复制");
+        const auto now = std::chrono::steady_clock::now();
+        bool updated = false;
+        for (auto& kv : m_copiedBtns) {
+            if (kv.first == copyRaw) {
+                kv.second = now;
+                updated = true;
+                break;
+            }
+        }
+        if (!updated) {
+            m_copiedBtns.emplace_back(copyRaw, now);
+        }
+    });
+    foot->AddChild(std::move(copyTranscript));
+
+    auto killJob = std::make_unique<ECDI::Button>("终止任务");
+    m_hud.previewKillJobBtn = killJob.get();
+    killJob->SetVisible(false);
+    killJob->SetFont(harness::SansFont(13.0f));
+    killJob->SetSize(82, 28);
+    killJob->SetTextColor(kErrorDark);
+    killJob->SetStyle(ECDI::ButtonStyleOverride{
+        .background = kErrSoft,
+        .border = kErrBorder,
+        .borderWidth = 1.0f,
+        .cornerRadius = kRadiusBtn,
+        .pressedBackground = kErrBorder,
+        .hoverBackground = kErrSoft});
+    killJob->SetOnClick([this] {
+        if (!m_previewJobId.empty()) {
+            RequestJobKill(m_previewJobId);
+        }
+    });
+    foot->AddChild(std::move(killJob));
     panel->AddChild(std::move(foot));
 
     return panel;
@@ -477,19 +535,54 @@ void HarnessApp::RebuildPreviewContent() {
         body.RemoveChild(body.GetChildAt(0));   // 清行先例：AppHud.cpp RebuildProjectList
     }
     const bool isDiff = (m_previewMode == PreviewMode::Diff);
+    const bool isJob = (m_previewMode == PreviewMode::JobTranscript);
     if (m_hud.previewBadge) {
-        m_hud.previewBadge->SetText(isDiff ? "[Diff]" : "[只读]");
+        m_hud.previewBadge->SetText(isJob ? "[转录]" : (isDiff ? "[Diff]" : "[只读]"));
         m_hud.previewBadge->SetTextColor(
-            Pick(m_options.probeContrast, isDiff ? kAccentInk : kOkDark, kProbeInk));
+            Pick(m_options.probeContrast, (isDiff || isJob) ? kAccentInk : kOkDark, kProbeInk));
     }
     if (m_hud.previewDiffBar) m_hud.previewDiffBar->SetVisible(isDiff);
     if (m_hud.previewRawBtn) m_hud.previewRawBtn->SetVisible(isDiff);
     if (m_hud.previewCopyDiffBtn) m_hud.previewCopyDiffBtn->SetVisible(isDiff);
-    if (m_hud.previewRevealBtn) m_hud.previewRevealBtn->SetVisible(!isDiff || !m_previewDiffPath.empty());
-    if (m_hud.previewCopyBtn) m_hud.previewCopyBtn->SetVisible(!isDiff || !m_previewDiffPath.empty());
+    if (m_hud.previewCopyTranscriptBtn) m_hud.previewCopyTranscriptBtn->SetVisible(isJob);
+    if (m_hud.previewKillJobBtn) {
+        bool showKill = false;
+        if (isJob && m_sess && m_sess->writer && !m_sess->liveEof && !m_sess->disconnected) {
+            auto cit = m_sess->jobCalls.find(m_previewJobId);
+            if (cit != m_sess->jobCalls.end()) {
+                auto jit = m_sess->jobsByCall.find(cit->second);
+                if (jit != m_sess->jobsByCall.end() && jit->second.status == "running") {
+                    showKill = true;
+                }
+            }
+        }
+        m_hud.previewKillJobBtn->SetVisible(showKill);
+    }
+    if (m_hud.previewRevealBtn) {
+        m_hud.previewRevealBtn->SetVisible((!isDiff && !isJob) || (!m_previewPath.empty() && (!isDiff || !m_previewDiffPath.empty())));
+    }
+    if (m_hud.previewCopyBtn) {
+        m_hud.previewCopyBtn->SetVisible((!isDiff && !isJob) || (!m_previewPath.empty() && (!isDiff || !m_previewDiffPath.empty())));
+    }
 
     if (m_hud.previewTitle) {
-        if (isDiff) {
+        if (isJob) {
+            std::string titleText = m_previewJobId + " · 后台转录";
+            if (m_sess) {
+                auto cit = m_sess->jobCalls.find(m_previewJobId);
+                if (cit != m_sess->jobCalls.end()) {
+                    auto jit = m_sess->jobsByCall.find(cit->second);
+                    if (jit != m_sess->jobsByCall.end()) {
+                        const JobView& jv = jit->second;
+                        std::string cmd = jv.command;
+                        if (size_t nl = cmd.find_first_of("\r\n"); nl != std::string::npos) cmd.resize(nl);
+                        if (cmd.size() > 60) cmd = cmd.substr(0, 60) + "…";
+                        titleText = jv.id + " · " + harness::internal::JobStatusLabel(jv.status) + " · " + cmd;
+                    }
+                }
+            }
+            m_hud.previewTitle->SetText(titleText);
+        } else if (isDiff) {
             m_hud.previewTitle->SetText(m_previewDiffPath.empty() ? "变更 Diff 审阅" : m_previewDiffPath);
         } else {
             m_hud.previewTitle->SetText(m_previewError.empty()
@@ -928,10 +1021,11 @@ void HarnessApp::LayoutPreviewOverlay() {
         m_hud.previewMask->SetPosition(0, 0);
     }
     const int maxDiffW = std::max(280, rw - 32);
-    const int w = (m_previewMode == PreviewMode::Diff)
+    const bool wideMode = (m_previewMode == PreviewMode::Diff || m_previewMode == PreviewMode::JobTranscript);
+    const int w = wideMode
                       ? std::min(maxDiffW, std::clamp(rw - 80, 440, 720))
                       : std::clamp(rw - 80, 280, 420);
-    const int h = (m_previewMode == PreviewMode::Diff)
+    const int h = wideMode
                       ? std::clamp(rh - 64, 300, 660)
                       : std::clamp(rh - 80, 240, 560);
     m_hud.previewPanel->SetSize(w, h);
@@ -1354,4 +1448,115 @@ void HarnessApp::HandleCheckpointMessage(const json::Value& msg) {
         }
         m_hudDirty = true;
     }
+}
+
+bool HarnessApp::OpenJobTranscript(const std::string& jobId) {
+    namespace fs = std::filesystem;
+    if (!m_sess || jobId.empty()) return false;
+    auto cit = m_sess->jobCalls.find(jobId);
+    if (cit == m_sess->jobCalls.end()) return false;
+    auto jit = m_sess->jobsByCall.find(cit->second);
+    if (jit == m_sess->jobsByCall.end()) return false;
+    const JobView& jv = jit->second;
+
+    const bool sameJobOpen =
+        (m_previewOpen && m_previewMode == PreviewMode::JobTranscript && m_previewJobId == jobId);
+    m_previewMode = PreviewMode::JobTranscript;
+    m_previewJobId = jobId;
+    m_pendingRollbackConfirmTurn = 0;
+    m_previewError.clear();
+    m_previewLines.clear();
+    m_previewTruncated = false;
+    m_previewIsImage = false;
+    m_previewImage = {};
+    m_previewImageOrigW = 0;
+    m_previewImageOrigH = 0;
+    m_previewPath.clear();
+
+    bool loadedFromDisk = false;
+    if (!jv.transcriptPath.empty() && !m_sess->workspacePath.empty()) {
+        std::error_code ec;
+        const fs::path root = fs::weakly_canonical(WideFromUtf8Path(m_sess->workspacePath), ec);
+        if (!ec) {
+            fs::path target = WideFromUtf8Path(jv.transcriptPath);
+            if (!target.is_absolute()) target = root / target;
+            const fs::path canon = fs::weakly_canonical(target, ec);
+            if (!ec) {
+                std::wstring rootStr = root.wstring();
+                while (!rootStr.empty() && (rootStr.back() == L'\\' || rootStr.back() == L'/')) {
+                    rootStr.pop_back();
+                }
+                const std::wstring& canonStr = canon.wstring();
+                const bool inside =
+                    canonStr == rootStr ||
+                    (canonStr.rfind(rootStr, 0) == 0 &&
+                     (canonStr[rootStr.size()] == L'\\' || canonStr[rootStr.size()] == L'/'));
+                if (inside && fs::exists(canon, ec) && fs::is_regular_file(canon, ec)) {
+                    const uintmax_t size = fs::file_size(canon, ec);
+                    if (!ec) {
+                        constexpr uintmax_t kMaxJobRead = 2ULL * 1024 * 1024;
+                        std::ifstream f(canon, std::ios::binary);
+                        if (f) {
+                            if (size > kMaxJobRead) {
+                                f.seekg(static_cast<std::streamoff>(size - kMaxJobRead));
+                                m_previewLines.push_back("[前段已省略，完整文件见 " + jv.transcriptPath + "]");
+                            }
+                            std::string blob(static_cast<size_t>(std::min<uintmax_t>(size, kMaxJobRead)), '\0');
+                            f.read(blob.data(), static_cast<std::streamsize>(blob.size()));
+                            blob.resize(static_cast<size_t>(f.gcount()));
+                            size_t start = 0;
+                            while (start < blob.size()) {
+                                size_t end = blob.find('\n', start);
+                                if (end == std::string::npos) end = blob.size();
+                                std::string line = blob.substr(start, end - start);
+                                if (!line.empty() && line.back() == '\r') line.pop_back();
+                                m_previewLines.push_back(std::move(line));
+                                start = end + 1;
+                            }
+                            if (m_previewLines.size() > 8000) {
+                                m_previewLines.erase(m_previewLines.begin(),
+                                                     m_previewLines.begin() + static_cast<ptrdiff_t>(m_previewLines.size() - 8000));
+                            }
+                            m_previewPath = PathToUtf8(canon);
+                            loadedFromDisk = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (!loadedFromDisk) {
+        m_previewLines.push_back("# job " + jv.id + " · " + harness::internal::JobStatusLabel(jv.status) +
+                                 " · 输出 " + harness::internal::JobHumanBytes(jv.bytes));
+        if (!jv.command.empty()) m_previewLines.push_back("# command: " + jv.command);
+        m_previewLines.push_back("────────────────────────────────────────");
+        if (jv.tail.empty()) {
+            m_previewLines.push_back("（暂无输出）");
+        } else {
+            size_t start = 0;
+            while (start < jv.tail.size()) {
+                size_t end = jv.tail.find('\n', start);
+                if (end == std::string::npos) end = jv.tail.size();
+                std::string line = jv.tail.substr(start, end - start);
+                if (!line.empty() && line.back() == '\r') line.pop_back();
+                m_previewLines.push_back(std::move(line));
+                start = end + 1;
+            }
+        }
+    }
+
+    if (m_hud.previewSv && !sameJobOpen) {
+        m_hud.previewSv->SetContentOffset(0, 0);
+    }
+    if (!m_previewOpen) {
+        SetPreviewVisible(true);
+    } else {
+        LayoutPreviewOverlay();
+        RebuildPreviewContent();
+        LayoutPreviewOverlay();
+        Relayout();
+        RequestRepaint();
+    }
+    return true;
 }

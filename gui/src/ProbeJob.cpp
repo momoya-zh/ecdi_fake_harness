@@ -111,7 +111,20 @@ void HarnessApp::RunJobProbe() {
                       rec.bodyMatched == rec.modelJobs &&
                       rec.tailMatched == rec.modelJobs &&
                       rec.staleRows == 0;
-        if (!rec.matched) {
+        if (!m_sess->jobOrder.empty()) {
+            const bool opened = OpenJobTranscript(m_sess->jobOrder.front());
+            const bool modeOk = (m_previewOpen && m_previewMode == PreviewMode::JobTranscript);
+            const bool badgeOk = (m_hud.previewBadge && m_hud.previewBadge->GetText() == "[转录]");
+            const bool diffHidden = (!m_hud.previewDiffBar || !m_hud.previewDiffBar->IsVisible());
+            const bool linesOk = !m_previewLines.empty();
+            rec.transcriptOk = (opened && modeOk && badgeOk && diffHidden && linesOk);
+            SetPreviewVisible(false);
+            if (!rec.transcriptOk) {
+                rec.matched = false;
+                rec.note += " transcriptOk=false";
+            }
+        }
+        if (!rec.matched && rec.note.empty()) {
             char note[256];
             std::snprintf(note, sizeof(note),
                           "modelJobs=%zu viewRows=%zu title=%zu body=%zu tail=%zu stale=%zu",

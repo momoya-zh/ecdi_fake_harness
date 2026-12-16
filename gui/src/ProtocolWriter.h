@@ -28,6 +28,9 @@ public:
     bool CheckpointRollback(const std::string& requestId, int turn, bool force = false);
     // ★ v6+（协议 §4）：MCP 配置热重载请求（仅 idle）。
     bool McpReload(const std::string& requestId);
+    // ★ v7 增补（协议 §4）：取消定时器 / 终止后台作业（任意状态可发）。
+    bool TimerCancel(const std::string& timerId);
+    bool JobKill(const std::string& jobId);
 
     bool Model(const std::string& requestId, const std::string& provider,
                const std::string& model, int context, int maxOutput,

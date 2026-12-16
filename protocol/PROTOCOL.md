@@ -504,6 +504,7 @@ GUI 收到 0 必须落到 `ctxCapacity = 0`（显示 `—`），不得保留旧�
 | `command` | start | 完整命令，**不截断**（与 `ask.detail.command` 是同一份文本） |
 | `cwd` | start | 实际工作区根 |
 | `call` | start | 发起它的 `tool_call` 块 id（必须已 `block_start`，I14 管） |
+| `transcriptPath` | start / end | 可选，工作区相对路径（`/` 分隔），指向 core 落盘的完整 UTF-8 作业转录文件（如 `.ecdi/jobs/<session>/<id>.log`） |
 | `text` | output | **新增**文本（非累计） |
 | `bytes` | output | 该作业从 start 起累计产出的字节数 |
 | `dropped` | output | 因 256KB 环形窗口溢出而丢弃的累计字节；0 = 没丢 |
@@ -662,6 +663,19 @@ core **实际会发**的东西，不能靠 GUI 拿本地配置猜——编排器
 - `items` 必为数组（无记忆时为空数组 `[]`，GUI 收到后隐藏记忆卡）。
 - 每项必带非空字符串 `name`，可选带 `rel_path`、`source`（`"repo"` / `"workspace"`）、`kind`（`"repo"` / `"index"` / `"legacy"` / `"topic"`）、`readonly`、`type`、`summary`、`stale`、`bytes`、`tokens`、`skipped`、`skip_reason`。
 
+### 3.19 `timer`（core → gui，v7 增补一次性会话定时器）
+
+**控制面消息**，与 `job` 同族：不进转录块、没有 `block_end`；`id` 是定时器 id（`t1` 起），与块 id / 代理 id / 作业 id 分空间。仅在会话内存存活（会话退出/冻结时全部取消），由 `hello.caps` 中的 `"timers"` 声明。
+
+```json
+{"t":"timer","seq":12,"ts":"...","id":"t1","phase":"create","delaySeconds":60,"fireAt":"2026-12-15T12:35:00Z","label":"检查构建","prompt":"检查后台构建状态","call":"b7"}
+{"t":"timer","seq":31,"ts":"...","id":"t1","phase":"fire","firedAt":"2026-12-15T12:35:00Z"}
+{"t":"timer","seq":32,"ts":"...","id":"t1","phase":"cancel","reason":"user"}
+```
+
+- `phase` ∈ `create` / `fire` / `cancel`；`create` 必带正整数 `delaySeconds` 与非空 `prompt`；`fire` / `cancel` 为终态（每 `id` 至多一次）。
+- 到期后 core 在 `idle` 时自动注入带 `[定时触发 <id>]` 前缀的 `prompt` 唤醒 Agent；若到期时正处于 `running`/`waiting`，排队至 `idle` 后触发（不违反 I3）。
+
 ## 4. gui → core 消息
 
 | `t` | 载荷 | 何时发 |
@@ -675,6 +689,8 @@ core **实际会发**的东西，不能靠 GUI 拿本地配置猜——编排器
 | `mode` | `id`、`mode` | ★ **v7**：请求切换权限模式（仅 `idle` 时合法；GUI 排队，规则同 `model`）。`mode` ∈ `plan` / `ask` / `edit` / `auto`；未知值或前置条件不满足（如 `auto` 缺 L1 沙盒）由 core 回 `ok:false`（§3.15），**不是**拒连。**cap：core 必须声明 `"permission"`**，未声明的 core 收到此消息按 I5 忽略并记录 |
 | `checkpoint` | `id`、`action`、`turn`、`force?` | ★ **v7 增补**：请求回合级文件回退（仅 `idle` 时合法）。`action:"rollback"`，`turn` 为目标回合号（`>= 1`），按栈序倒序撤销第 `turn` 轮及之后所有未撤销回合的 `write_file` / `edit_file` 文件变更（**不含** `run_command` / MCP 副作用，§3.16）。`force:true` 可选：跳过漂移检测、覆盖被外部改动过的文件（仅在用户看过 `drifted` 提示并确认后发）。**cap：core 必须声明 `"checkpoints"`**，未声明的 core 收到此消息按 I5 忽略并记录 |
 | `mcp_reload` | `id?` | 请求 core 按当前工作区/全局配置重新发现并加载 MCP 服务（仅 `idle` 且无未决 `workspace` 请求时受理；core 以权威 `t:"mcp"` 状态消息 + `[MCP]` `system` 块响应） |
+| `timer_cancel` | `id` | 请求取消一个未触发的会话定时器（任何状态均可发；core 取消后回 `t:"timer"` `phase:"cancel"` `reason:"user"`） |
+| `job_kill` | `id` | 请求终止一个正在运行的后台作业（任何状态均可发；core 整树终止后回 `t:"job"` `phase:"end"` `status:"killed"`） |
 | `bye` | — | GUI 即将关闭，请 core 退出 |
 
 ```json

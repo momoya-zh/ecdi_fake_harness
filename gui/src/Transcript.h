@@ -22,6 +22,7 @@ struct Block {
     std::string kind;         // user / assistant / reasoning / tool_call / tool_result / system / error
     std::string name;         // tool_call 的工具名
     std::string argsPretty;   // tool_call 的 args 美化文本
+    bool isBackgroundRun = false; // run_command(background=true)
     std::string forId;        // tool_result 引用的 tool_call id（I7）
     std::string text;         // block_start.text + 顺序拼接的全部 delta
     std::vector<std::string> images; // 协议 v7 user 块可选附带图片相对路径列表

@@ -78,6 +78,10 @@ func executeToolWithJobs(name string, args map[string]any, root string, jobs *jo
 }
 
 func executeToolWithContext(ctx context.Context, name string, args map[string]any, root string, jobs *jobHub, callID string) toolResult {
+	return executeToolWithRuntime(ctx, name, args, root, jobs, nil, callID)
+}
+
+func executeToolWithRuntime(ctx context.Context, name string, args map[string]any, root string, jobs *jobHub, timers *timerHub, callID string) toolResult {
 	switch name {
 	case "read_file":
 		return toolReadFile(args, root)
@@ -116,6 +120,21 @@ func executeToolWithContext(ctx context.Context, name string, args map[string]an
 			return toolResult{OK: false, Output: "后台任务只在主代理可用"}
 		}
 		return jobs.toolList()
+	case "schedule_timer":
+		if timers == nil {
+			return toolResult{OK: false, Output: "定时器只在主代理可用"}
+		}
+		return timers.toolSchedule(args, callID)
+	case "timer_list":
+		if timers == nil {
+			return toolResult{OK: false, Output: "定时器只在主代理可用"}
+		}
+		return timers.toolList()
+	case "timer_cancel":
+		if timers == nil {
+			return toolResult{OK: false, Output: "定时器只在主代理可用"}
+		}
+		return timers.toolCancel(args)
 	case "todo_write":
 		// ★ 待办清单（2026-12-05）：零副作用，见 todo.go 文件头三条规矩。
 		//   子代理拿不到这件工具（toolDefsFor 只给根代理），走到这里说明
@@ -127,7 +146,7 @@ func executeToolWithContext(ctx context.Context, name string, args map[string]an
 		return executeMemoryTool(name, args, root)
 	}
 	return toolResult{OK: false, Output: fmt.Sprintf(
-		"未知工具 %q（可用：read_file / read_image / list_dir / find_files / grep / write_file / edit_file / run_command / job_output / job_kill / job_list / todo_write / web_fetch）", name)}
+		"未知工具 %q（可用：read_file / read_image / list_dir / find_files / grep / write_file / edit_file / run_command / job_output / job_kill / job_list / schedule_timer / timer_list / timer_cancel / todo_write / web_fetch）", name)}
 }
 
 // toolDefsFor：上交 API 的工具定义（JSON Schema）。
@@ -238,6 +257,19 @@ func toolDefsFor(agents bool, depth int) []toolDef {
 			toolDef{Name: "job_list",
 				Description: "列出本会话的后台任务（id / 状态 / 时长 / 输出量 / 命令首行）",
 				Parameters:  obj(map[string]any{})},
+			toolDef{Name: "schedule_timer",
+				Description: "创建一个一次性会话定时器：到期后自动注入 prompt 唤醒当前会话继续执行（会话关闭/冻结时失效）",
+				Parameters: obj(map[string]any{
+					"delay_seconds": map[string]any{"type": "integer", "description": "多少秒后触发（1..86400）"},
+					"prompt":        str("到期后自动注入给自己的指令内容"),
+					"label":         str("可选，简短显示标签（默认取 prompt 首行）"),
+				}, "delay_seconds", "prompt")},
+			toolDef{Name: "timer_list",
+				Description: "列出本会话的定时器（id / 状态 / 剩余时间 / 标签）",
+				Parameters:  obj(map[string]any{})},
+			toolDef{Name: "timer_cancel",
+				Description: "取消一个尚未触发的定时器",
+				Parameters:  obj(map[string]any{"timer_id": str("要取消的 timer_id，如 t1")}, "timer_id")},
 			// ── 待办清单（2026-12-05，协议零改动）──
 			// ★ 只给根代理：子代理的任务是「一次只读探查」，它自己那点步骤不值得
 			//   再立一份清单；给了反而会让委派卡上出现第二份互不相干的进度。

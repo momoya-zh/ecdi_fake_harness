@@ -30,6 +30,7 @@
 #include "ECDI/EventSystem/Input/Mouse/MouseWheelEvent.h"   // OnMouseWheel 的形参类型
 #include "ECDI/EventSystem/Input/KeyBoard/KeyDownEvent.h"   // OnKeyDown / HandleGlobalKeyDown 的形参类型
 #include "ECDI/EventSystem/Window/TimerEvent.h"
+#include "ECDI/EventSystem/Window/WindowCloseRequsted.h"
 
 #include "ECDI/Theme/PanelStyle.h"
 #include "ECDI/Widget/TextBox.h"
@@ -185,6 +186,13 @@ void HarnessApplication::OnTimer(const ECDI::TimerEvent& event) {
 void HarnessApplication::OnWindowResized(const ECDI::WindowResizedEvent& event) {
     ECDI::Application::OnWindowResized(event);   // ① root 尺寸同步（必须在重排之前）
     if (m_owner) m_owner->OnWindowResized(event.GetWidth(), event.GetHeight());
+}
+
+void HarnessApplication::OnWindowCloseRequested(const ECDI::WindowCloseRequestedEvent& event) {
+    if (m_owner && !m_owner->ShouldAllowWindowClose()) {
+        return;
+    }
+    ECDI::Application::OnWindowCloseRequested(event);
 }
 
 // ★★ P4 Phase A（2026-10-25）：滚轮 → 基类先把事件派给 ScrollView（滚动真的
@@ -443,8 +451,12 @@ void HarnessApp::ToggleInspector() {
 bool HarnessApp::HandleGlobalKeyDown(const ECDI::KeyDownEvent& event) {
     const ECDI::KeyCode key = event.GetKeyCode();
     if (key == ECDI::KeyCode::Escape) {
-        // 逐层关：预览（P4 I）> 设置 > 模型浮窗（P4 H）> ···菜单。
+        // 逐层关：关闭二次提醒 > 预览（P4 I）> 设置 > 模型浮窗（P4 H）> ···菜单。
         // 无层可关 ⇒ 返回 false 让事件照常派发（Esc 不悬空拦截）。
+        if (m_closeConfirmOpen) {
+            CloseCloseConfirmOverlay();
+            return true;
+        }
         if (m_previewOpen) {
             SetPreviewVisible(false);
             return true;
@@ -909,6 +921,9 @@ void HarnessApp::OnWindowResized(int width, int height) {
     }
     root.Arrange();
     SyncResponsiveColumns(true);
+    if (m_closeConfirmOpen) {
+        LayoutCloseConfirmOverlay();
+    }
 
     // ③ 重测每一行（内容宽变了 ⇒ 折行位置变了）
     //   ★ 空会话（回放模式下新建的）`rows` 为空，`Relayout` 内部对空表安全；

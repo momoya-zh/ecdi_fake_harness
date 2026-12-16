@@ -509,7 +509,30 @@ struct JobProbeRec {
     size_t bodyMatched = 0;            // 正文含协议 start.command（卡片确实挂在正确 call 上）
     size_t tailMatched = 0;            // 正文含模型 tail 的最后一行（输出真的画出来了）
     size_t staleRows = 0;              // 无 job 却带「后台」字样的行（负向判据）
+    bool transcriptOk = false;         // OpenJobTranscript 纯转录页验证
     bool matched = true;
+    std::string note;
+};
+
+struct TimerProbeRec {
+    std::string phase = "settle";
+    size_t modelTimers = 0;
+    size_t firedTimers = 0;
+    size_t unknownTypes = 0;
+    bool matched = false;
+    std::string note;
+};
+
+struct CloseGuardProbeRec {
+    std::string phase = "settle";
+    bool idleAllowed = false;
+    bool jobBlocked = false;
+    bool timerBlocked = false;
+    bool askBlocked = false;
+    bool runningBlocked = false;
+    bool escCanceled = false;
+    bool forceAllowed = false;
+    bool matched = false;
     std::string note;
 };
 

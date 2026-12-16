@@ -1,0 +1,3 @@
+{"t":"hello","seq":0,"ts":"2026-12-15T12:00:00.000Z","protocol":7,"core":"0.7.0","session":"s-v7-timer-bad","caps":["tools","ask","workspace","timers"]}
+{"t":"timer","seq":1,"ts":"2026-12-15T12:00:00.100Z","id":"t1","phase":"fire","firedAt":"2026-12-15T12:00:00Z"}
+{"t":"bye","seq":2,"ts":"2026-12-15T12:00:00.200Z","reason":"eof","code":0}

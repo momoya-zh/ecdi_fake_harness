@@ -1962,6 +1962,22 @@ void HarnessApp::BuildTranscriptViewport(std::unique_ptr<ECDI::Widget> settingsS
             m_previewSheetOwned = std::move(previewSheet);
         }
     }
+    {
+        auto cmask = std::make_unique<ECDI::Button>();
+        m_hud.closeConfirmMask = cmask.get();
+        cmask->SetVisible(false);
+        cmask->SetOnClick([this] { CloseCloseConfirmOverlay(); });
+        cmask->SetStyle(ECDI::ButtonStyleOverride{
+            .background = ECDI::Color::FromRGBA8(15, 17, 23, 150),
+            .cornerRadius = 0.0f,
+            .pressedBackground = ECDI::Color::FromRGBA8(15, 17, 23, 150),
+            .hoverBackground = ECDI::Color::FromRGBA8(15, 17, 23, 150)});
+        m_closeConfirmMaskOwned = std::move(cmask);
+        if (auto csheet = BuildCloseConfirmSheet()) {
+            csheet->SetVisible(false);
+            m_closeConfirmSheetOwned = std::move(csheet);
+        }
+    }
     // ★★ P4 Phase H（2026-10-25）：模型下拉浮窗。
     // ★★ 2026-10-30（浮层迁移）：**建树期不再创建它**——下拉改成每次打开时
     //   由 `BuildModelPopup()` 新建、经 `Window::ShowOverlay` 挂 Normal 层
@@ -2357,6 +2373,7 @@ void HarnessApp::BuildInspector(ECDI::Panel& main) {
     }
 
     BuildChangesCard(body, kInspRowH);
+    BuildBackgroundCard(body, kInspRowH);
 
     {
         // 标题收进白卡，与原型 C 的卡片层级一致。上下文环仍保留为评估读数。

@@ -131,6 +131,9 @@ type session struct {
 	// ── 协议 v6：后台长任务（docs/background-job-plan.md）──────────────
 	jobs *jobHub
 
+	// ── 协议 v7：一次性会话定时器（timers.go）─────────────────────────
+	timers *timerHub
+
 	// ── MCP Host：外部工具能力（docs/mcp-host-plan.md）───────────────
 	mcp *mcpHub
 	// mcpConfigPath/mcpTimeout：启动参数存档——工作区切换要按**同一份**显式
@@ -225,6 +228,7 @@ func newSessionWithOrch(cfg llmConfig, allowTools []string, providerEnv map[stri
 	}
 	s.agentSem = make(chan struct{}, s.agents.maxParallel)
 	s.jobs = newJobHub(s.emit)
+	s.timers = newTimerHub(s.emit)
 	if s.sessionID == "" {
 		s.sessionID = "s-real-1"
 	}
@@ -326,6 +330,7 @@ func newSessionWithOrch(cfg llmConfig, allowTools []string, providerEnv map[stri
 	}
 
 	s.checkpoints = newCheckpointStore(s.cwd, s.sessionID)
+	s.jobs.setWorkspace(s.cwd, s.sessionID)
 	if s.resumeID != "" {
 		s.checkpoints.loadFromDisk()
 	}
@@ -341,7 +346,7 @@ func newSessionWithOrch(cfg llmConfig, allowTools []string, providerEnv map[stri
 	if strings.ToLower(strings.TrimSpace(cfg.Driver)) != llmDriverScript {
 		caps = append(caps, "model") // script 没有真实模型列表，不向 GUI 虚声明可切换
 	}
-	caps = append(caps, "jobs")
+	caps = append(caps, "jobs", "timers")
 	if s.agents.on {
 		caps = append(caps, "agents")
 	}
@@ -517,6 +522,7 @@ func (s *session) nextBlockID() string {
 
 func (s *session) run() error {
 	defer s.jobs.shutdown()
+	defer s.timers.shutdown()
 	defer func() {
 		if s.mcp != nil {
 			s.mcp.Close()
@@ -528,13 +534,41 @@ func (s *session) run() error {
 		}
 	}()
 	s.log("waiting for gui hello")
-	for sl := range s.in {
-		if s.processLine(sl) {
-			return nil
+	for {
+		var fireCh <-chan *scheduledTimer
+		if s.timers != nil {
+			fireCh = s.timers.fireCh
+		}
+		select {
+		case sl, ok := <-s.in:
+			if !ok {
+				s.log("stdin EOF — exiting")
+				return nil
+			}
+			if s.processLine(sl) {
+				return nil
+			}
+		case tm := <-fireCh:
+			if tm == nil {
+				continue
+			}
+			// Prioritize any already-queued gui->core message (e.g. bye or timer_cancel).
+			select {
+			case sl, ok := <-s.in:
+				if !ok {
+					s.log("stdin EOF — exiting")
+					return nil
+				}
+				if s.processLine(sl) {
+					return nil
+				}
+			default:
+			}
+			if fired, ok := s.timers.consumeFire(tm.id); ok {
+				s.handleTimerPrompt(fired)
+			}
 		}
 	}
-	s.log("stdin EOF — exiting")
-	return nil
 }
 
 // processLine：轮间的一条 gui→core 消息。返回 true = 已发 bye，调用方该退出。
@@ -571,6 +605,14 @@ func (s *session) processLine(sl wire.StampedLine) bool {
 		s.handleCheckpoint(msg, arrived)
 	case "mcp_reload":
 		s.handleMCPReload(msg, arrived)
+	case "timer_cancel":
+		if s.timers != nil {
+			s.timers.cancel(msg.ID, "user")
+		}
+	case "job_kill":
+		if s.jobs != nil {
+			s.jobs.killByUser(msg.ID)
+		}
 	case "cancel":
 		s.log("cancel received between turns (state=%s) — ignored", s.st())
 	case "answer":
@@ -580,6 +622,7 @@ func (s *session) processLine(sl wire.StampedLine) bool {
 		// ★ I14：bye 之前必须把在跑作业的 end 发完（否则 journal 里留下
 		//   "有 start 无 end" 的作业，历史回放时它永远停在运行中）。
 		s.jobs.shutdown()
+		s.timers.shutdown()
 		if s.mcp != nil {
 			s.mcp.Close()
 		}
@@ -592,6 +635,14 @@ func (s *session) processLine(sl wire.StampedLine) bool {
 }
 
 // ── 一轮交互：agent loop ────────────────────────────────────────
+
+func (s *session) handleTimerPrompt(tm *scheduledTimer) {
+	if tm == nil {
+		return
+	}
+	text := fmt.Sprintf("[定时触发 %s] %s", tm.id, tm.prompt)
+	s.handlePromptWithImages(text, "timer-"+tm.id, nil)
+}
 
 func (s *session) handlePrompt(text, clientID string) {
 	s.handlePromptWithImages(text, clientID, nil)
@@ -696,6 +747,7 @@ func (s *session) handlePromptWithImages(text, clientID string, imagePaths []str
 	if l.exitBye {
 		s.log("bye during turn — exiting")
 		s.jobs.shutdown()
+		s.timers.shutdown()
 		if s.mcp != nil {
 			s.mcp.Close()
 		}
@@ -786,6 +838,14 @@ func (l *turnListener) start() {
 					l.exitBye = true
 					l.mu.Unlock()
 					l.cancel()
+				case "timer_cancel":
+					if l.sess.timers != nil {
+						l.sess.timers.cancel(msg.ID, "user")
+					}
+				case "job_kill":
+					if l.sess.jobs != nil {
+						l.sess.jobs.killByUser(msg.ID)
+					}
 				default:
 					// prompt / workspace / hello / 未知：轮后处置（deferred）
 					l.mu.Lock()
@@ -1187,6 +1247,7 @@ func (s *session) askQuestion(turnCtx context.Context, question string,
 	// ★ I3：ask 未答期间不得发任何消息 ⇒ 先把 job 事件门闩关上（emit 与 setPaused
 	//   在 jobHub 的同一把锁上互斥，在途 flush 要么先发完、要么被挡住等 resume）。
 	s.jobs.setPaused(true)
+	s.timers.setPaused(true)
 	s.emit(msg)
 	s.setState(wire.StateWaiting)
 	s.log("waiting for answer to %s (I3: no further messages)", askID)
@@ -1238,6 +1299,7 @@ func (s *session) askClarify(turnCtx context.Context, req askUserReq, answerCh c
 		"default":     "dismiss",
 	}
 	s.jobs.setPaused(true)
+	s.timers.setPaused(true)
 	s.emit(msg)
 	s.setState(wire.StateWaiting)
 	s.log("waiting for clarify answer to %s (I3: no further messages)", askID)
@@ -1264,6 +1326,7 @@ waitLoop:
 		s.setState(wire.StateRunning)
 	}
 	s.jobs.resume()
+	s.timers.resume()
 	return ans, canceled
 }
 
@@ -1288,6 +1351,7 @@ func (s *session) askPlan(turnCtx context.Context, req proposePlanReq, opts []as
 		"default":     "revise",
 	}
 	s.jobs.setPaused(true)
+	s.timers.setPaused(true)
 	s.emit(msg)
 	s.setState(wire.StateWaiting)
 	s.log("waiting for plan approval to %s (I3: no further messages)", askID)
@@ -1314,6 +1378,7 @@ waitLoop:
 		s.setState(wire.StateRunning)
 	}
 	s.jobs.resume()
+	s.timers.resume()
 	return askID, ans, canceled
 }
 
@@ -1335,6 +1400,12 @@ func (s *session) skipAskReason(c aggregatedCall, argsMap map[string]any) (bool,
 	// 读取输出 / 终止进程不扩大授权面（job_kill 也只认本会话自己的 job id）。
 	if s.jobs != nil && s.jobs.isControlTool(c.Name) {
 		return true, fmt.Sprintf("tool %s is a job control tool (skipping ask)", c.Name)
+	}
+	if s.timers != nil && s.timers.isControlTool(c.Name) {
+		return true, fmt.Sprintf("tool %s is a timer control tool (skipping ask)", c.Name)
+	}
+	if s.permissionMode == permissionAuto && c.Name == "schedule_timer" {
+		return true, "tool schedule_timer auto-allowed (permission=auto)"
 	}
 	if s.autoReadOnlyCmds && c.Name == "run_command" {
 		if cmd, _ := argsMap["command"].(string); cmd != "" {
@@ -1768,7 +1839,7 @@ func (s *session) execTool(ctx context.Context, name string, args map[string]any
 			return r
 		}
 	}
-	return executeToolWithContext(ctx, name, args, s.cwd, s.jobs, callID)
+	return executeToolWithRuntime(ctx, name, args, s.cwd, s.jobs, s.timers, callID)
 }
 
 // emitMCPNotices：把 MCP 运行期事件（服务退出 / 自动重启成功或失败）发成
@@ -3217,8 +3288,10 @@ func (s *session) handleWorkspace(msg wire.GuiMsg, arrived wire.State) {
 	}
 	changed := !sameWorkspacePath(s.cwd, resolved)
 	s.cwd = resolved
+	s.jobs.setWorkspace(s.cwd, s.sessionID)
 	if changed || s.checkpoints == nil {
 		s.checkpoints = newCheckpointStore(s.cwd, s.sessionID)
+	s.jobs.setWorkspace(s.cwd, s.sessionID)
 		s.rollbackNotes = nil
 	}
 	if s.ctxWriter != nil {

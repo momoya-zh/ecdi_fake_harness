@@ -3,6 +3,8 @@ package main
 import (
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -579,5 +581,65 @@ func TestJobHub_PrunesOldFinishedJobs(t *testing.T) {
 	}
 	if !newestFinishedThere || !runningStillThere {
 		t.Fatal("最新的已完成作业和运行中作业应保留")
+	}
+}
+
+func TestJobTranscriptPersistence_Over256KBAndKillByUser(t *testing.T) {
+	ws := t.TempDir()
+	h, f, l := newFakeHub(t)
+	h.setWorkspace(ws, "s-job-transcript")
+	defer h.shutdown()
+
+	j, err := h.start("echo big", ws, "b1", SandboxConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	startEv := l.wait(t, "start", func(m map[string]any) bool {
+		return m["t"] == "job" && m["phase"] == "start" && m["id"] == j.id
+	})
+	tPath, _ := startEv["transcriptPath"].(string)
+	if tPath == "" {
+		t.Fatal("start event missing transcriptPath")
+	}
+
+	p := f.last(t)
+	// Write >300KB so the 256KB ring buffer trims early bytes, while disk log keeps all of it.
+	firstMarker := "FIRST_MARKER_LINE\n"
+	if _, err := p.Write([]byte(firstMarker)); err != nil {
+		t.Fatal(err)
+	}
+	big := strings.Repeat("0123456789abcdef\n", 18000) // ~306KB
+	if _, err := p.Write([]byte(big)); err != nil {
+		t.Fatal(err)
+	}
+	lastMarker := "LAST_MARKER_LINE\n"
+	if _, err := p.Write([]byte(lastMarker)); err != nil {
+		t.Fatal(err)
+	}
+
+	if !h.killByUser(j.id) {
+		t.Fatal("killByUser should return true for running job")
+	}
+	endEv := l.wait(t, "end", func(m map[string]any) bool {
+		return m["t"] == "job" && m["phase"] == "end" && m["id"] == j.id
+	})
+	if endEv["transcriptPath"] != tPath {
+		t.Fatalf("end transcriptPath=%v want %q", endEv["transcriptPath"], tPath)
+	}
+	if h.killByUser(j.id) {
+		t.Fatal("killByUser should return false after job ended")
+	}
+
+	abs := filepath.Join(ws, filepath.FromSlash(tPath))
+	raw, err := os.ReadFile(abs)
+	if err != nil {
+		t.Fatalf("read transcript file: %v", err)
+	}
+	content := string(raw)
+	if !strings.Contains(content, firstMarker) || !strings.Contains(content, lastMarker) {
+		t.Fatal("disk transcript should preserve both early (ring-trimmed) and late output")
+	}
+	if !strings.Contains(content, "[end] status=killed") {
+		t.Fatalf("disk transcript missing end footer: %q", content[max(0, len(content)-120):])
 	}
 }

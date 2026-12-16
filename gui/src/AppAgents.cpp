@@ -295,6 +295,152 @@ size_t HarnessApp::ActiveJobCount() const {
     return n;
 }
 
+size_t HarnessApp::ActiveTimerCount() const {
+    if (!m_sess) return 0;
+    size_t n = 0;
+    for (const auto& kv : m_sess->timersById) {
+        if (kv.second.status == "pending") ++n;
+    }
+    return n;
+}
+
+void HarnessApp::RequestTimerCancel(const std::string& timerId) {
+    if (!m_sess || !m_sess->writer || m_sess->liveEof || m_sess->disconnected) return;
+    if (m_sess->writer->TimerCancel(timerId)) {
+        m_hudDirty = true;
+    }
+}
+
+void HarnessApp::RequestJobKill(const std::string& jobId) {
+    if (!m_sess || !m_sess->writer || m_sess->liveEof || m_sess->disconnected) return;
+    if (m_sess->writer->JobKill(jobId)) {
+        m_hudDirty = true;
+    }
+}
+
+void HarnessApp::BuildBackgroundCard(ECDI::Widget& insp, int rowH) {
+    auto card = std::make_unique<ECDI::Panel>();
+    m_hud.inspBgCard = card.get();
+    card->SetVisible(false);
+    card->SetSize(200, 49 + rowH);
+    card->SetStyle(ECDI::PanelStyleOverride{
+        .background = kContentBg, .cornerRadius = kRadiusCard2,
+        .borderWidth = 1.0f, .borderColor = kCardBorder});
+    card->SetLayout(std::make_unique<ECDI::VerticalLayout>(8, true, 12));
+    card->AddChild(uikit::Label("后台与定时", 176, 14, kDarkMuted, harness::kFontMicro));
+
+    auto list = std::make_unique<ECDI::Panel>();
+    m_hud.bgList = list.get();
+    list->SetSize(176, rowH);
+    list->SetLayout(std::make_unique<ECDI::VerticalLayout>(kAgentRowGap, true, 0));
+    card->AddChild(std::move(list));
+
+    insp.AddChild(std::move(card));
+}
+
+void HarnessApp::RebuildBackgroundCard() {
+    if (!m_hud.bgList || !m_hud.inspBgCard) return;
+    while (m_hud.bgList->GetChildCount() > 0) {
+        m_hud.bgList->RemoveChild(m_hud.bgList->GetChildAt(0));
+    }
+    Session* s = m_sess;
+    const bool hasItems = s && (!s->jobsByCall.empty() || !s->timersById.empty());
+    if (m_hud.inspBgCard->IsVisible() != hasItems) {
+        m_hud.inspBgCard->SetVisible(hasItems);
+        SyncInspectorLayout();
+    }
+    if (!hasItems) return;
+
+    constexpr int kRowH = 22;
+    const int cardW = std::max(176, m_hud.inspBgCard->GetWidth());
+    const int listW = std::max(152, cardW - 24);
+    int rows = 0;
+
+    for (const std::string& jid : s->jobOrder) {
+        auto cit = s->jobCalls.find(jid);
+        if (cit == s->jobCalls.end()) continue;
+        auto jit = s->jobsByCall.find(cit->second);
+        if (jit == s->jobsByCall.end()) continue;
+        const JobView& jv = jit->second;
+        std::string cmd = jv.command;
+        if (size_t nl = cmd.find_first_of("\r\n"); nl != std::string::npos) cmd.resize(nl);
+        if (cmd.size() > 18) cmd = cmd.substr(0, 18) + "…";
+        const std::string text = (jv.status == "running" ? "▸ " : "• ") + jv.id + " " +
+                                 harness::internal::JobStatusLabel(jv.status) + " · " + cmd;
+        auto btn = std::make_unique<ECDI::Button>(text);
+        btn->SetSize(listW, kRowH);
+        btn->SetFont(harness::SansFont(12.0f));
+        btn->SetTextColor(jv.status == "running" ? kWarn : kDarkMuted);
+        btn->SetStyle(ECDI::ButtonStyleOverride{
+            .background = kContentBg,
+            .border = kContentBg,
+            .borderWidth = 0.0f,
+            .cornerRadius = 4.0f,
+            .pressedBackground = kPanel2,
+            .hoverBackground = kPanel2,
+            .textAlignment = ECDI::TextAlignment::Left});
+        btn->SetOnClick([this, jid] { OpenJobTranscript(jid); });
+        m_hud.bgList->AddChild(std::move(btn));
+        ++rows;
+    }
+
+    const auto now = std::chrono::steady_clock::now();
+    for (const std::string& tid : s->timerOrder) {
+        auto it = s->timersById.find(tid);
+        if (it == s->timersById.end()) continue;
+        const TimerView& tv = it->second;
+        std::string text;
+        ECDI::Color ink = kDarkMuted;
+        if (tv.status == "pending") {
+            long long rem = std::chrono::duration_cast<std::chrono::seconds>(tv.fireAtSteady - now).count();
+            if (rem < 0) rem = 0;
+            text = "⏱ " + tv.id + " " + std::to_string(rem) + "s · " + tv.label;
+            ink = kAccentInk;
+        } else if (tv.status == "fired") {
+            text = "✓ " + tv.id + " 已触发 · " + tv.label;
+            ink = kOkDark;
+        } else {
+            text = "× " + tv.id + " 已取消 · " + tv.label;
+        }
+        const bool canCancel = (tv.status == "pending" && s->writer && !s->liveEof && !s->disconnected);
+        if (canCancel) {
+            auto row = std::make_unique<ECDI::Panel>();
+            row->SetSize(listW, kRowH);
+            row->SetStyle(ECDI::PanelStyleOverride{.background = kContentBg, .borderWidth = 0.0f});
+            auto lbl = uikit::Label(text, std::max(60, listW - 22), kRowH, ink, 12.0f);
+            lbl->SetPosition(0, 0);
+            row->AddChild(std::move(lbl));
+            auto cancelBtn = std::make_unique<ECDI::Button>("×");
+            cancelBtn->SetPosition(listW - 20, 2);
+            cancelBtn->SetSize(18, 18);
+            cancelBtn->SetFont(harness::SansFont(12.0f));
+            cancelBtn->SetTextColor(kDarkMuted);
+            cancelBtn->SetStyle(ECDI::ButtonStyleOverride{
+                .background = kContentBg,
+                .border = kContentBg,
+                .borderWidth = 0.0f,
+                .cornerRadius = 4.0f,
+                .pressedBackground = kPanel2,
+                .hoverBackground = kPanel2});
+            cancelBtn->SetOnClick([this, tid] { RequestTimerCancel(tid); });
+            row->AddChild(std::move(cancelBtn));
+            m_hud.bgList->AddChild(std::move(row));
+        } else {
+            auto lbl = uikit::Label(text, listW, kRowH, ink, 12.0f);
+            m_hud.bgList->AddChild(std::move(lbl));
+        }
+        ++rows;
+    }
+
+    if (rows == 0) return;
+    const int listH = rows * kRowH + (rows - 1) * kAgentRowGap;
+    m_hud.inspBgCard->SetSize(cardW, 49 + listH);
+    m_hud.bgList->SetSize(listW, listH);
+    m_hud.inspBgCard->Arrange();
+    SyncInspectorLayout();
+    RequestRepaint();
+}
+
 // ── 中栏子代理动态选项卡条（默认隐藏，有子代理且 caps.agents 时显形）────────
 
 void HarnessApp::BuildAgentTabBar() {

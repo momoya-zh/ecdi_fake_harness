@@ -12,6 +12,8 @@ package main
 import (
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -19,8 +21,9 @@ import (
 )
 
 const (
-	jobOutWindow   = 256 << 10 // 每作业尾部窗口
-	jobMaxRunning  = 4         // 并发上限
+	jobOutWindow          = 256 << 10 // 每作业尾部窗口
+	jobTranscriptMaxBytes = 16 << 20  // 单作业磁盘完整转录上限 16MB
+	jobMaxRunning         = 4         // 并发上限
 	jobMaxFinished = 32        // 已结束作业保留上限（淘汰最旧的）
 	jobMaxAge      = 30 * time.Minute
 	jobFlushTick  = 200 * time.Millisecond
@@ -72,19 +75,26 @@ type job struct {
 	close func()
 	timer *time.Timer
 
+	transcriptPath string
+	logFile        *os.File
+	logBytes       int64
+	logTruncated   bool
+
 	stopFlush chan struct{}
 }
 
 type jobHub struct {
-	mu      sync.Mutex
-	jobs    map[string]*job
-	order   []string
-	nextID  int
-	running int
-	paused   bool
-	closed   bool
-	draining bool // shutdown 中：允许 end 事件落地，但不再接新作业
-	sink     func(map[string]any)
+	mu        sync.Mutex
+	jobs      map[string]*job
+	order     []string
+	nextID    int
+	running   int
+	paused    bool
+	closed    bool
+	draining  bool // shutdown 中：允许 end 事件落地，但不再接新作业
+	rootDir   string
+	sessionID string
+	sink      func(map[string]any)
 
 	// startProc：平台启动原语；测试注入假进程用（生产恒为 startBackgroundProcess）。
 	startProc func(command, cwd string, cfg SandboxConfig, sink io.Writer) (*bgProcess, error)
@@ -92,6 +102,30 @@ type jobHub struct {
 
 func newJobHub(sink func(map[string]any)) *jobHub {
 	return &jobHub{jobs: map[string]*job{}, sink: sink, startProc: startBackgroundProcess}
+}
+
+func (h *jobHub) setWorkspace(rootDir, sessionID string) {
+	h.mu.Lock()
+	h.rootDir = strings.TrimSpace(rootDir)
+	if strings.TrimSpace(sessionID) != "" {
+		h.sessionID = strings.TrimSpace(sessionID)
+	}
+	h.mu.Unlock()
+}
+
+func (h *jobHub) killByUser(id string) bool {
+	j := h.get(strings.TrimSpace(id))
+	if j == nil {
+		return false
+	}
+	j.mu.Lock()
+	done := j.done
+	j.mu.Unlock()
+	if done {
+		return false
+	}
+	j.terminate()
+	return true
 }
 
 func (h *jobHub) isControlTool(name string) bool {
@@ -183,16 +217,24 @@ func (h *jobHub) start(command, cwd, call string, cfg SandboxConfig) (*job, erro
 	h.jobs[j.id] = j
 	h.order = append(h.order, j.id)
 	h.pruneFinishedLocked()
+	rootDir := h.rootDir
+	sessionID := h.sessionID
 	h.mu.Unlock()
 
 	// start 必须先于该 id 的任何 output/end（I14）。
 	j.mu.Lock()
 	j.startedReported = true
+	j.initTranscriptLocked(rootDir, sessionID)
+	tPath := j.transcriptPath
 	j.mu.Unlock()
-	h.emitControl(map[string]any{
+	startEv := map[string]any{
 		"t": "job", "id": j.id, "phase": "start",
 		"command": command, "cwd": cwd, "call": call,
-	})
+	}
+	if tPath != "" {
+		startEv["transcriptPath"] = tPath
+	}
+	h.emitControl(startEv)
 
 	go j.flushLoop()
 	go func() {
@@ -286,12 +328,64 @@ func (s *jobSink) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+func (j *job) initTranscriptLocked(rootDir, sessionID string) {
+	if rootDir == "" || j.logFile != nil {
+		return
+	}
+	sessDir := sanitizeCheckpointID(sessionID)
+	rel := filepath.ToSlash(filepath.Join(".ecdi", "jobs", sessDir, j.id+".log"))
+	abs := filepath.Join(rootDir, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+		return
+	}
+	f, err := os.OpenFile(abs, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return
+	}
+	j.logFile = f
+	j.transcriptPath = rel
+	header := fmt.Sprintf("# job %s | call %s | started %s\n# cwd: %s\n# command: %s\n────────────────────────────────────────\n",
+		j.id, j.call, j.started.UTC().Format(time.RFC3339), j.cwd, j.command)
+	j.writeTranscriptLocked([]byte(header))
+	if len(j.buf) > 0 {
+		j.writeTranscriptLocked(j.buf)
+	}
+}
+
+func (j *job) writeTranscriptLocked(b []byte) {
+	if j.logFile == nil || j.logTruncated || len(b) == 0 {
+		return
+	}
+	remain := int64(jobTranscriptMaxBytes) - j.logBytes
+	if remain <= 0 {
+		_, _ = j.logFile.WriteString("\n[transcript truncated at 16MB]\n")
+		j.logTruncated = true
+		return
+	}
+	if int64(len(b)) > remain {
+		cut := int(remain)
+		for cut > 0 && !utf8.RuneStart(b[cut]) {
+			cut--
+		}
+		if cut > 0 {
+			n, _ := j.logFile.Write(b[:cut])
+			j.logBytes += int64(n)
+		}
+		_, _ = j.logFile.WriteString("\n[transcript truncated at 16MB]\n")
+		j.logTruncated = true
+		return
+	}
+	n, _ := j.logFile.Write(b)
+	j.logBytes += int64(n)
+}
+
 // appendLocked：把已解码的 UTF-8 字节追加进尾窗并维护溢出计数。
 // 调用方必须持有 j.mu。
 func (j *job) appendLocked(b []byte) {
 	if len(b) == 0 {
 		return
 	}
+	j.writeTranscriptLocked(b)
 	j.buf = append(j.buf, b...)
 	j.total += int64(len(b))
 	if over := len(j.buf) - jobOutWindow; over > 0 {
@@ -345,6 +439,14 @@ func (j *job) finish(err error, proc *bgProcess) {
 	if tail := j.dec.Flush(); len(tail) > 0 {
 		j.appendLocked(tail)
 	}
+	if j.logFile != nil {
+		footer := fmt.Sprintf("\n────────────────────────────────────────\n[end] status=%s exitCode=%d duration=%s\n",
+			j.status, j.exitCode, shortDur(time.Since(j.started)))
+		_, _ = j.logFile.WriteString(footer)
+		_ = j.logFile.Sync()
+		_ = j.logFile.Close()
+		j.logFile = nil
+	}
 	j.mu.Unlock()
 
 	close(j.stopFlush)
@@ -364,6 +466,7 @@ func (j *job) flushEndIfPending() {
 	}
 	status, code := j.status, j.exitCode
 	started := j.started
+	tPath := j.transcriptPath
 	j.mu.Unlock()
 
 	h := j.hub
@@ -382,11 +485,15 @@ func (j *job) flushEndIfPending() {
 	j.mu.Unlock()
 	h.running--
 	if h.sink != nil {
-		h.sink(map[string]any{
+		endEv := map[string]any{
 			"t": "job", "id": j.id, "phase": "end",
 			"status": status, "exitCode": code,
 			"durationMs": time.Since(started).Milliseconds(),
-		})
+		}
+		if tPath != "" {
+			endEv["transcriptPath"] = tPath
+		}
+		h.sink(endEv)
 	}
 	h.pruneFinishedLocked()
 	h.mu.Unlock()
@@ -476,6 +583,9 @@ func (h *jobHub) toolStart(args map[string]any, root, callID string, cfg Sandbox
 	}
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "后台任务 %s 已启动（运行中）。\n命令：%s\n目录：%s\n", j.id, command, cwd)
+	if j.transcriptPath != "" {
+		fmt.Fprintf(&sb, "完整转录：%s\n", j.transcriptPath)
+	}
 	fmt.Fprintf(&sb, "用 job_output 取增量输出（{\"job_id\":%q}）；job_kill 终止。", j.id)
 	return toolResult{OK: true, Output: sb.String()}
 }

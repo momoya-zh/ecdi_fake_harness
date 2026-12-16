@@ -64,11 +64,23 @@ void HarnessApp::ResumeSessionTimedClock(Session& s) {
 
 void HarnessApp::MarkLiveEof() {
     m_sess->liveEof = true;   // core 退出（stdin EOF 或 bye 收尾）
+    for (auto& kv : m_sess->timersById) {
+        if (kv.second.status == "pending") {
+            kv.second.status = "canceled";
+            kv.second.reason = "session_closed";
+        }
+    }
+    for (auto& kv : m_sess->jobsByCall) {
+        if (kv.second.status == "running") {
+            kv.second.status = "killed";
+        }
+    }
     FailPendingOperations("core EOF / 断连");
     if (m_sess->journalPromoted) {
         SyncSessionMeta(*m_sess);
         if (m_sess->journal) m_sess->journal->Close();
     }
+    RebuildBackgroundCard();
     m_hudDirty = true;
     RefreshHud();
 }
@@ -279,6 +291,20 @@ void HarnessApp::OnReplayTick() {
             RequestRepaint();
         }
     }
+    if (m_previewJobRebuildDirty) {
+        m_previewJobRebuildDirty = false;
+        if (m_previewOpen && m_previewMode == PreviewMode::JobTranscript && !m_previewJobId.empty()) {
+            OpenJobTranscript(m_previewJobId);
+        }
+    }
+    {
+        static auto s_lastTimerTick = std::chrono::steady_clock::now();
+        const auto now = std::chrono::steady_clock::now();
+        if (ActiveTimerCount() > 0 && now - s_lastTimerTick >= std::chrono::seconds(1)) {
+            s_lastTimerTick = now;
+            RebuildBackgroundCard();
+        }
+    }
     // ★★ Step 5：打开历史会话（延迟到此：派发栈已退，拆树/抽干都安全）。
     if (!m_historyOpenPending.empty()) {
         const std::filesystem::path file = m_historyOpenPending;
@@ -468,6 +494,8 @@ void HarnessApp::OnReplayTick() {
                 // ★ 协议 v6（2026-11-05）：后台作业卡片。同步组——卡片挂在工具行上，
                 //   标题/正文在 settle 后已是终态，不需要等下一帧。
                 {&CliOptions::jobProbe, &ProbeState::jobProbeDone, &HarnessApp::RunJobProbe},
+            {&CliOptions::timerProbe, &ProbeState::timerProbeDone, &HarnessApp::RunTimerProbe},
+            {&CliOptions::closeGuardProbe, &ProbeState::closeGuardProbeDone, &HarnessApp::RunCloseGuardProbe},
                 // ★ 2026-11-06：MCP 产品面可见性。同步组——hello.mcp 在 settle
                 //   前已解析完，卡片/副标/失败行都是终态。
                 {&CliOptions::mcpProbe, &ProbeState::mcpProbeDone, &HarnessApp::RunMcpProbe},
@@ -998,6 +1026,7 @@ void HarnessApp::RouteLastMessage() {
         bool hasAgentsCap = false;
         bool hasPermissionCap = false;   // ★ v7
         bool hasCheckpointsCap = false;  // ★ v7 增补
+        bool hasTimersCap = false;       // ★ v7 增补
         bool hasOrchestratorCap = false; // ★ v7 增补（双模型编排器）
         if (capsValid) {
             for (const auto& cap : caps->array) {
@@ -1005,6 +1034,7 @@ void HarnessApp::RouteLastMessage() {
                 if (cap.text == "agents") hasAgentsCap = true;
                 if (cap.text == "permission") hasPermissionCap = true;
                 if (cap.text == "checkpoints") hasCheckpointsCap = true;
+                if (cap.text == "timers") hasTimersCap = true;
                 if (cap.text == "orchestrator") hasOrchestratorCap = true;
             }
         }
@@ -1013,6 +1043,7 @@ void HarnessApp::RouteLastMessage() {
         m_sess->hasModelCap = capsValid && hasModelCap;
         m_sess->hasAgentsCap = capsValid && hasAgentsCap;   // ★ v5：§3.1 的代理卡门控
         m_sess->hasCheckpointsCap = capsValid && hasCheckpointsCap;
+        m_sess->hasTimersCap = capsValid && hasTimersCap;
         m_sess->hasOrchestratorCap = capsValid && hasOrchestratorCap;
         m_sess->checkpoints.clear();
         m_sess->pendingRollbackId.clear();
@@ -1443,6 +1474,10 @@ void HarnessApp::RouteLastMessage() {
         HandleJobMessage(msg);
         return;
     }
+    if (t == "timer") {
+        HandleTimerMessage(msg);
+        return;
+    }
     if (t == "memories") {
         m_sess->memories.clear();
         if (const json::Value* items = msg.Find("items"); items && items->IsArray()) {
@@ -1544,12 +1579,17 @@ void HarnessApp::HandleJobMessage(const json::Value& msg) {
         v.id = id;
         v.call = call;
         v.command = msg.GetString("command");
+        v.cwd = msg.GetString("cwd");
+        v.transcriptPath = msg.GetString("transcriptPath");
         // 同一 call 重复 start（I14 违规）：以后到者为准但如实提示，不静默覆盖。
         if (m_sess->jobsByCall.count(call)) {
             AddNoticeRow("[job " + id + " 重复 start（call=" + call + "）]", kErrorDark);
         }
         m_sess->jobsByCall[call] = v;
         m_sess->jobCalls[id] = call;
+        if (std::find(m_sess->jobOrder.begin(), m_sess->jobOrder.end(), id) == m_sess->jobOrder.end()) {
+            m_sess->jobOrder.push_back(id);
+        }
     } else {
         auto cit = m_sess->jobCalls.find(id);
         if (cit == m_sess->jobCalls.end()) {
@@ -1569,6 +1609,8 @@ void HarnessApp::HandleJobMessage(const json::Value& msg) {
         } else if (phase == "end") {
             v.status = msg.GetString("status", "exited");
             v.exitCode = static_cast<long long>(msg.GetNumber("exitCode"));
+            const std::string tp = msg.GetString("transcriptPath");
+            if (!tp.empty()) v.transcriptPath = tp;
         } else {
             AddNoticeRow("[job " + id + " 未知 phase " + phase + "，已忽略]", kErrorDark);
             return;
@@ -1583,6 +1625,48 @@ void HarnessApp::HandleJobMessage(const json::Value& msg) {
             RequestRepaint();
         }
     }
+    if (m_previewOpen && m_previewMode == PreviewMode::JobTranscript && m_previewJobId == id) {
+        m_previewJobRebuildDirty = true;
+    }
+    RebuildBackgroundCard();
+    m_hudDirty = true;
+}
+
+void HarnessApp::HandleTimerMessage(const json::Value& msg) {
+    if (!m_sess) return;
+    const std::string id = msg.GetString("id");
+    const std::string phase = msg.GetString("phase");
+    if (id.empty()) {
+        AddNoticeRow("[timer 消息缺 id]", kErrorDark);
+        return;
+    }
+    if (phase == "create") {
+        TimerView tv;
+        tv.id = id;
+        tv.call = msg.GetString("call");
+        tv.label = msg.GetString("label");
+        tv.prompt = msg.GetString("prompt");
+        tv.delaySeconds = static_cast<int>(msg.GetNumber("delaySeconds", 0.0));
+        tv.fireAtIso = msg.GetString("fireAt");
+        tv.fireAtSteady = std::chrono::steady_clock::now() + std::chrono::seconds(std::max(0, tv.delaySeconds));
+        tv.status = "pending";
+        m_sess->timersById[id] = std::move(tv);
+        if (std::find(m_sess->timerOrder.begin(), m_sess->timerOrder.end(), id) == m_sess->timerOrder.end()) {
+            m_sess->timerOrder.push_back(id);
+        }
+    } else if (phase == "fire") {
+        auto it = m_sess->timersById.find(id);
+        if (it != m_sess->timersById.end()) {
+            it->second.status = "fired";
+        }
+    } else if (phase == "cancel") {
+        auto it = m_sess->timersById.find(id);
+        if (it != m_sess->timersById.end()) {
+            it->second.status = "canceled";
+            it->second.reason = msg.GetString("reason");
+        }
+    }
+    RebuildBackgroundCard();
     m_hudDirty = true;
 }
 

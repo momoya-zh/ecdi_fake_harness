@@ -477,7 +477,7 @@ void HarnessApp::BuildTopBar(ECDI::Widget& root) {
     //   **唯一新信息**。加宽的 44px 由顶栏中段的 stretch 吸收，右侧只用
     //   平移不改序（顶栏最窄窗口下仍有余量）。
     //   预留「N后台」并显时的宽度（与 RefreshHud 的 stateChip 后缀配套）。
-    state->SetSize(116, 20);
+    state->SetSize(156, 20);
     bar->AddChild(std::move(state));
 
     // ★★ 2026-12-02（Composer 单行化）：模型 / 思考 chip **回到顶栏**，排在主题钮左边。

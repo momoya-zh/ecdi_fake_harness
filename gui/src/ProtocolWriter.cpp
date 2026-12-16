@@ -231,3 +231,23 @@ bool ProtocolWriter::Bye() {
     msg.object["t"] = t;
     return SendWith(std::move(msg));
 }
+
+bool ProtocolWriter::TimerCancel(const std::string& timerId) {
+    json::Value msg;
+    msg.type = json::Value::Type::Object;
+    json::Value t; t.type = json::Value::Type::String; t.text = "timer_cancel";
+    json::Value id; id.type = json::Value::Type::String; id.text = timerId;
+    msg.object["t"] = t;
+    msg.object["id"] = id;
+    return SendWith(std::move(msg));
+}
+
+bool ProtocolWriter::JobKill(const std::string& jobId) {
+    json::Value msg;
+    msg.type = json::Value::Type::Object;
+    json::Value t; t.type = json::Value::Type::String; t.text = "job_kill";
+    json::Value id; id.type = json::Value::Type::String; id.text = jobId;
+    msg.object["t"] = t;
+    msg.object["id"] = id;
+    return SendWith(std::move(msg));
+}

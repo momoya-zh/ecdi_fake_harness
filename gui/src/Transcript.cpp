@@ -125,7 +125,12 @@ bool Transcript::OnLine(const std::string& jsonLine, std::string& error) {
         }
         if (block.kind == "tool_call") {
             const json::Value* args = m_last.Find("args");
-            if (args && args->IsObject()) block.argsPretty = args->Pretty(2);
+            if (args && args->IsObject()) {
+                block.argsPretty = args->Pretty(2);
+                if (block.name == "run_command" && args->GetBool("background", false)) {
+                    block.isBackgroundRun = true;
+                }
+            }
         }
         if (block.kind == "tool_result") {
             // I7：tool_result 必须指向已存在的 tool_call
@@ -222,7 +227,7 @@ bool Transcript::OnLine(const std::string& jsonLine, std::string& error) {
     //   控制面/状态面类型——不进 blocks，但绝不能被计成 unknownTypes。
     static const char* kKnown[] = {"hello", "state", "block_start", "delta", "block_end",
                                    "ask", "usage", "error", "workspace", "bye", "model", "agent",
-                                   "job", "mcp", "mode", "checkpoint", "orchestrator", "memories"};
+                                   "job", "mcp", "mode", "checkpoint", "orchestrator", "memories", "timer"};
     bool known = false;
     for (const char* k : kKnown) known = known || (t == k);
     if (!known) {

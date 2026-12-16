@@ -242,6 +242,9 @@ void HarnessApp::ApplyJobToRow(RowRec& row, const std::string& callId) {
                                    JobStatusLabel(v.status));
         }
     }
+    if (row.jobTranscriptBtn) {
+        row.jobTranscriptBtn->SetVisible(true);
+    }
     if (row.spinner) {
         row.spinner->SetSpinning(v.status == "running" && !m_options.HasAnyProbe());
     }
@@ -649,6 +652,9 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildBlockRow(const Block& block, RowR
     //   已被折叠占用，BindCollapsible → ToggleRow）。仅当标题文本匹配路径形态时
     //   才创建（PreviewPathFromText 与探针共用同一实现——判据只有一份）。
     const std::string previewTarget = PreviewPathFromText(ToolTitle(block, call));
+    const bool hasJobNow = (m_sess && m_sess->jobsByCall.count(block.id) > 0);
+    const bool isBgRunCall = (block.kind == "tool_call" && block.name == "run_command" &&
+                              (block.isBackgroundRun || hasJobNow));
     if (!previewTarget.empty()) {
         auto headRow = std::make_unique<ECDI::Panel>();
         headRow->SetLayout(std::make_unique<ECDI::HorizontalLayout>(6, true, 0));
@@ -678,6 +684,39 @@ std::unique_ptr<ECDI::Widget> HarnessApp::BuildBlockRow(const Block& block, RowR
             .hoverBackground = kToolHeaderHover});
         pv->SetOnClick([this, target = previewTarget] { OpenPreview(target); });
         headRow->AddChild(std::move(pv));
+        panel->AddChild(std::move(headRow));
+    } else if (isBgRunCall) {
+        auto headRow = std::make_unique<ECDI::Panel>();
+        headRow->SetLayout(std::make_unique<ECDI::HorizontalLayout>(6, true, 0));
+        headRow->SetStyle(ECDI::PanelStyleOverride{
+            .background = toolPlainBg,
+            .cornerRadius = 0.0f,
+            .borderWidth = 0.0f,
+            .borderColor = toolPlainBg});
+        header->SetStretch(1);
+        headRow->AddChild(std::move(header));
+        auto tb = std::make_unique<ECDI::Button>("转录");
+        rec.jobTranscriptBtn = tb.get();
+        tb->SetVisible(hasJobNow);
+        tb->SetSize(44, 24);
+        tb->SetTextColor(Pick(m_options.probeContrast, kAccentInk, kProbeInk));
+        tb->SetFont(harness::SansFont(12.0f));
+        tb->SetStyle(ECDI::ButtonStyleOverride{
+            .background = toolPlainBg,
+            .border = kCardBorder,
+            .borderWidth = 1.0f,
+            .cornerRadius = kRadiusBtn,
+            .pressedBackground = kToolHeaderPressed,
+            .hoverBackground = kToolHeaderHover});
+        const std::string callId = block.id;
+        tb->SetOnClick([this, callId] {
+            if (!m_sess) return;
+            auto it = m_sess->jobsByCall.find(callId);
+            if (it != m_sess->jobsByCall.end()) {
+                OpenJobTranscript(it->second.id);
+            }
+        });
+        headRow->AddChild(std::move(tb));
         panel->AddChild(std::move(headRow));
     } else {
         panel->AddChild(std::move(header));

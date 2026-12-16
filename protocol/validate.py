@@ -42,9 +42,12 @@ KNOWN_TYPES = {
     "checkpoint",                         # v7: core -> gui snapshot created / rollback ack; gui -> core rollback (§3.16)
     "orchestrator",                       # v7: core -> gui dual-model phase switch (§3.17)
     "memories",                           # v7: core -> gui workspace memory state update (§3.18)
+    "timer",                              # v7: core -> gui one-shot session timer lifecycle (§3.19)
+    "timer_cancel",                       # v7: gui -> core cancel timer (§4)
+    "job_kill",                           # v7: gui -> core kill background job (§4)
 }
 CORE_TYPES = {"hello", "state", "block_start", "delta", "block_end", "ask",
-              "usage", "error", "bye", "agent", "job", "mcp", "mode", "checkpoint", "orchestrator", "memories"}
+              "usage", "error", "bye", "agent", "job", "mcp", "mode", "checkpoint", "orchestrator", "memories", "timer"}
 
 # PROTOCOL 3.3 block kinds.  Kept here so the validator and the GUI agree on one
 # list: Transcript::IsKnownKind in gui/src/Transcript.cpp is the C++ twin, and a
@@ -739,6 +742,8 @@ def check_stream(parsed, findings, is_resume=False, last_seq=None):
                     findings.hit("I14", i, "job start %r 'call' does not name "
                                            "a tool_call block: %r"
                                  % (jid, m.get("call")))
+                if "transcriptPath" in m and (not isinstance(m.get("transcriptPath"), str) or not m.get("transcriptPath")):
+                    findings.hit("I14", i, "job start %r has invalid 'transcriptPath'" % jid)
                 job_started[jid] = i
             elif phase in ("output", "end"):
                 if jid not in job_started:
@@ -752,6 +757,8 @@ def check_stream(parsed, findings, is_resume=False, last_seq=None):
                                                 "timeout"):
                         findings.hit("I14", i, "job end %r has bad status %r"
                                      % (jid, m.get("status")))
+                    if "transcriptPath" in m and (not isinstance(m.get("transcriptPath"), str) or not m.get("transcriptPath")):
+                        findings.hit("I14", i, "job end %r has invalid 'transcriptPath'" % jid)
                     job_ended[jid] = i
                 elif not isinstance(m.get("text"), str) or not m.get("text"):
                     findings.hit("I14", i, "job output %r without text" % jid)
@@ -761,6 +768,42 @@ def check_stream(parsed, findings, is_resume=False, last_seq=None):
         for jid, line in job_started.items():
             if jid not in job_ended:
                 findings.hit("I14", line, "job %r started but never ended" % jid)
+
+    # ---- PROTOCOL 7 (v7, 2026-12-15): I18 timer lifecycle -------------------
+    if v7_stream:
+        timer_created, timer_ended = {}, {}
+        for i, m in parsed:
+            if m is None or m.get("t") != "timer":
+                continue
+            tid = m.get("id")
+            phase = m.get("phase")
+            if not isinstance(tid, str) or not tid:
+                findings.hit("I18", i, "timer without a non-empty 'id'")
+                continue
+            if phase == "create":
+                if tid in timer_created:
+                    findings.hit("I18", i, "duplicate timer create for %r" % tid)
+                delay = m.get("delaySeconds")
+                if not isinstance(delay, int) or isinstance(delay, bool) or delay <= 0:
+                    findings.hit("I18", i, "timer create %r without positive int 'delaySeconds'" % tid)
+                if not isinstance(m.get("prompt"), str) or not m.get("prompt"):
+                    findings.hit("I18", i, "timer create %r without non-empty 'prompt'" % tid)
+                if m.get("call") is not None and m.get("call") not in calls:
+                    findings.hit("I18", i, "timer create %r 'call' does not name a tool_call block: %r" % (tid, m.get("call")))
+                timer_created[tid] = i
+            elif phase in ("fire", "cancel"):
+                if tid not in timer_created:
+                    findings.hit("I18", i, "timer %s for never-created %r" % (phase, tid))
+                elif tid in timer_ended:
+                    findings.hit("I18", i, "timer %s after terminal phase for %r" % (phase, tid))
+                if phase == "cancel" and m.get("reason") not in ("tool", "user", "session_closed"):
+                    findings.hit("I18", i, "timer cancel %r has invalid reason %r" % (tid, m.get("reason")))
+                timer_ended[tid] = i
+            else:
+                findings.hit("I18", i, "timer %r has phase %r (must be create/fire/cancel)" % (tid, phase))
+        for tid, line in timer_created.items():
+            if tid not in timer_ended:
+                findings.hit("I18", line, "timer %r created but never fired/canceled" % tid)
 
     # PROTOCOL 9: a declared version above the supported ceiling means the GUI
     # would refuse to connect -- so a fixture claiming it cannot be "valid".

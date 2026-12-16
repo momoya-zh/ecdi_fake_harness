@@ -2441,6 +2441,9 @@ void HarnessApp::RefreshHud() {
         if (size_t activeJobs = ActiveJobCount(); activeJobs > 0) {
             chipText += " " + std::to_string(activeJobs) + "后台";
         }
+        if (size_t activeTimers = ActiveTimerCount(); activeTimers > 0) {
+            chipText += " " + std::to_string(activeTimers) + "定时";
+        }
         if (m_hudCachedStateChip != chipText) {
             m_hudCachedStateChip = chipText;
             m_hud.stateChip->SetText(chipText);

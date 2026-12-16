@@ -437,6 +437,7 @@ void HarnessApp::ContinueCurrentSession() {
     RebuildMemoryList();
     RebuildChangesCard();
     RebuildAgentList();   // ★ v5：代理表随转录一起换（卡片按模型重投影，不retain旧会话的行）
+    RebuildBackgroundCard();
     RebuildAgentTabBar();
     SyncPermissionControl();   // ★ v7：档位控件随会话换（cap/档位都是会话级状态）
     RefreshDockedTodoBar();
@@ -609,6 +610,7 @@ bool HarnessApp::ResumeSession(Session& s) {
     RebuildMemoryList();
     RebuildChangesCard();
     RebuildAgentList();   // ★ v5：代理表随转录一起换（卡片按模型重投影，不retain旧会话的行）
+    RebuildBackgroundCard();
     RebuildAgentTabBar();
     SyncPermissionControl();
     RefreshDockedTodoBar();
@@ -678,7 +680,7 @@ void HarnessApp::SwitchToSession(size_t index) {
     m_focusedAgentPulse = 0;
     m_pendingRollbackConfirmTurn = 0;
     m_pendingForceRollbackTurn = 0;
-    if (m_previewOpen && m_previewMode == PreviewMode::Diff) {
+    if (m_previewOpen && (m_previewMode == PreviewMode::Diff || m_previewMode == PreviewMode::JobTranscript)) {
         SetPreviewVisible(false);
     }
     m_sidebarDirty = true;
@@ -687,6 +689,7 @@ void HarnessApp::SwitchToSession(size_t index) {
     RebuildMemoryList();
     RebuildChangesCard();
     RebuildAgentList();   // ★ v5：代理表随转录一起换（卡片按模型重投影，不retain旧会话的行）
+    RebuildBackgroundCard();
     RebuildAgentTabBar();
     SyncPermissionControl();
     RefreshDockedTodoBar();
@@ -1213,6 +1216,11 @@ bool HarnessApp::DeleteSessionAt(size_t index) {
     }
 
     Session* target = m_sessions[index].get();
+    if (!m_forceCloseConfirmed && !m_options.HasAnyProbe() && DescribeSessionBusy(*target).IsBusy()) {
+        OpenCloseConfirmOverlay(CloseConfirmKind::Session, target);
+        return false;
+    }
+    m_forceCloseConfirmed = false;
     const std::string targetWsId = target->workspaceId;
     std::string targetWsPath = target->workspacePath;
     if (targetWsPath.empty() && !targetWsId.empty()) {

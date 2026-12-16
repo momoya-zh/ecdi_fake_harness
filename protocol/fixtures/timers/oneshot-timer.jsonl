@@ -1,0 +1,28 @@
+{"t":"hello","seq":0,"ts":"2026-12-15T12:00:00.000Z","protocol":7,"core":"0.7.0","session":"s-v7-timer-1","caps":["tools","ask","workspace","jobs","timers"]}
+{"t":"state","seq":1,"ts":"2026-12-15T12:00:00.010Z","value":"running"}
+{"t":"block_start","seq":2,"ts":"2026-12-15T12:00:00.020Z","id":"b1","kind":"user","client_id":"p1","text":"5秒后提醒我检查构建状态"}
+{"t":"block_end","seq":3,"ts":"2026-12-15T12:00:00.030Z","id":"b1","ok":true}
+{"t":"block_start","seq":4,"ts":"2026-12-15T12:00:00.040Z","id":"b2","kind":"tool_call","name":"schedule_timer","args":{"delay_seconds":5,"label":"检查构建","prompt":"检查构建状态并汇报"}}
+{"t":"ask","seq":5,"ts":"2026-12-15T12:00:00.050Z","id":"q1","kind":"permission","question":"允许设置一次性定时器吗？5秒后触发：检查构建","options":[{"key":"allow","label":"允许"},{"key":"deny","label":"拒绝"}],"default":"deny"}
+{"t":"state","seq":6,"ts":"2026-12-15T12:00:00.060Z","value":"waiting"}
+{"t":"state","seq":7,"ts":"2026-12-15T12:00:00.300Z","value":"running"}
+{"t":"timer","seq":8,"ts":"2026-12-15T12:00:00.310Z","id":"t1","phase":"create","delaySeconds":5,"fireAt":"2026-12-15T12:00:05Z","label":"检查构建","prompt":"检查构建状态并汇报","call":"b2"}
+{"t":"block_start","seq":9,"ts":"2026-12-15T12:00:00.320Z","id":"b3","kind":"tool_result","for":"b2"}
+{"t":"delta","seq":10,"ts":"2026-12-15T12:00:00.330Z","id":"b3","text":"定时器 t1 已创建，将在 5 秒后触发。"}
+{"t":"block_end","seq":11,"ts":"2026-12-15T12:00:00.340Z","id":"b3","ok":true}
+{"t":"block_end","seq":12,"ts":"2026-12-15T12:00:00.350Z","id":"b2","ok":true,"summary":"已定时 5s"}
+{"t":"block_start","seq":13,"ts":"2026-12-15T12:00:00.360Z","id":"b4","kind":"assistant"}
+{"t":"delta","seq":14,"ts":"2026-12-15T12:00:00.370Z","id":"b4","text":"已设置一次性定时器 t1（5 秒后触发）。"}
+{"t":"block_end","seq":15,"ts":"2026-12-15T12:00:00.380Z","id":"b4","ok":true}
+{"t":"usage","seq":16,"ts":"2026-12-15T12:00:00.390Z","turn":1,"input":1200,"output":120}
+{"t":"state","seq":17,"ts":"2026-12-15T12:00:00.400Z","value":"idle"}
+{"t":"timer","seq":18,"ts":"2026-12-15T12:00:05.310Z","id":"t1","phase":"fire","firedAt":"2026-12-15T12:00:05Z"}
+{"t":"state","seq":19,"ts":"2026-12-15T12:00:05.320Z","value":"running"}
+{"t":"block_start","seq":20,"ts":"2026-12-15T12:00:05.330Z","id":"b5","kind":"user","client_id":"timer-t1","text":"[定时触发 t1] 检查构建状态并汇报"}
+{"t":"block_end","seq":21,"ts":"2026-12-15T12:00:05.340Z","id":"b5","ok":true}
+{"t":"block_start","seq":22,"ts":"2026-12-15T12:00:05.350Z","id":"b6","kind":"assistant"}
+{"t":"delta","seq":23,"ts":"2026-12-15T12:00:05.360Z","id":"b6","text":"定时任务已触发，正在检查构建状态。"}
+{"t":"block_end","seq":24,"ts":"2026-12-15T12:00:05.370Z","id":"b6","ok":true}
+{"t":"usage","seq":25,"ts":"2026-12-15T12:00:05.380Z","turn":2,"input":1400,"output":90}
+{"t":"state","seq":26,"ts":"2026-12-15T12:00:05.390Z","value":"idle"}
+{"t":"bye","seq":27,"ts":"2026-12-15T12:00:05.400Z","reason":"eof","code":0}

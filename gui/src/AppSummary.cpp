@@ -176,6 +176,12 @@ void HarnessApp::WriteSummary() {
     if (m_options.jobProbe && !m_probeState.jobProbeLog.empty()) {
         AppendJobProbeSummary(json);
     }
+    if (m_options.timerProbe && !m_probeState.timerProbeLog.empty()) {
+        AppendTimerProbeSummary(json);
+    }
+    if (m_options.closeGuardProbe && !m_probeState.closeGuardProbeLog.empty()) {
+        AppendCloseGuardProbeSummary(json);
+    }
     if (m_options.mcpProbe && !m_probeState.mcpProbeLog.empty()) {
         AppendMcpProbeSummary(json);
     }

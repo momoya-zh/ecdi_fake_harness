@@ -344,6 +344,8 @@ struct CliOptions {
     //   工具行 + 标题/正文与模型一致」，负对照（demo）断「无 job 就不得出现后台
     //   字样」——见 ProbeJob.cpp。
     bool jobProbe = false;             // --job-probe：后台作业卡片判据
+    bool timerProbe = false;           // --timer-probe：一次性定时器判据
+    bool closeGuardProbe = false;      // --close-guard-probe：关闭二次提醒判据
     // ★★ 2026-11-06：MCP 产品面可见性（hello.mcp）。正向夹具断「副标/卡片/
     //   失败 system 块与模型侧一致」，负对照（demo）断「没有 mcp 字段就一段都
     //   不出现」——见 ProbeMcp.cpp。
@@ -381,7 +383,7 @@ struct CliOptions {
                sidebarProbe || answerProbe || themeProbe || historyProbe ||
                workspaceProbe || menuProbe || overlayProbe || resizeProbe || enterProbe ||
                growProbe || valignProbe || hudProbe || legacyPoll || asyncProbe || tableProbe || mdProbe || copyProbe ||
-               agentProbe || proposalProbe || jobProbe || mcpProbe || mcpMgrProbe || foldProbe || importProbe || imageProbe ||
+               agentProbe || proposalProbe || jobProbe || timerProbe || closeGuardProbe || mcpProbe || mcpMgrProbe || foldProbe || importProbe || imageProbe ||
                permProbe || todoProbe || clarifyProbe || planProbe || checkpointProbe || orchestratorProbe;
     }
 };

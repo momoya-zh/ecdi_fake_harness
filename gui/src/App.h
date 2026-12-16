@@ -93,6 +93,7 @@ public:
 protected:
     void OnTimer(const ECDI::TimerEvent& event) override;
     void OnWindowResized(const ECDI::WindowResizedEvent& event) override;
+    void OnWindowCloseRequested(const ECDI::WindowCloseRequestedEvent& event) override;
     // ★★ P4 Phase A（2026-10-25）：滚轮/键盘在基类派发**之后**刷新「跳到最新」
     //   （顺序 = 滚动先真发生，再读 offset 算显隐）。
     // ★★ P4 Phase B：OnKeyDown 在转基类**之前**先判全局快捷键（基类是派发器，
@@ -129,6 +130,7 @@ public:
     //   ★ 不做 `RebuildTranscriptView`：尺寸变化不动模型，重建是白花的测量成本，
     //     而且会把滚动位置和展开态再跑一遍（`Relayout` 已足够）。
     void OnWindowResized(int width, int height);
+    bool ShouldAllowWindowClose();
     bool SendPrompt(const std::string& text, const std::vector<std::string>& images = {}); // P1.5：发送路径（按钮与自动发共用）
     void HandleDroppedFiles(const std::vector<std::string>& paths);
     // ★★ P4 Phase A（2026-10-25）：「跳到最新」按钮刷新（HarnessApplication 的
@@ -255,6 +257,16 @@ private:
         ECDI::Button* previewRevealBtn = nullptr;// 预览底栏：「在资源管理器中显示」
         ECDI::Button* previewCopyBtn = nullptr;  // 预览底栏：「复制路径」按钮（1.5s 复位用）
         ECDI::Button* previewCopyDiffBtn = nullptr; // 预览底栏：「复制 Diff」按钮（1.5s 复位用）
+        ECDI::Button* previewCopyTranscriptBtn = nullptr; // 预览底栏：「复制转录」按钮
+        ECDI::Button* previewKillJobBtn = nullptr;        // 预览底栏：「终止任务」按钮
+        ECDI::Panel* inspBgCard = nullptr;                // 右栏：「后台与定时」卡片
+        ECDI::Panel* bgList = nullptr;                    // 右栏：「后台与定时」列表容器
+        ECDI::Button* closeConfirmMask = nullptr;         // 关闭二次提醒遮罩
+        ECDI::Panel* closeConfirmPanel = nullptr;         // 关闭二次提醒浮层
+        ECDI::Label* closeConfirmTitle = nullptr;
+        ECDI::Panel* closeConfirmBody = nullptr;
+        ECDI::Button* closeConfirmCancelBtn = nullptr;
+        ECDI::Button* closeConfirmForceBtn = nullptr;
         // ★★ §9.5（2026-10-27）：识别名 / 显示名两个字段（原来只有 BaseURL 派生）。
         ECDI::TextBox* settingsProviderId = nullptr;    // 识别名（机器键，唯一）
         ECDI::TextBox* settingsProviderName = nullptr;  // 显示名（可重复，空 ⇒ 回落 id）
@@ -577,6 +589,20 @@ private:
         long long dropped = 0;           // 尾部窗口丢弃量（协议 dropped，真值）
         long long exitCode = 0;
         std::string tail;                // 渲染尾窗（本 GUI 自截，不是协议字段）
+        std::string transcriptPath;      // 工作区相对路径（.ecdi/jobs/<session>/<id>.log）
+        std::string cwd;
+    };
+
+    struct TimerView {
+        std::string id;
+        std::string call;
+        std::string label;
+        std::string prompt;
+        int delaySeconds = 0;
+        std::string fireAtIso;
+        std::chrono::steady_clock::time_point fireAtSteady{};
+        std::string status = "pending";  // pending / fired / canceled
+        std::string reason;
     };
 
     // ★★ 0c（2026-10-19）：**转录时间线**——「该被看见的一行」的模型侧描述。
@@ -690,6 +716,7 @@ private:
         //   AutoSize/SetTextColor 全在共同基类面。
         ECDI::TextWidget* label = nullptr;        // 主文本；tool 行 = 展开体文本，非拥有
         ECDI::Button* headerBtn = nullptr;        // tool 卡片标题按钮，非拥有
+        ECDI::Button* jobTranscriptBtn = nullptr; // 后台作业「转录」按钮，非拥有
         // ★★ 2026-11-04：reasoning header 的 spinner 句柄（仅思维链行非空）。
         //   ★ 与 `headerBtn` 是同一个控件的两个类型视图（SpinnerButton 派生自
         //     TipButton → Button）：`headerBtn` 继续供既有的 SetText / 点击绑定使用，
@@ -1000,6 +1027,10 @@ private:
         //     能从模型重放——只活在控件里，换主题/切会话一次就丢（0c 的老教训）。
         std::map<std::string, JobView> jobsByCall;
         std::map<std::string, std::string> jobCalls;
+        std::vector<std::string> jobOrder;
+        bool hasTimersCap = false;
+        std::map<std::string, TimerView> timersById;
+        std::vector<std::string> timerOrder;
 
         // ── hello / 协议协商 ──
         std::string coreState;
@@ -1831,6 +1862,8 @@ private:
     void AppendMcpProbeSummary(std::string& json);       // ProbeMcp.cpp（2026-11-06）
     void AppendFoldProbeSummary(std::string& json);      // ProbeFold.cpp（回合级折叠）
     void AppendJobProbeSummary(std::string& json);       // ProbeJob.cpp（v6 后台作业）
+    void AppendTimerProbeSummary(std::string& json);     // ProbeTimer.cpp（v7 定时器）
+    void AppendCloseGuardProbeSummary(std::string& json); // ProbeTimer.cpp（关闭二次提醒）
     void AppendAnswerProbeSummary(std::string& json);   // ProbeTranscript.cpp
     void AppendMenuProbeSummary(std::string& json);   // ProbeChrome.cpp
     void AppendJumpProbeSummary(std::string& json);   // ProbeFlow.cpp
@@ -2009,8 +2042,10 @@ private:
     //   同一条纪律——只活在控件上的显隐会被任何重建丢掉）。内容（lines/error）
     //   也在模型侧：OpenPreview 时读一次盘，重建按它重新投影，**重建不读盘**。
     bool m_previewOpen = false;
-    enum class PreviewMode { File, Diff };
+    enum class PreviewMode { File, Diff, JobTranscript };
     PreviewMode m_previewMode = PreviewMode::File;
+    std::string m_previewJobId;
+    bool m_previewJobRebuildDirty = false;
     int m_previewDiffTurn = 0;                    // Diff 模式当前选中回合（0 = 全部/最新活跃）
     std::string m_previewDiffPath;                // Diff 模式当前选中文件相对路径
     std::string m_previewDiffRawText;             // Diff 模式当前展示的原始 Unified Diff
@@ -2575,6 +2610,42 @@ private:
     size_t ActiveAgentCount() const;
     // 已 start 且未 end 的后台作业数（顶栏状态胶囊的「N后台」读数来源）。
     size_t ActiveJobCount() const;
+    size_t ActiveTimerCount() const;
+    bool OpenJobTranscript(const std::string& jobId);
+    void HandleTimerMessage(const json::Value& msg);
+    void RequestTimerCancel(const std::string& timerId);
+    void RequestJobKill(const std::string& jobId);
+    void BuildBackgroundCard(ECDI::Widget& insp, int rowH);
+    void RebuildBackgroundCard();
+
+    struct SessionBusyInfo {
+        std::string label;
+        size_t runningJobs = 0;
+        size_t pendingTimers = 0;
+        size_t runningAgents = 0;
+        bool waitingAsk = false;
+        bool streamingOrThinking = false;
+        bool IsBusy() const {
+            return runningJobs > 0 || pendingTimers > 0 || runningAgents > 0 ||
+                   waitingAsk || streamingOrThinking;
+        }
+        std::string Summary() const;
+    };
+    enum class CloseConfirmKind { None, Window, Session };
+    SessionBusyInfo DescribeSessionBusy(const Session& s) const;
+    std::vector<SessionBusyInfo> CollectBusySessions() const;
+    std::unique_ptr<ECDI::Widget> BuildCloseConfirmSheet();
+    void OpenCloseConfirmOverlay(CloseConfirmKind kind, Session* target);
+    void CloseCloseConfirmOverlay();
+    void LayoutCloseConfirmOverlay();
+    void ConfirmForceClose();
+
+    bool m_closeConfirmOpen = false;
+    bool m_forceCloseConfirmed = false;
+    CloseConfirmKind m_closeConfirmKind = CloseConfirmKind::None;
+    Session* m_closeConfirmTargetSession = nullptr;
+    std::unique_ptr<ECDI::Widget> m_closeConfirmMaskOwned;
+    std::unique_ptr<ECDI::Widget> m_closeConfirmSheetOwned;
     // 把转录滚到某个子代理的第一行（`agentId` 空 = 不做任何事）。
     void FocusAgent(const std::string& agentId);
     // 高亮指定子代理的第一条可见行及其连续归属竖线（点击右栏代理卡跳转时触发）。
@@ -2586,6 +2657,8 @@ private:
     void RunProposalProbe();
     // ★★ 协议 v6（2026-11-05）：后台作业卡片。判据与负对照见 ProbeJob.cpp 头注。
     void RunJobProbe();
+    void RunTimerProbe();
+    void RunCloseGuardProbe();
     // ★★ 2026-11-06：回合级折叠判据（ProbeFold.cpp）。含展开↔折叠往返，
     //   故会触发一次整表重建——只在探针调用，不在任何热路径上。
     void RunFoldProbe();

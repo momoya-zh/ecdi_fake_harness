@@ -397,6 +397,8 @@ EXTRA_PROBES = [
     #   正向：job start 把状态贴到发起它的 run_command 工具行（标题含 j1+状态、
     #   正文含命令与尾部输出）。负向对照另跑一支（demo 无 job ⇒ 不得出现「后台」）。
     ("--job-probe", "jobProbe", JOB, [], []),
+    ("--timer-probe", "timerProbe", "protocol/fixtures/timers/oneshot-timer.jsonl", [], []),
+    ("--close-guard-probe", "closeGuardProbe", DEMO, [], []),
     # ★★ 2026-11-06：MCP 产品面可见性（hello.mcp）。
     #   正向：副标计数、检视栏卡行、失败 system 块三者都必须与模型侧一致；
     #   负向对照另跑一支（demo 无 mcp 字段 ⇒ 卡片/副标/失败行全缺）。
